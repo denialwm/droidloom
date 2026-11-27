@@ -1,0 +1,120 @@
+Subject: [PATCH] Droidloom: layer records carry the producer's damage
+
+Direct layers told the host that every new buffer changed whole, so a
+task drawing a small area each frame made the compositor redraw, and
+re-blur around, its whole window. With LAYER_DAMAGE (capability bit 8)
+each record grows to 96 bytes: the read the damage is relative to (the
+producer's previous frame as last sent for that layer) and the bounds of
+its surface damage in buffer pixels. Damage is sent only when that
+previous frame is the one directly before; unknown or empty damage, and
+any other case, still means the whole buffer.
+
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -50,7 +50,7 @@
+ }
+ bool send(int socket, uint32_t op, const std::vector<uint8_t>& payload,
+           const std::vector<int>& fds = {}) {
+-    if (fds.size() > 4 || payload.size() > 28 + 16 * 76) return false;
++    if (fds.size() > 4 || payload.size() > 28 + 16 * 100) return false;
+     std::array<uint8_t, 16> header{'D', 'L', 'L', '1'};
+     const uint32_t words[] = {op, static_cast<uint32_t>(payload.size()), static_cast<uint32_t>(fds.size())};
+     for (size_t i = 0; i < 3; ++i)
+@@ -123,6 +123,7 @@
+     std::vector<uint8_t> mLayers, mPacket;
+     std::vector<int> mFds;
+     uint32_t mCount = 0;
++    size_t mRecord = 0;
+     void entries() {
+         put32(mPacket, mCount);
+         mPacket.insert(mPacket.end(), mLayers.begin(), mLayers.end());
+@@ -135,13 +136,16 @@
+         return true;
+     }
+ public:
+-    SceneBatch() { mLayers.reserve(16 * 76); mPacket.reserve(28 + 16 * 76); mFds.reserve(4); }
+-    void begin() { mLayers.clear(); mFds.clear(); mCount = 0; }
++    SceneBatch() { mLayers.reserve(16 * 100); mPacket.reserve(28 + 16 * 100); mFds.reserve(4); }
++    void begin() { mLayers.clear(); mFds.clear(); mCount = 0; mRecord = 0; }
++    // Records are 72 bytes, or 96 with LAYER_DAMAGE; one packet holds one size.
+     bool add(int socket, const std::vector<uint8_t>& layer, const std::vector<int>& fds) {
+-        if (layer.size() != 72 || fds.size() > 1) return false;
+-        if (mCount == 16 || (!fds.empty() && mFds.size() == 4)) {
++        if ((layer.size() != 72 && layer.size() != 96) || fds.size() > 1) return false;
++        if (mCount == 16 || (!fds.empty() && mFds.size() == 4) ||
++            (mCount && layer.size() != mRecord)) {
+             if (!flush(socket)) return false;
+         }
++        mRecord = layer.size();
+         mLayers.insert(mLayers.end(), layer.begin(), layer.end());
+         put32(mLayers, fds.empty() ? UINT32_MAX : static_cast<uint32_t>(mFds.size()));
+         mFds.insert(mFds.end(), fds.begin(), fds.end());
+@@ -417,6 +421,9 @@
+     uint32_t transform, alpha, color;
+     bool opaque;
+     uint32_t format = 0;
++    // Buffer pixels the producer changed since its previous buffer; invalid
++    // when unknown or empty, which the host reads as the whole buffer.
++    Rect damage = Rect::INVALID_RECT;
+ };
+ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint32_t width,
+                               uint32_t height) {
+@@ -485,6 +492,10 @@
+     for (float v : {e.source.left, e.source.top, e.source.right, e.source.bottom})
+         if (!std::isfinite(v) || v < 0 || v > 16384) return {};
+     if (e.source.isEmpty()) return {};
++    const Rect damage = s.surfaceDamage.getBounds();
++    if (damage.isValid() &&
++        !Rect(e.buffer->getWidth(), e.buffer->getHeight()).intersect(damage, &e.damage))
++        e.damage = Rect::INVALID_RECT;
+     return e;
+ }
+ }  // namespace
+@@ -814,14 +825,20 @@
+         return false;
+     };
+     const bool batched = (config[0] & (4 | 8 | 16 | 64)) == (4 | 8 | 16 | 64);
++    // LAYER_DAMAGE: each record also names the read its damage is relative to.
++    const bool layerDamage = (config[0] & 256) != 0;
+     mBatch->begin();
+     std::vector<uint8_t> layerPacket;
+-    layerPacket.reserve(72);
++    layerPacket.reserve(96);
+     std::vector<int> layerFds;
+     layerFds.reserve(1);
+     for (const auto& e : exports) {
+         const uint64_t buffer = e.buffer ? e.buffer->getId() : 0;
+         uint64_t ticket = 0;
++        // The read this frame's damage is relative to: the producer's previous
++        // frame as last sent for this layer. The host uses the damage only
++        // while its view still shows that read.
++        uint64_t base = 0;
+         bool reuse = false;
+         if (buffer) {
+             std::lock_guard lock(mState->mutex);
+@@ -831,6 +848,8 @@
+                 ticket = old->second.ticket;
+                 reuse = true;
+             } else {
++                if (old != mLayers.end() && old->second.frame + 1 == e.frame)
++                    base = old->second.ticket;
+                 ticket = ++mNextTicket;
+                 auto r = reads.track({buffer, e.frame});
+                 mState->pending.emplace(ticket, r);
+@@ -850,8 +869,14 @@
+             put32(p, static_cast<uint32_t>(std::round(v * 256)));
+         put32(p, e.transform);
+         put32(p, e.alpha);
+-        put32(p, e.opaque ? 1 : 0);
++        const bool damaged = layerDamage && base && e.damage.isValid() && !e.damage.isEmpty();
++        put32(p, (e.opaque ? 1 : 0) | (damaged ? 2 : 0));
+         put32(p, e.color);
++        if (layerDamage) {
++            put64(p, damaged ? base : 0);
++            for (int32_t v : {e.damage.left, e.damage.top, e.damage.getWidth(), e.damage.getHeight()})
++                put32(p, damaged ? static_cast<uint32_t>(v) : 0);
++        }
+         auto& fds = layerFds;
+         fds.clear();
+         if (buffer && !reuse && e.acquire && e.acquire->isValid()) fds.push_back(e.acquire->get());

@@ -131,10 +131,24 @@ impl View {
         }
     }
 
+    /// The buffer area a new content changes: the sender's damage when it is
+    /// relative to the read this view shows in the same place, else all of it.
+    fn changed_area(&self, geometry_changed: bool, damage: Option<(u64, [u32; 4])>) -> [i32; 4] {
+        match damage {
+            Some((base, area))
+                if !geometry_changed && self.source().is_some_and(|(_, shown)| shown == base) =>
+            {
+                area.map(|v| i32::try_from(v).unwrap_or(i32::MAX))
+            }
+            _ => [0, 0, i32::MAX, i32::MAX],
+        }
+    }
+
     fn update(
         &mut self,
         geometry: Geometry,
         content: Content,
+        damage: Option<(u64, [u32; 4])>,
         apply: impl FnOnce(&mut Self, bool) -> Result<(), PresenterError>,
     ) -> Result<(), PresenterError> {
         let geometry_changed = self.geometry != Some(geometry);
@@ -143,10 +157,11 @@ impl View {
             // parent still commits the complete scene, including changed peers.
             return Ok(());
         }
+        let [x, y, width, height] = self.changed_area(geometry_changed, damage);
         apply(self, geometry_changed)?;
         self.geometry = Some(geometry);
         self.content = Some(content);
-        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        self.surface.damage_buffer(x, y, width, height);
         self.surface.commit();
         Ok(())
     }
@@ -1325,166 +1340,172 @@ impl App {
                 })
             })?;
             let geometry = Geometry::new(&l, previous_id, (lw, lh), (width, height));
-            v.update(geometry, Content::new(&l), |v, geometry_changed| {
-                if feedback_layer == Some(l.id) {
-                    let proxy = self.presentation_time.feedback(&v.surface, qh)?;
-                    task.scene_feedback.push(SceneFeedback {
-                        grant: target_grant.map(|g| g.identity),
-                        proxy,
-                        scene: scene.unwrap_or(0),
-                        configure_serial: task.configure_serial,
-                    });
-                }
-                // A new ticket for the read this view shows relabels it. Any
-                // other new ticket is a new read of the allocation.
-                let held = stream
-                    .buffers
-                    .get(&l.buffer)
-                    .and_then(|b| b.ticket)
-                    .filter(|held| *held != l.ticket);
-                let relabel = held.filter(|held| v.source() == Some((l.buffer, *held)));
-                let new_read = l.buffer != 0
-                    && relabel.is_none()
-                    && stream
+            v.update(
+                geometry,
+                Content::new(&l),
+                l.damage,
+                |v, geometry_changed| {
+                    if feedback_layer == Some(l.id) {
+                        let proxy = self.presentation_time.feedback(&v.surface, qh)?;
+                        task.scene_feedback.push(SceneFeedback {
+                            grant: target_grant.map(|g| g.identity),
+                            proxy,
+                            scene: scene.unwrap_or(0),
+                            configure_serial: task.configure_serial,
+                        });
+                    }
+                    // A new ticket for the read this view shows relabels it. Any
+                    // other new ticket is a new read of the allocation.
+                    let held = stream
                         .buffers
                         .get(&l.buffer)
-                        .is_some_and(|b| b.ticket != Some(l.ticket));
-                if (l.buffer == 0 || new_read)
-                    && let (Some(timeline), Some(grant)) = (&v.timeline, target_grant)
-                {
-                    timeline.target(grant);
-                }
-                if geometry_changed {
-                    v.role.place_above(&previous);
-                    let [dx, dy, dw, dh] = geometry.destination;
-                    v.role.set_position(dx, dy);
-                    v.viewport.set_destination(dw, dh);
-                    v.alpha.set_multiplier(geometry.alpha);
-                    if geometry.opaque {
-                        let r = Region::new(&self.compositor)?;
-                        r.add(0, 0, dw, dh);
-                        v.surface.set_opaque_region(Some(r.wl_region()));
+                        .and_then(|b| b.ticket)
+                        .filter(|held| *held != l.ticket);
+                    let relabel = held.filter(|held| v.source() == Some((l.buffer, *held)));
+                    let new_read = l.buffer != 0
+                        && relabel.is_none()
+                        && stream
+                            .buffers
+                            .get(&l.buffer)
+                            .is_some_and(|b| b.ticket != Some(l.ticket));
+                    if (l.buffer == 0 || new_read)
+                        && let (Some(timeline), Some(grant)) = (&v.timeline, target_grant)
+                    {
+                        timeline.target(grant);
+                    }
+                    if geometry_changed {
+                        v.role.place_above(&previous);
+                        let [dx, dy, dw, dh] = geometry.destination;
+                        v.role.set_position(dx, dy);
+                        v.viewport.set_destination(dw, dh);
+                        v.alpha.set_multiplier(geometry.alpha);
+                        if geometry.opaque {
+                            let r = Region::new(&self.compositor)?;
+                            r.add(0, 0, dw, dh);
+                            v.surface.set_opaque_region(Some(r.wl_region()));
+                        } else {
+                            v.surface.set_opaque_region(None);
+                        }
+                        v.surface.set_buffer_transform(
+                            wl_output::Transform::try_from(geometry.transform)
+                                .map_err(|_| PresenterError::Configuration("layer transform"))?,
+                        );
+                        v.viewport.set_source(
+                            f64::from(geometry.source[0]) / 256.0,
+                            f64::from(geometry.source[1]) / 256.0,
+                            f64::from(geometry.source[2]) / 256.0,
+                            f64::from(geometry.source[3]) / 256.0,
+                        );
+                    }
+                    if l.buffer == 0 {
+                        if let Some(sync) = v.sync.take() {
+                            sync.destroy();
+                        }
+                        if v.solid.as_ref().is_none_or(|(color, _)| *color != l.color) {
+                            let b = pixel(&self.layer_globals, qh, l.color)?;
+                            if let Some((_, old)) = v.solid.replace((l.color, b)) {
+                                old.destroy();
+                            }
+                        }
+                        v.surface.attach(v.solid.as_ref().map(|(_, b)| b), 0, 0);
                     } else {
-                        v.surface.set_opaque_region(None);
-                    }
-                    v.surface.set_buffer_transform(
-                        wl_output::Transform::try_from(geometry.transform)
-                            .map_err(|_| PresenterError::Configuration("layer transform"))?,
-                    );
-                    v.viewport.set_source(
-                        f64::from(geometry.source[0]) / 256.0,
-                        f64::from(geometry.source[1]) / 256.0,
-                        f64::from(geometry.source[2]) / 256.0,
-                        f64::from(geometry.source[3]) / 256.0,
-                    );
-                }
-                if l.buffer == 0 {
-                    if let Some(sync) = v.sync.take() {
-                        sync.destroy();
-                    }
-                    if v.solid.as_ref().is_none_or(|(color, _)| *color != l.color) {
-                        let b = pixel(&self.layer_globals, qh, l.color)?;
-                        if let Some((_, old)) = v.solid.replace((l.color, b)) {
-                            old.destroy();
-                        }
-                    }
-                    v.surface.attach(v.solid.as_ref().map(|(_, b)| b), 0, 0);
-                } else {
-                    let b = stream.buffers.get_mut(&l.buffer).unwrap();
-                    if new_read {
-                        // A read still in flight keeps its lane, such as one
-                        // whose view the compositor has not released since
-                        // composition hid it. assess_scene admitted this read
-                        // only with a free lane or room for one.
-                        let lane = match b.free_lane(l.buffer, &stream.reads) {
-                            Some(lane) => lane,
-                            None => {
-                                b.lanes.push(new_lane(
-                                    &self.syncobj,
-                                    self.sync_manager.as_ref(),
-                                    qh,
-                                )?);
-                                b.lanes.len() - 1
-                            }
-                        };
-                        let s = &mut b.lanes[lane];
-                        let acquire_point = s
-                            .sync
-                            .next_point
-                            .checked_add(1)
-                            .ok_or(PresenterError::Configuration("layer timeline exhausted"))?;
-                        let release = acquire_point
-                            .checked_add(1)
-                            .ok_or(PresenterError::Configuration("layer timeline exhausted"))?;
-                        if let Some(fd) = &acquire {
-                            s.sync
-                                .timeline
-                                .import_acquire_fence(acquire_point, fd.as_fd())?;
-                        } else {
-                            s.sync.timeline.signal_acquire(acquire_point)?;
-                        }
-                        s.sync.next_point = release;
-                        s.sync.arm_release_wakeup(release)?;
-                        // Fence availability unblocks Android callbacks. Completion
-                        // separately permits this allocation/timeline to be reused.
-                        s.availability_wakeup.arm(&s.sync.timeline, release)?;
-                        if let (Some(manager), Some(proxy)) = (&self.sync_manager, &s.sync.proxy) {
-                            let sync = v
-                                .sync
-                                .get_or_insert_with(|| manager.get_surface(&v.surface, qh, ()));
-                            let (hi, lo) = split_point(acquire_point);
-                            sync.set_acquire_point(proxy, hi, lo);
-                            let (hi, lo) = split_point(release);
-                            sync.set_release_point(proxy, hi, lo);
-                        } else {
-                            if let Some(fd) = acquire {
-                                droidloom_syncobj::dmabuf::attach_write_fence(
-                                    &b.planes,
-                                    fd.as_fd(),
+                        let b = stream.buffers.get_mut(&l.buffer).unwrap();
+                        if new_read {
+                            // A read still in flight keeps its lane, such as one
+                            // whose view the compositor has not released since
+                            // composition hid it. assess_scene admitted this read
+                            // only with a free lane or room for one.
+                            let lane = match b.free_lane(l.buffer, &stream.reads) {
+                                Some(lane) => lane,
+                                None => {
+                                    b.lanes.push(new_lane(
+                                        &self.syncobj,
+                                        self.sync_manager.as_ref(),
+                                        qh,
+                                    )?);
+                                    b.lanes.len() - 1
+                                }
+                            };
+                            let s = &mut b.lanes[lane];
+                            let acquire_point =
+                                s.sync.next_point.checked_add(1).ok_or(
+                                    PresenterError::Configuration("layer timeline exhausted"),
                                 )?;
+                            let release = acquire_point
+                                .checked_add(1)
+                                .ok_or(PresenterError::Configuration("layer timeline exhausted"))?;
+                            if let Some(fd) = &acquire {
+                                s.sync
+                                    .timeline
+                                    .import_acquire_fence(acquire_point, fd.as_fd())?;
+                            } else {
+                                s.sync.timeline.signal_acquire(acquire_point)?;
                             }
-                            s.sync.release_due = Some(release);
+                            s.sync.next_point = release;
+                            s.sync.arm_release_wakeup(release)?;
+                            // Fence availability unblocks Android callbacks. Completion
+                            // separately permits this allocation/timeline to be reused.
+                            s.availability_wakeup.arm(&s.sync.timeline, release)?;
+                            if let (Some(manager), Some(proxy)) =
+                                (&self.sync_manager, &s.sync.proxy)
+                            {
+                                let sync = v
+                                    .sync
+                                    .get_or_insert_with(|| manager.get_surface(&v.surface, qh, ()));
+                                let (hi, lo) = split_point(acquire_point);
+                                sync.set_acquire_point(proxy, hi, lo);
+                                let (hi, lo) = split_point(release);
+                                sync.set_release_point(proxy, hi, lo);
+                            } else {
+                                if let Some(fd) = acquire {
+                                    droidloom_syncobj::dmabuf::attach_write_fence(
+                                        &b.planes,
+                                        fd.as_fd(),
+                                    )?;
+                                }
+                                s.sync.release_due = Some(release);
+                            }
+                            v.surface.attach(b.buffer.as_ref(), 0, 0);
+                            b.ticket = Some(l.ticket);
+                            stream.last_ticket = stream.last_ticket.max(l.ticket);
+                            stream.reads.push(Read {
+                                buffer: l.buffer,
+                                lane,
+                                ticket: l.ticket,
+                                point: release,
+                                fence_sent: false,
+                            });
+                        } else if let Some(held) = relabel {
+                            // SurfaceFlinger forgets its attachments when it falls
+                            // back to composition and re-sends the read this view
+                            // shows under a new ticket. Keep the attachment: a new
+                            // acquire point on this lane would sit behind the
+                            // unsignalled release point it replaces. The new
+                            // ticket ends with the read it relabels.
+                            let (lane, point, fence_sent) = stream
+                                .reads
+                                .iter()
+                                .find(|r| r.buffer == l.buffer && r.ticket == held)
+                                .map(|r| (r.lane, r.point, r.fence_sent))
+                                .ok_or(PresenterError::Configuration(
+                                    "relabelled layer read is not outstanding",
+                                ))?;
+                            b.ticket = Some(l.ticket);
+                            stream.last_ticket = stream.last_ticket.max(l.ticket);
+                            // A point exports one fence. If the relabelled read's
+                            // went out already, this ticket ends by completion.
+                            stream.reads.push(Read {
+                                buffer: l.buffer,
+                                lane,
+                                ticket: l.ticket,
+                                point,
+                                fence_sent,
+                            });
                         }
-                        v.surface.attach(b.buffer.as_ref(), 0, 0);
-                        b.ticket = Some(l.ticket);
-                        stream.last_ticket = stream.last_ticket.max(l.ticket);
-                        stream.reads.push(Read {
-                            buffer: l.buffer,
-                            lane,
-                            ticket: l.ticket,
-                            point: release,
-                            fence_sent: false,
-                        });
-                    } else if let Some(held) = relabel {
-                        // SurfaceFlinger forgets its attachments when it falls
-                        // back to composition and re-sends the read this view
-                        // shows under a new ticket. Keep the attachment: a new
-                        // acquire point on this lane would sit behind the
-                        // unsignalled release point it replaces. The new
-                        // ticket ends with the read it relabels.
-                        let (lane, point, fence_sent) = stream
-                            .reads
-                            .iter()
-                            .find(|r| r.buffer == l.buffer && r.ticket == held)
-                            .map(|r| (r.lane, r.point, r.fence_sent))
-                            .ok_or(PresenterError::Configuration(
-                                "relabelled layer read is not outstanding",
-                            ))?;
-                        b.ticket = Some(l.ticket);
-                        stream.last_ticket = stream.last_ticket.max(l.ticket);
-                        // A point exports one fence. If the relabelled read's
-                        // went out already, this ticket ends by completion.
-                        stream.reads.push(Read {
-                            buffer: l.buffer,
-                            lane,
-                            ticket: l.ticket,
-                            point,
-                            fence_sent,
-                        });
                     }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
             previous = v.surface.clone();
             previous_id = Some(l.id);
         }
@@ -1636,6 +1657,7 @@ mod tests {
             alpha: u32::MAX,
             opaque: true,
             color: 0,
+            damage: None,
         }
     }
 

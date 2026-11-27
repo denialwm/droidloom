@@ -626,8 +626,18 @@ Private-socket wire tests observe zero requests for two static children across
 commit 100 times. Regressions also cover new tickets on reused allocations,
 geometry changes, solid/buffer transitions, detach/reappearance and failed
 updates. This reduces Wayland protocol and state-processing work; no frame-time
-gain has been measured. Partial-damage transport is deferred for the current
-Denial target, and changed layers retain full-surface damage.
+gain has been measured.
+
+With optional `LAYER_DAMAGE` capability bit 8, a changed layer carries the
+bounds of its producer's surface damage in buffer pixels, together with the
+read ticket that damage is relative to: the producer's previous frame as last
+sent for that layer ([patch 0031](../android/surfaceflinger/0031-droidloom-layer-damage.patch)).
+Such records are 96 bytes instead of 72 (100 and 76 in scene batches); one
+packet holds one size. SurfaceFlinger sends damage only when the previous frame
+is the one directly before. The host uses it only when the view still shows
+that read in the same place; otherwise, and for unknown or empty damage, the
+whole buffer is damaged as before. A window that changes a small area per frame
+no longer makes the compositor redraw it whole.
 
 The layer stream advertises optional `ASYNC_STAGE` capability bit 2. Updated
 SurfaceFlinger sends opcode 7 for each layer without waiting for individual

@@ -12,14 +12,24 @@ pub const MAX_BUFFERS: usize = 128;
 pub const MAX_IMPORTS: usize = 16;
 /// Stream supports synchronized subsurfaces, alpha, and release sync-files.
 /// Requiring both bits makes older peers select normal composition fallback.
-pub const SUPPORTED: u32 =
-    3 | ASYNC_STAGE | CONFIG_EVENTS | ASYNC_COMMIT | ASYNC_IMPORT | SCENE_BATCH | PLACEMENT_GRID;
+pub const SUPPORTED: u32 = 3
+    | ASYNC_STAGE
+    | CONFIG_EVENTS
+    | ASYNC_COMMIT
+    | ASYNC_IMPORT
+    | SCENE_BATCH
+    | PLACEMENT_GRID
+    | LAYER_DAMAGE;
 /// Bounded chunks; the final chunk and commit share one packet.
 pub const SCENE_BATCH: u32 = 1 << 6;
 /// Maximum layers in one scene chunk; the transport still permits only four FDs.
 pub const MAX_BATCH_LAYERS: usize = 16;
 /// Header, commit fields and sixteen indexed layer records.
-pub const MAX_LAYER_PACKET: usize = 16 + 28 + MAX_BATCH_LAYERS * 76;
+pub const MAX_LAYER_PACKET: usize = 16 + 28 + MAX_BATCH_LAYERS * (DAMAGE_RECORD + 4);
+/// A layer record without damage.
+const RECORD: usize = 72;
+/// A layer record with `LAYER_DAMAGE`: the base read and the damage bounds.
+const DAMAGE_RECORD: usize = RECORD + 24;
 /// `StageAsync` records have no reply; Commit reports the complete scene result.
 pub const ASYNC_STAGE: u32 = 1 << 2;
 /// Subscribe to revisioned configuration updates on the completion socket.
@@ -34,6 +44,9 @@ pub const ASYNC_IMPORT: u32 = 1 << 5;
 /// edge is placeable only where `edge * logical` is a multiple of the physical
 /// size, so senders compose any other scene without asking.
 pub const PLACEMENT_GRID: u32 = 1 << 7;
+/// Layer records may grow by the read their damage is relative to and the
+/// damage bounds (`Layer::damage`); senders choose either size per packet.
+pub const LAYER_DAMAGE: u32 = 1 << 8;
 
 /// Last published task configuration: capabilities, configure serial, physical
 /// and logical size. Revision also orders changes to visibility and
@@ -123,6 +136,10 @@ pub struct Layer {
     pub opaque: bool,
     /// Premultiplied ARGB value for a solid layer.
     pub color: u32,
+    /// What changed since an earlier read of this layer: that read's ticket,
+    /// and left, top, width and height in buffer pixels. `None`: the whole
+    /// buffer, as for any view not showing that read.
+    pub damage: Option<(u64, [u32; 4])>,
 }
 
 impl Layer {
@@ -152,7 +169,16 @@ impl Layer {
             (buffer.width, buffer.height)
         };
         let [sx, sy, sw, sh] = self.source;
-        self.ticket != 0
+        let damage_fits = self.damage.is_none_or(|(base, [x, y, w, h])| {
+            base != 0
+                && base != self.ticket
+                && w > 0
+                && h > 0
+                && x.checked_add(w).is_some_and(|v| v <= buffer.width)
+                && y.checked_add(h).is_some_and(|v| v <= buffer.height)
+        });
+        damage_fits
+            && self.ticket != 0
             && buffer.id == self.buffer
             && sw > 0
             && sh > 0
@@ -249,6 +275,23 @@ pub struct BatchLayer {
 
 fn decode_layer(p: &[u8], fenced: bool) -> Result<Layer, WireError> {
     let flags = read_u32(p, 64)?;
+    let damaged = flags & 2 != 0;
+    if flags > 3 || (damaged && p.len() < DAMAGE_RECORD) {
+        return Err(WireError::Field);
+    }
+    let damage = if damaged {
+        Some((
+            read_u64(p, 72)?,
+            [
+                read_u32(p, 80)?,
+                read_u32(p, 84)?,
+                read_u32(p, 88)?,
+                read_u32(p, 92)?,
+            ],
+        ))
+    } else {
+        None
+    };
     let layer = Layer {
         id: read_u64(p, 0)?,
         buffer: read_u64(p, 8)?,
@@ -267,10 +310,11 @@ fn decode_layer(p: &[u8], fenced: bool) -> Result<Layer, WireError> {
         ],
         transform: read_u32(p, 56)?,
         alpha: read_u32(p, 60)?,
-        opaque: flags == 1,
+        opaque: flags & 1 != 0,
         color: read_u32(p, 68)?,
+        damage,
     };
-    if flags > 1 || (layer.buffer == 0 && fenced) {
+    if layer.buffer == 0 && (fenced || damaged) {
         return Err(WireError::Field);
     }
     Ok(layer)
@@ -278,16 +322,23 @@ fn decode_layer(p: &[u8], fenced: bool) -> Result<Layer, WireError> {
 
 fn decode_batch(p: &[u8], descriptors: usize) -> Result<Vec<BatchLayer>, WireError> {
     let count = read_u32(p, 0)? as usize;
-    if count == 0 || count > MAX_BATCH_LAYERS || p.len() != 4 + count * 76 {
+    if count == 0 || count > MAX_BATCH_LAYERS {
         return Err(WireError::Length);
     }
+    let record = if p.len() == 4 + count * (RECORD + 4) {
+        RECORD
+    } else if p.len() == 4 + count * (DAMAGE_RECORD + 4) {
+        DAMAGE_RECORD
+    } else {
+        return Err(WireError::Length);
+    };
     if descriptors > 4 {
         return Err(WireError::Descriptors);
     }
     let mut used = [false; 4];
     let mut layers = Vec::with_capacity(count);
-    for p in p[4..].chunks_exact(76) {
-        let index = read_u32(p, 72)?;
+    for p in p[4..].chunks_exact(record + 4) {
+        let index = read_u32(p, record)?;
         let fence_index = if index == u32::MAX {
             None
         } else {
@@ -299,7 +350,7 @@ fn decode_batch(p: &[u8], descriptors: usize) -> Result<Vec<BatchLayer>, WireErr
             Some(index)
         };
         layers.push(BatchLayer {
-            layer: decode_layer(p, fence_index.is_some())?,
+            layer: decode_layer(&p[..record], fence_index.is_some())?,
             fence_index,
         });
     }
@@ -536,7 +587,7 @@ pub fn decode(bytes: &[u8], descriptors: usize) -> Result<Request, WireError> {
             })
         }
         3 if p.len() == 8 && descriptors == 0 => Ok(Request::Unregister(read_u64(p, 0)?)),
-        opcode @ (4 | 7) if p.len() == 72 && descriptors <= 1 => {
+        opcode @ (4 | 7) if matches!(p.len(), RECORD | DAMAGE_RECORD) && descriptors <= 1 => {
             let l = decode_layer(p, descriptors != 0)?;
             Ok(if opcode == 7 {
                 Request::StageAsync(l)
@@ -969,6 +1020,7 @@ mod tests {
             alpha: u32::MAX,
             opaque: true,
             color: 0,
+            damage: None,
         }
     }
     #[test]
@@ -1187,6 +1239,78 @@ mod tests {
         assert_eq!(assess(Some(9), Some(11)), SceneStatus::Busy);
         assert_eq!(assess(None, Some(11)), SceneStatus::Ready);
         assert_eq!(assess(None, None), SceneStatus::Invalid);
+    }
+
+    #[test]
+    fn damage_records_carry_their_base_read_and_area() {
+        let mut words = vec![
+            2,
+            0,
+            8,
+            0,
+            9,
+            0,
+            0,
+            0,
+            800,
+            600,
+            0,
+            0,
+            800 * 256,
+            600 * 256,
+            0,
+            u32::MAX,
+            3,
+            0,
+        ];
+        words.extend_from_slice(&[5, 0, 10, 20, 30, 40]);
+        let mut expected = layer();
+        expected.damage = Some((5, [10, 20, 30, 40]));
+        assert_eq!(
+            decode(&response(7, &words), 0).unwrap(),
+            Request::StageAsync(expected.clone())
+        );
+        assert!(expected.validate(800, 600, Some(&buffer())));
+        // Without the flag the extra words carry nothing.
+        words[16] = 1;
+        assert_eq!(
+            decode(&response(7, &words), 0).unwrap(),
+            Request::StageAsync(layer())
+        );
+        // Unknown flags and damage on a solid layer fail closed.
+        words[16] = 7;
+        assert!(decode(&response(7, &words), 0).is_err());
+        words[16] = 3;
+        words[2] = 0;
+        assert!(decode(&response(7, &words), 0).is_err());
+        words[2] = 8;
+        // A batch holds records of one size; the index follows the record.
+        let mut batch = vec![2];
+        for index in [u32::MAX, u32::MAX] {
+            batch.extend_from_slice(&words);
+            batch.push(index);
+        }
+        let Request::StageBatch(layers) = decode(&response(11, &batch), 0).unwrap() else {
+            panic!()
+        };
+        assert!(
+            layers
+                .iter()
+                .all(|l| l.layer == expected && l.fence_index.is_none())
+        );
+        batch.truncate(batch.len() - 1);
+        assert!(decode(&response(11, &batch), 0).is_err());
+        // Damage must lie in the buffer and refer to an earlier read.
+        for damage in [
+            (5, [790, 0, 20, 10]),
+            (5, [0, 0, 0, 10]),
+            (0, [0, 0, 1, 1]),
+            (9, [0, 0, 1, 1]),
+        ] {
+            let mut l = layer();
+            l.damage = Some(damage);
+            assert!(!l.validate(800, 600, Some(&buffer())), "{damage:?}");
+        }
     }
 
     #[test]

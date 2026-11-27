@@ -87,7 +87,7 @@ impl Wire {
     }
 
     fn update(&self, view: &mut View, geometry: Geometry, content: Content) {
-        view.update(geometry, content, |view, geometry_changed| {
+        view.update(geometry, content, None, |view, geometry_changed| {
             if geometry_changed {
                 view.role
                     .set_position(geometry.destination[0], geometry.destination[1]);
@@ -220,7 +220,7 @@ fn geometry_changes_commit_without_replacing_the_read_identity() {
             4 => changed.alpha /= 2,
             _ => changed.opaque = false,
         }
-        view.update(changed, content, |_, geometry_changed| {
+        view.update(changed, content, None, |_, geometry_changed| {
             assert!(geometry_changed);
             Ok(())
         })
@@ -230,7 +230,7 @@ fn geometry_changes_commit_without_replacing_the_read_identity() {
         assert_eq!(count(&requests, &view.surface, "damage_buffer"), 1);
         assert_eq!(count(&requests, &view.surface, "commit"), 1);
         assert_eq!(view.source(), Some((10, 1)));
-        view.update(changed, content, |_, _| {
+        view.update(changed, content, None, |_, _| {
             panic!("unchanged layer applied twice")
         })
         .unwrap();
@@ -297,7 +297,7 @@ fn unsuccessful_update_does_not_cache_uncommitted_geometry_or_content() {
     changed.alpha /= 2;
     let content = Content::Solid(0xffaabbcc);
     assert!(
-        view.update(changed, content, |_, _| {
+        view.update(changed, content, None, |_, _| {
             Err(PresenterError::Configuration("test attachment failure"))
         })
         .is_err()
@@ -382,4 +382,23 @@ fn changing_layer_ids_reuses_a_bounded_pool_and_hidden_views_do_not_resurrect() 
     assert!(views.is_empty());
     assert_eq!(spare.len(), 3);
     assert!(spare.iter().all(|view| view.content.is_none()));
+}
+
+#[test]
+fn damage_counts_only_against_the_read_the_view_shows_in_place() {
+    let wire = Wire::new();
+    let mut view = wire.view();
+    let whole = [0, 0, i32::MAX, i32::MAX];
+    let area = [4, 8, 16, 32];
+    // Nothing shown yet: whole.
+    assert_eq!(view.changed_area(false, Some((1, area))), whole);
+    wire.update(&mut view, geometry(), Content::Buffer { id: 10, ticket: 1 });
+    assert_eq!(view.changed_area(false, Some((1, area))), [4, 8, 16, 32]);
+    // Relative to another read, moved, or unknown: whole.
+    assert_eq!(view.changed_area(false, Some((7, area))), whole);
+    assert_eq!(view.changed_area(true, Some((1, area))), whole);
+    assert_eq!(view.changed_area(false, None), whole);
+    // A solid colour shows no read.
+    wire.update(&mut view, geometry(), Content::Solid(0xff112233));
+    assert_eq!(view.changed_area(false, Some((1, area))), whole);
 }

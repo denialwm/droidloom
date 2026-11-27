@@ -269,9 +269,10 @@ Direct-layer presentation also skips attachment, damage and commit requests for
 children whose effective geometry and buffer/read-ticket or solid color are
 unchanged. Parent commits still apply the scene atomically. New read tickets,
 geometry/color changes and returning from composed fallback remain observable.
-Partial-damage transport is deferred for the current Denial target; changed
-layers still receive full damage. The demonstrated saving is protocol work,
-with frame-time gains unmeasured. Clipboard changes below remain a lower priority.
+Changed layers carry their producer's damage when the host offers
+`LAYER_DAMAGE` (see [architecture](architecture.md#renderinput-fast-path-work));
+anything else still receives full damage. Clipboard changes below remain a
+lower priority.
 
 Composition targets are now allocated on demand with negotiated protocol 1.7.
 SurfaceFlinger tries direct layers from geometry-only output state before
@@ -286,8 +287,7 @@ See [render/input fast-path work](architecture.md#renderinput-fast-path-work).
 The target for further runtime work is ordinary ARM64 Android phones running
 Linux, preserving Android multitasking and background services. Memory-pressure
 policy is deferred; reducing cached-app retention is not a performance target.
-Partial-damage work remains deferred for Denial. The following runtime targets
-preserve that policy; items 1, 2 and 4 are implemented:
+The following runtime targets; items 1, 2 and 4 are implemented:
 
 1. **Skip unchanged tasks before SurfaceFlinger prepares them — implemented.**
    The [task work gate](../android/surfaceflinger/0014-droidloom-task-work-gate.patch)

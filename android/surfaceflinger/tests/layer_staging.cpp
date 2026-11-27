@@ -65,6 +65,8 @@ void workTests() {
 void batchTests() {
     for (uint32_t total : {1, 2, 16, 17, 64}) {
     for (bool fenced : {false, true}) {
+    // Plain records, and records grown by LAYER_DAMAGE.
+    for (size_t record : {size_t{72}, size_t{96}}) {
         int sockets[2];
         assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) == 0);
         assert(fcntl(sockets[0], F_SETFL, O_NONBLOCK) == 0);
@@ -74,7 +76,7 @@ void batchTests() {
         for (uint32_t id = 1; id <= total; ++id) {
             std::vector<uint8_t> layer;
             put64(layer, id);
-            layer.resize(72);
+            layer.resize(record);
             std::vector<int> fds;
             if (fenced) {
                 int fd = eventfd(id, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -92,7 +94,7 @@ void batchTests() {
         uint32_t next = 1;
         const uint32_t packets = (total + perPacket - 1) / perPacket;
         for (uint32_t packet = 0; packet < packets; ++packet) {
-            std::array<uint8_t, 1260> bytes{};
+            std::array<uint8_t, 1700> bytes{};
             iovec iov{bytes.data(), bytes.size()};
             alignas(cmsghdr) std::array<uint8_t, CMSG_SPACE(4 * sizeof(int))> control{};
             msghdr msg{};
@@ -101,7 +103,7 @@ void batchTests() {
             const ssize_t size = recvmsg(sockets[1], &msg, MSG_CMSG_CLOEXEC);
             const bool final = packet + 1 == packets;
             const uint32_t chunk = std::min(perPacket, total - next + 1);
-            assert(size == (final ? 44 : 20) + chunk * 76);
+            assert(size == static_cast<ssize_t>((final ? 44 : 20) + chunk * (record + 4)));
             assert(!(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)));
             assert(u32(bytes.data() + 4) == (final ? 12u : 11u));
             assert(u32(bytes.data() + 12) == (fenced ? chunk : 0u));
@@ -116,9 +118,9 @@ void batchTests() {
             std::array<int, 4> fds{};
             if (fenced) std::memcpy(fds.data(), CMSG_DATA(header), chunk * sizeof(int));
             for (uint32_t i = 0; i < chunk; ++i, ++next) {
-                const auto* layer = bytes.data() + offset + 4 + i * 76;
+                const auto* layer = bytes.data() + offset + 4 + i * (record + 4);
                 assert(u32(layer) == next);
-                assert(u32(layer + 72) == (fenced ? i : UINT32_MAX));
+                assert(u32(layer + record) == (fenced ? i : UINT32_MAX));
                 if (fenced) {
                     uint64_t value = 0;
                     assert(fcntl(fds[i], F_GETFD) & FD_CLOEXEC);
@@ -132,6 +134,20 @@ void batchTests() {
         close(sockets[0]);
     }
     }
+    }
+    // A packet holds one record size: a different one sends what came before.
+    int sockets[2];
+    assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) == 0);
+    SceneBatch batch;
+    batch.begin();
+    assert(batch.add(sockets[0], std::vector<uint8_t>(72), {}));
+    assert(batch.add(sockets[0], std::vector<uint8_t>(96), {}));
+    assert(!batch.add(sockets[0], std::vector<uint8_t>(80), {}));
+    std::array<uint8_t, 1700> bytes{};
+    assert(recv(sockets[1], bytes.data(), bytes.size(), 0) == 20 + 76);
+    assert(u32(bytes.data() + 4) == 11u && u32(bytes.data() + 16) == 1);
+    close(sockets[1]);
+    close(sockets[0]);
 }
 
 void replyWords(int socket, uint32_t opcode, const std::vector<uint32_t>& words) {
