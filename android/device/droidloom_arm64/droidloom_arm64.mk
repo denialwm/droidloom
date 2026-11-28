@@ -42,6 +42,7 @@ PRODUCT_PACKAGES += \
     selinux_policy_vendor \
     libdroidloom_selinux_compat \
     android.hardware.security.keymint-service.nonsecure \
+    android.hardware.drm-service.clearkey \
     android.hardware.health-service.example \
     android.hardware.power-service.droidloom \
     android.hardware.vibrator-service.droidloom \
