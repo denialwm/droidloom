@@ -226,6 +226,9 @@ fn dma_buf_sync(fd: BorrowedFd<'_>, flags: u64) {
 /// A gralloc buffer, sent once and named by its id after.
 struct Buffer {
     fds: Vec<OwnedFd>,
+    /// The image layout of a picture buffer. A JPEG buffer has none: it is
+    /// plain bytes, one row as wide as the photo may be long, which the
+    /// layout's picture bounds refuse.
     layout: Option<MinigbmMetadata>,
 }
 
@@ -236,49 +239,21 @@ impl Buffer {
             .iter()
             .map(|fd| fd.as_ref().try_clone())
             .collect::<io::Result<Vec<_>>>()?;
-        let layout = parse_minigbm_handle(fds.len(), &handle.ints);
-        if let Err(error) = &layout {
-            eprintln!(
-                "droidloom camera: buffer layout not read ({} fds, {} ints): {error:?}",
-                fds.len(),
-                handle.ints.len()
-            );
-        }
-        Ok(Self { fds, layout: layout.ok() })
+        let layout = parse_minigbm_handle(fds.len(), &handle.ints).ok();
+        Ok(Self { fds, layout })
     }
 
-    /// Why `write` could not reach this buffer's memory.
-    fn describe(&self) -> String {
-        let Some(fd) = self.fds.first() else {
-            return "the buffer has no descriptor".into();
-        };
-        if self.layout.is_none() {
-            return "the buffer's layout was not read".into();
-        }
-        match descriptor_size(fd.as_fd()) {
-            Err(error) => format!("the buffer's size is unknown: {error}"),
-            Ok(length) => match Mapping::new(fd.as_fd(), length, true) {
-                Err(error) => format!("the buffer ({length} bytes) does not map: {error}"),
-                Ok(_) => "the buffer maps now; it did not before".into(),
-            },
-        }
-    }
-
-    /// Writes into the whole buffer through `write`, between dma-buf syncs.
-    fn write(&self, write: impl FnOnce(&mut [u8], &MinigbmMetadata) -> bool) -> bool {
-        let (Some(fd), Some(layout)) = (self.fds.first(), &self.layout) else {
-            return false;
-        };
-        let Ok(length) = descriptor_size(fd.as_fd()) else {
-            return false;
-        };
-        let Ok(mut mapping) = Mapping::new(fd.as_fd(), length, true) else {
-            return false;
-        };
+    /// Writes into the whole buffer through `write`, between dma-buf syncs;
+    /// what `write` returns, or why the buffer could not be reached.
+    fn write(&self, write: impl FnOnce(&mut [u8]) -> bool) -> Result<bool, String> {
+        let fd = self.fds.first().ok_or("the buffer has no descriptor")?;
+        let length = descriptor_size(fd.as_fd()).map_err(|error| format!("the buffer's size is unknown: {error}"))?;
+        let mut mapping = Mapping::new(fd.as_fd(), length, true)
+            .map_err(|error| format!("the buffer ({length} bytes) does not map: {error}"))?;
         dma_buf_sync(fd.as_fd(), DMA_BUF_SYNC_WRITE);
-        let written = write(mapping.bytes_mut(), layout);
+        let written = write(mapping.bytes_mut());
         dma_buf_sync(fd.as_fd(), DMA_BUF_SYNC_WRITE | DMA_BUF_SYNC_END);
-        written
+        Ok(written)
     }
 }
 
@@ -641,8 +616,11 @@ impl Worker {
                     let Some(bgra) = self.braun.as_ref().and_then(|braun| braun.preview(preview)) else {
                         return false;
                     };
+                    let Some(layout) = &buffer.layout else {
+                        return false;
+                    };
                     let source = Source { bgra, width: preview.width as usize, height: preview.height as usize };
-                    buffer.write(|memory, layout| {
+                    buffer.write(|memory| {
                         let planes: Vec<Plane> = layout
                             .buffer
                             .planes
@@ -659,7 +637,7 @@ impl Worker {
                         // Android's buffers are what the sensor sees; braun
                         // mirrors the front camera's preview.
                         frame::fill(&source, &mut target, mirrored).is_ok()
-                    })
+                    }) == Ok(true)
                 });
             if !filled {
                 errors.push(output.stream);
@@ -751,24 +729,14 @@ fn deliver(photo: &Photo) -> Result<(), String> {
     let jpeg = exif::with_orientation(&jpeg, photo.orientation)
         .ok_or_else(|| format!("braun's file is no JPEG ({} bytes)", jpeg.len()))?;
     let buffer = photo.output.buffer.as_ref().ok_or("the request carried no buffer")?;
-    let mut failure = None;
-    let written = buffer.write(|memory, _| {
-        let fitted = write_blob(memory, &jpeg, photo.buffer_size);
-        if !fitted {
-            failure = Some(format!(
-                "a {}-byte JPEG does not fit {} bytes (stream {}, mapped {})",
-                jpeg.len(),
-                photo.buffer_size,
-                photo.output.stream,
-                memory.len()
-            ));
-        }
-        fitted
-    });
-    match (written, failure) {
-        (true, _) => Ok(()),
-        (false, Some(reason)) => Err(reason),
-        (false, None) => Err(buffer.describe()),
+    let mut mapped = 0;
+    if buffer.write(|memory| {
+        mapped = memory.len();
+        write_blob(memory, &jpeg, photo.buffer_size)
+    })? {
+        Ok(())
+    } else {
+        Err(format!("a {}-byte JPEG does not fit the {}-byte buffer ({mapped} mapped)", jpeg.len(), photo.buffer_size))
     }
 }
 
