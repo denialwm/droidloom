@@ -96,6 +96,9 @@ PRODUCT_COPY_FILES += \
 # Android's stream volumes start at full scale; the host mixer owns loudness.
 # Codec2 clients use the AIDL software store: the cell has no hwservicemanager,
 # so the default HIDL selection leaves apps with the in-process audio codecs.
+# Without hwservicemanager there is no OMX service either, the encoders' input
+# surface fallback: a recording builds its GraphicBufferSource in process.
+# Unset, MediaRecorder crashed mediaserver and no video was recorded.
 # Mesa keeps compiled shaders in Android's EGL blob cache. The single-file
 # cache holds 2 MB, so a game compiled every shader again at each start; the
 # multi-file cache keeps up to 1 GiB per app.
@@ -111,6 +114,7 @@ PRODUCT_VENDOR_PROPERTIES += \
     ro.egl.blobcache.multifile_entry_limit=65536 \
     debug.hwui.use_hint_manager=true \
     media.c2.hal.selection=aidl \
+    debug.stagefright.c2inputsurface=-1 \
     debug.sf.use_phase_offsets_as_durations=1 \
     debug.sf.late.app.duration=9333333 \
     debug.sf.early.app.duration=15666666 \
