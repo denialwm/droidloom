@@ -258,8 +258,18 @@ public final class NotificationBridge extends NotificationListenerService implem
     }
     /** RGBA8888 as hex: half the size of a JSON number array. */
     private static String pixels(Drawable drawable,int size) {
-        Bitmap bitmap=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);
-        drawable.setBounds(0,0,size,size); drawable.draw(new Canvas(bitmap));
+        // Drawn near its own size and halved with filtering down to size: one
+        // filtered step from far above skips source pixels and leaves round
+        // edges grainy.
+        int own=Math.max(drawable.getIntrinsicWidth(),drawable.getIntrinsicHeight());
+        int drawn=size; while(drawn*2<=Math.min(own,size*8)) drawn*=2;
+        Bitmap bitmap=Bitmap.createBitmap(drawn,drawn,Bitmap.Config.ARGB_8888);
+        drawable.setBounds(0,0,drawn,drawn); drawable.draw(new Canvas(bitmap));
+        while(drawn>size) {
+            drawn/=2;
+            Bitmap half=Bitmap.createScaledBitmap(bitmap,drawn,drawn,true);
+            bitmap.recycle(); bitmap=half;
+        }
         int[] pixels=new int[size*size]; bitmap.getPixels(pixels,0,size,0,0,size,size); bitmap.recycle();
         StringBuilder out=new StringBuilder(size*size*8);
         for(int pixel:pixels) { hex(out,(pixel>>16)&255); hex(out,(pixel>>8)&255); hex(out,pixel&255); hex(out,(pixel>>>24)&255); }
