@@ -1,7 +1,7 @@
 //! Server runtime: one Android process's connection, its handle table and
 //! the loop that runs records against the host driver.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 use core::sync::atomic::Ordering;
 use std::collections::HashMap;
 use std::os::fd::{AsFd, IntoRawFd, OwnedFd};
@@ -54,7 +54,6 @@ pub struct Server {
     socket: OwnedFd,
     pub drm: Drm,
     pub gipa: PFN_vkGetInstanceProcAddr,
-    pub instance: usize,
     /// Devices created on this connection.
     pub devices: usize,
     pub timelines: HashMap<u64, Timeline>,
@@ -123,7 +122,6 @@ impl Server {
             socket,
             drm,
             gipa,
-            instance: 0,
             devices: 0,
             timelines: HashMap::new(),
             memory_types: [0; 32],
@@ -260,9 +258,4 @@ pub fn missing(command: &str) -> ! {
 
 pub unsafe fn unknown(_: &mut Server, record: *mut u8) -> *mut u8 {
     fail(&format!("unknown record opcode {}", unsafe { (*record.cast::<Header>()).op }))
-}
-
-/// Look up an instance-level driver entry point.
-pub unsafe fn instance_proc(s: &Server, name: &core::ffi::CStr) -> *const c_void {
-    unsafe { (s.gipa)(s.instance, name.as_ptr()).map_or(core::ptr::null(), |f| f as *const c_void) }
 }

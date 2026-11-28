@@ -132,7 +132,6 @@ pub unsafe fn h_vkCreateInstance(s: &mut Server, record: *mut u8) -> *mut u8 {
         let mut instance: VkInstance = 0;
         let result = (s.fns.vkCreateInstance)(info, core::ptr::null(), &raw mut instance);
         if result == VK_SUCCESS {
-            s.instance = instance;
             let gipa = s.gipa;
             s.fns.load_instance(gipa, instance);
             s.set((*f).pInstance, instance as u64);
@@ -148,11 +147,14 @@ pub unsafe fn h_vkEnumeratePhysicalDevices(s: &mut Server, record: *mut u8) -> *
         let f = record.add(8).cast::<frame::vkEnumeratePhysicalDevices>();
         let capacity: *mut u32 = rt::at(record, (*f).pPhysicalDeviceCount);
         let ids: *const u64 = rt::at(record, (*f).pPhysicalDevices);
+        // An application may hold several instances; each enumerates its
+        // own physical devices, which die with it.
+        let instance = s.h((*f).instance) as VkInstance;
         let mut count = 0u32;
-        let mut result = (s.fns.vkEnumeratePhysicalDevices)(s.instance, &raw mut count, core::ptr::null_mut());
+        let mut result = (s.fns.vkEnumeratePhysicalDevices)(instance, &raw mut count, core::ptr::null_mut());
         let mut all = vec![0usize; count as usize];
         if result == VK_SUCCESS {
-            result = (s.fns.vkEnumeratePhysicalDevices)(s.instance, &raw mut count, all.as_mut_ptr());
+            result = (s.fns.vkEnumeratePhysicalDevices)(instance, &raw mut count, all.as_mut_ptr());
         }
         let mut shown = 0u32;
         for &physical in &all[..count as usize] {
@@ -339,7 +341,7 @@ pub unsafe fn h_vkCreateDevice(s: &mut Server, record: *mut u8) -> *mut u8 {
         let mut device: VkDevice = 0;
         let result = (s.fns.vkCreateDevice)(physical, info, core::ptr::null(), &raw mut device);
         if result == VK_SUCCESS {
-            let gdpa = core::mem::transmute::<*const core::ffi::c_void, PFN_vkGetDeviceProcAddr>(rt::instance_proc(s, c"vkGetDeviceProcAddr"));
+            let gdpa = s.fns.vkGetDeviceProcAddr;
             if s.devices == 0 {
                 let mut memory = core::mem::zeroed::<VkPhysicalDeviceMemoryProperties>();
                 (s.fns.vkGetPhysicalDeviceMemoryProperties)(physical, &raw mut memory);
