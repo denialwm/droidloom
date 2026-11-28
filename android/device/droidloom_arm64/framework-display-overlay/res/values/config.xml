@@ -14,4 +14,13 @@
          work when the host display is off; the cell has no motion sensor. -->
     <bool name="config_enableAutoPowerModes">true</bool>
     <bool name="config_autoPowerModeUseMotionSensor">false</bool>
+    <!-- With the Google apps add-on, Play services is Android's fused and
+         network location provider, as on Pixels. Android gives location to
+         these packages for good at the first start of new storage; without
+         it, every app asking Play services for its position gets none. A
+         package that is not installed is skipped. -->
+    <string-array name="config_locationProviderPackageNames" translatable="false">
+        <item>com.android.location.fused</item>
+        <item>com.google.android.gms</item>
+    </string-array>
 </resources>

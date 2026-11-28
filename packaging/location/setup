@@ -1,0 +1,14 @@
+#!/system/bin/sh
+# Android init invokes this once after boot, as shell.
+# The image lists Play services among the location provider packages, which
+# Android grants location only at the first start of new storage. Storage
+# made before that gets the same grant here; without it, every app asking
+# Play services for its position gets none.
+set -eu
+export PATH=/system/bin:/system/xbin
+if [ -z "$(cmd package path com.google.android.gms 2>/dev/null || true)" ]; then
+    exit 0
+fi
+for permission in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION; do
+    cmd package grant com.google.android.gms "android.permission.$permission"
+done

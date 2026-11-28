@@ -69,6 +69,17 @@ service droidloom-app-optimize /system/bin/cmd package compile -m speed -p PRIOR
     oneshot
     stdio_to_kmsg
 
+# Play services' location grant for storage made before the image listed it
+# as a location provider package.
+service droidloom-location-setup /system/bin/sh /droidloom/ime/location-setup
+    class late_start
+    user shell
+    group shell
+    disabled
+    oneshot
+    stdio_to_kmsg
+
 on property:sys.boot_completed=1
     start droidloom-ime-setup
+    start droidloom-location-setup
     start droidloom-app-optimize
