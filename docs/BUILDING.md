@@ -45,8 +45,10 @@ The runner and all its build state live under `/mnt/puck/logix/droidloom`:
 - `cache/host-target/`: host Rust tooling build cache.
 - `cache/cargo-home/`: host Cargo downloads.
 - `sysroot/`: Arch Linux ARM root filesystem the aarch64 host programs link
-  against, with development headers and pkg-config files. `runner start`
-  refuses to arm without it.
+  against, with development headers and pkg-config files. It is a pacman
+  root kept by Denial OS's `denial/tools/alarm-sysroot`: `runner start`
+  brings it to the live Arch Linux ARM repositories and refuses to arm when
+  that fails, and the job does it again before it builds.
 
 The machine needs the usual build prerequisites plus `gh` (authenticated with
 repository administration access for runner registration), `curl`, `tar`,

@@ -10,6 +10,9 @@ use std::{
 const ROOT: &str = "/mnt/puck/logix/droidloom";
 const UNIT: &str = "droidloom-actions-runner";
 const NAME: &str = "droidloom-puck";
+/// Keeps the ARM64 sysroot a pacman root at the live Arch Linux ARM
+/// repositories; the same tool every Denial OS aarch64 pipeline runs.
+const SYSROOT_UPDATE: &str = "/mnt/development/denial-os/denial/tools/alarm-sysroot";
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -134,17 +137,23 @@ pub fn execute(action: Action) -> Result<()> {
             if !directory.join("run.sh").is_file() {
                 return Err("run runner setup first".into());
             }
+            // The job also cross-compiles aarch64: bring its root to the live
+            // repositories now, and fail here, not hours into it. The job
+            // updates it again before it builds.
+            let sysroot = root.join("sysroot");
+            let status = Command::new(SYSROOT_UPDATE)
+                .arg("update")
+                .arg(&sysroot)
+                .status()
+                .map_err(|error| format!("cannot run {SYSROOT_UPDATE}: {error}"))?;
+            if !status.success() {
+                return Err(
+                    format!("could not update the ARM64 sysroot {}", sysroot.display()).into(),
+                );
+            }
             unregister(&directory)?;
             let token = api("actions/runners/registration-token", "POST")?;
             // Do not print the registration token or place it in the service environment.
-            // The job also cross-compiles aarch64; fail here, not hours into it.
-            if !root.join("sysroot/usr/lib/pkgconfig").is_dir() {
-                return Err(format!(
-                    "no ARM64 sysroot at {}/sysroot (an Arch Linux ARM root with the host programs' libraries)",
-                    root.display()
-                )
-                .into());
-            }
             // Every release carries droidloom-gapps (docs/BUILDING.md).
             if !root.join("gapps/inputs.json").is_file() {
                 return Err(format!(
@@ -207,6 +216,9 @@ pub fn execute(action: Action) -> Result<()> {
                 .arg(format!(
                     "--setenv=DROIDLOOM_ARM64_SYSROOT={}/sysroot",
                     root.display()
+                ))
+                .arg(format!(
+                    "--setenv=DROIDLOOM_ARM64_SYSROOT_UPDATE={SYSROOT_UPDATE}"
                 ))
                 .arg(format!("--setenv=DROIDLOOM_GAPPS={}/gapps", root.display()))
                 .arg(directory.join("run.sh")));

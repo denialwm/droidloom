@@ -33,6 +33,9 @@ jobs:
           persist-credentials: false
       - name: Keep temporary files on the worker disk
         run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # The aarch64 programs link against this root: never an old one.
+      - name: Bring the ARM64 sysroot to the live Arch Linux ARM repositories
+        run: '"${DROIDLOOM_ARM64_SYSROOT_UPDATE:?runner start sets it}" update "$DROIDLOOM_ARM64_SYSROOT"'
       # Both architectures build at once; they take turns only for the
       # Android compile, which shares one source tree and output folder.
       - name: Build x86_64 and aarch64 packages using persistent local caches
