@@ -348,12 +348,7 @@ fn inspect_apk(
             ])
             .arg(path),
     )?;
-    let signer_sha256: Vec<String> = verification
-        .lines()
-        .filter_map(|line| line.split_once(" certificate SHA-256 digest: "))
-        .filter(|(prefix, _)| prefix.starts_with("Signer #"))
-        .map(|(_, value)| value.trim().to_ascii_lowercase())
-        .collect();
+    let signer_sha256 = signer_digests(&verification);
     if signer_sha256.is_empty()
         || signer_sha256
             .iter()
@@ -380,6 +375,31 @@ fn inspect_apk(
         },
         requested,
     ))
+}
+
+/// Signer certificate digests from `apksigner verify --print-certs`. Build
+/// Tools 36 name signers `Signer #1`, 37 names them by scheme, `V3.0 Signer:`.
+fn signer_digests(verification: &str) -> Vec<String> {
+    let mut digests: Vec<String> = Vec::new();
+    for (prefix, value) in verification
+        .lines()
+        .filter_map(|line| line.split_once(" certificate SHA-256 digest: "))
+    {
+        let scheme = prefix
+            .strip_suffix(" Signer:")
+            .and_then(|scheme| scheme.strip_prefix('V'));
+        let numbered = prefix
+            .strip_prefix("Signer #")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !numbered && scheme.is_none() {
+            continue;
+        }
+        let digest = value.trim().to_ascii_lowercase();
+        if !digests.contains(&digest) {
+            digests.push(digest);
+        }
+    }
+    digests
 }
 
 #[cfg(test)]
@@ -420,5 +440,22 @@ mod tests {
         assert_eq!(minimum_sdk("package: name='example'\n").unwrap(), 1);
         assert!(minimum_sdk("minSdkVersion:'Future'\n").is_err());
         assert!(minimum_sdk("minSdkVersion:'37\n").is_err());
+    }
+    #[test]
+    fn reads_signers_from_build_tools_36_and_37() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let old = format!(
+            "Signer #1 certificate DN: CN=Android\nSigner #1 certificate SHA-256 digest: {a}\nSigner #1 certificate SHA-1 digest: {}\n",
+            "c".repeat(40)
+        );
+        assert_eq!(signer_digests(&old), vec![a.clone()]);
+        let new = format!(
+            "V3.0 Signer: certificate DN: CN=Android\nV3.0 Signer: certificate SHA-256 digest: {}\nV3.0 Signer: public key SHA-256 digest: {b}\nV2 Signer: certificate SHA-256 digest: {a}\n",
+            a.to_ascii_uppercase()
+        );
+        assert_eq!(signer_digests(&new), vec![a.clone()]);
+        let lineage = format!("Signer #1 in lineage certificate SHA-256 digest: {b}\n");
+        assert!(signer_digests(&lineage).is_empty());
     }
 }
