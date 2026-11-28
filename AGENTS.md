@@ -78,7 +78,8 @@ moves, and the supervisor checks the base's hashes at each start. With the
 local add-on in `.work/gapps-arm64` (its version in `package-version`; built
 once with `droidloom-gapps build`, see docs/BUILDING.md), the build checks it
 against the candidate's Android images and packs it; a phone that has the
-package needs it installed once.
+package needs it installed once. Releases publish it too (`pacman -S
+droidloom-gapps`), pkgrel = the base's release.
 
 The user's manager is reached as root with
 `sudo -u USER XDG_RUNTIME_DIR=/run/user/UID DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/UID/bus systemctl --user`.
@@ -126,7 +127,9 @@ graphical session.
 
 The basic pipeline is `.github/workflows/ship.yml`. Before an authorized push to
 `main`, run `cargo run --locked -j 1 -p droidloom-package -- runner start` to arm
-the one-job worker under `/mnt/puck/logix/droidloom`. After the job, verify it is
-stopped with `runner status`; use `runner stop` to remove leftover registration.
+the one-job worker under `/mnt/puck/logix/droidloom`; its `gapps/` folder holds
+the Google apps inputs every release packs (docs/BUILDING.md, "Google apps in
+releases"). After the job, verify it is stopped with `runner status`; use
+`runner stop` to remove leftover registration.
 Preserve its caches. Increment `packaging/arch/version.json` before shipping
 changed package bytes. See `docs/BUILDING.md` for setup and recovery.

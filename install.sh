@@ -2,10 +2,12 @@
 # Install or update Droidloom on Arch Linux (x86_64) or Arch Linux ARM (aarch64).
 set -eu
 
+packages='droidloom-runtime droidloom-image'
 case "${1:-}" in
   --help|-h)
-    printf 'Usage: sh install.sh\nAdds the Droidloom pacman repository and installs/updates both packages.\n'
+    printf 'Usage: sh install.sh [--gapps]\nAdds the Droidloom pacman repository and installs/updates Droidloom.\n--gapps also installs Google apps (Play Store and Play services).\n'
     exit 0 ;;
+  --gapps) packages="$packages droidloom-gapps" ;;
   '') ;;
   *) printf 'Unknown argument: %s\n' "$1" >&2; exit 1 ;;
 esac
@@ -52,5 +54,6 @@ if ! grep -qxF "Include = $include" "$config"; then
   printf '\nInclude = %s\n' "$include" | as_root tee -a "$config" >/dev/null
 fi
 # Full upgrade avoids Arch partial upgrades; keep pacman's confirmation prompt.
-as_root pacman -Syu --needed droidloom-runtime droidloom-image
+# shellcheck disable=SC2086 # package names, split on purpose
+as_root pacman -Syu --needed $packages
 printf '\nDroidloom is installed. Run droidloomctl start as your ordinary desktop user.\n'

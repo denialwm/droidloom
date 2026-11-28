@@ -812,10 +812,12 @@ The runtime must include `gapps_dir` support before activation. Install the
 package with pacman only when ready; administrator access is needed to write
 the package-owned directory and update the package database. While Droidloom is
 stopped, add `"gapps_dir": "/usr/lib/droidloom/addons/gapps"` to its root-owned
-cell specification. Package installation alone does not activate Google apps
-on an installation that is already set up. The first setup selects an installed
-add-on by itself while Android has never booted on the storage, so installing
-the package before that setup is all a new installation needs.
+cell specification. The managed package does that itself: setup runs after it
+is installed or upgraded and selects the add-on while Android has never booted
+on the storage, so on a new installation installing the package is all it
+takes. Where Android already booted, setup leaves the storage and its
+configuration alone and says how to start on fresh storage
+([installation guide](INSTALL.md#google-apps)).
 The supervisor verifies root ownership and every base/output hash before boot,
 hashing an image again only after it changed since it last matched
 (`/var/cache/droidloom/gapps-verified.json`).
@@ -846,6 +848,34 @@ delivery or Play Integrity behavior. Validate those on the intended device,
 including repeat boots and package changes, before considering the integration
 ready for use. Google certification and redistribution rights are separate from
 successful image assembly; see [third-party scope](../THIRD_PARTY.md).
+
+### Google apps in releases
+
+Every release publishes `droidloom-gapps` for both architectures beside the
+other packages (`ship gapps` in `.github/workflows/ship.yml`). Its pkgver comes
+from the inputs and its pkgrel is the release of the Android base it was built
+for, `4.9.20260513-49` for base `0.1.0-49`, so a new base upgrades it.
+
+The worker keeps everything in `/mnt/puck/logix/droidloom/gapps`, named to the
+job by `DROIDLOOM_GAPPS`; `runner start` refuses without it:
+
+- `inputs.json`: `version`, the LiteGapps `archive` and its `sha256`, `aapt2`,
+  `apksigner`, and under `architectures` one entry per architecture that gets
+  the package, with its native `play_services_apk` and `play_store_apk` where
+  the archive's are of another architecture. Paths are relative to the folder.
+  Change `version` whenever an input changes.
+- `addons/<architecture>`: the add-on of the last base.
+- `packages/<architecture>`: its package.
+
+A release whose base images match the add-on's manifest reuses it, and its
+package: the one in `packages`, else the published one, else a new one. When
+the base moved, the step builds the add-on again from the inputs against the
+release's base images (from the packed `droidloom-base`, or the published one)
+and packs it, a few minutes. A failure stops the release before anything is
+published.
+
+Phone candidates (`tools/build`) pack the local add-on with the same pkgrel,
+so they match the published package while the base stays.
 
 Play Store also filters its catalog using Android's reported capabilities.
 The vendor product declares touch and distinct multitouch provided by Droidloom's

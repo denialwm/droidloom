@@ -64,13 +64,12 @@ offer alternative licenses for Droidloom's GPL-covered implementation.
 
 ## Binary distribution
 
-The optional `droidloom-gapps` workflow imports a user-supplied LiteGapps archive.
-Google APKs retain their separate proprietary terms. LiteGapps' installer license
-does not license Google's APKs. The workflow records source and APK hashes,
-preserves signer identity and includes the supplied notices; it does not grant
-redistribution rights or establish Google device certification. Keep these local
-payloads out of source control and resolve distribution rights independently
-before publishing a package containing them.
+The optional `droidloom-gapps` package is built from a LiteGapps archive and
+published in the package repository beside the other packages. Google APKs
+retain their separate proprietary terms. LiteGapps' installer license does not
+license Google's APKs. The build records source and APK hashes, preserves signer
+identity and includes the supplied notices; it does not establish Google device
+certification. Keep the archive, APKs and images out of source control.
 
 Both pacman packages include Droidloom's LICENSE, the full GPLv3 text and this
 scope document under `/usr/share/licenses/<package>/`. The runtime package also

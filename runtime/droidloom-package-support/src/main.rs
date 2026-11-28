@@ -188,13 +188,14 @@ fn environment(graphics: &Graphics) -> String {
     }
     text
 }
-/// Google apps start with Android's storage and cannot join it later, so the
-/// first setup selects an installed add-on while Android has never booted on
-/// the storage.
-fn selects_gapps(previous: Option<&Value>, addon: &Path, data: &Path) -> bool {
-    previous.is_none()
-        && addon.is_dir()
-        && fs::read_dir(data.join("data")).map_or(true, |mut entries| entries.next().is_none())
+/// Whether Android has never booted on the storage in `data`.
+fn fresh_storage(data: &Path) -> bool {
+    fs::read_dir(data.join("data")).map_or(true, |mut entries| entries.next().is_none())
+}
+/// Google apps start with Android's storage and cannot join it later, so setup
+/// selects an installed add-on while Android has never booted on the storage.
+fn selects_gapps(spec: &Value, addon: &Path, data: &Path) -> bool {
+    spec.get("gapps_dir").is_none() && addon.is_dir() && fresh_storage(data)
 }
 fn configuration(
     mut recipe: Value,
@@ -355,8 +356,13 @@ fn setup(
         &graphics,
     )?;
     let data = PathBuf::from(spec["data_dir"].as_str().unwrap());
-    if selects_gapps(previous.as_ref(), Path::new(GAPPS), &data) {
+    if selects_gapps(&spec, Path::new(GAPPS), &data) {
         spec["gapps_dir"] = json!(GAPPS);
+    } else if spec.get("gapps_dir").is_none() && Path::new(GAPPS).is_dir() {
+        println!(
+            "Google apps are installed but not active: Android already started on {} without them, and they need storage where Android never started. To start over with them, stop Droidloom, move that folder aside (it is kept as it is), then run: sudo pacman -S droidloom-gapps",
+            data.display()
+        );
     }
     let data = data.as_path();
     root_directory(data, 0o700)?;
@@ -575,17 +581,18 @@ mod tests {
         assert!(configuration(recipe(), Some(&previous), 1000, &GpuChoice::Auto, &drm(128)).is_err());
     }
     #[test]
-    fn first_setup_selects_installed_gapps_for_fresh_storage_only() {
+    fn setup_selects_installed_gapps_for_fresh_storage_only() {
         let root = tempfile::tempdir().unwrap();
         let (addon, data) = (root.path().join("gapps"), root.path().join("storage"));
-        assert!(!selects_gapps(None, &addon, &data));
+        let spec = json!({});
+        assert!(!selects_gapps(&spec, &addon, &data));
         fs::create_dir(&addon).unwrap();
-        assert!(selects_gapps(None, &addon, &data));
+        assert!(selects_gapps(&spec, &addon, &data));
         fs::create_dir_all(data.join("data")).unwrap();
-        assert!(selects_gapps(None, &addon, &data));
-        assert!(!selects_gapps(Some(&json!({})), &addon, &data));
+        assert!(selects_gapps(&spec, &addon, &data));
+        assert!(!selects_gapps(&json!({"gapps_dir": GAPPS}), &addon, &data));
         fs::create_dir(data.join("data/system")).unwrap();
-        assert!(!selects_gapps(None, &addon, &data));
+        assert!(!selects_gapps(&spec, &addon, &data));
     }
     #[test]
     fn gpu_choice_reaches_the_spec_and_the_server() {

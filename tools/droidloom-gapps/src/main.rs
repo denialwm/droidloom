@@ -87,6 +87,10 @@ enum Action {
         /// Package version, for example 4.9.20260513.
         #[arg(long)]
         version: String,
+        /// Package release: the release of the Android base it was built
+        /// against, so a rebuild for a newer base upgrades the installed one.
+        #[arg(long, default_value = "1")]
+        release: String,
         /// Package data for a separately maintained ARM developer runtime.
         #[arg(long)]
         standalone: bool,
@@ -178,9 +182,10 @@ fn execute() -> Result<()> {
             addon,
             output,
             version,
+            release,
             standalone,
         } => {
-            package::build(&addon, &output, &version, standalone)?;
+            package::build(&addon, &output, &version, &release, standalone)?;
         }
     }
     Ok(())

@@ -45,7 +45,28 @@ Never` applies only to `[droidloom]`. Other repositories keep their signing poli
 Pages serves the package database; GitHub Releases serves the package archives.
 On Arch Linux ARM (aarch64) the same script points pacman at the aarch64
 repository.
-Google apps are not included.
+
+### Google apps
+
+`sh install.sh --gapps` also installs `droidloom-gapps`: Google Services
+Framework, Play services and Play Store, for both architectures. On an existing
+installation, `sudo pacman -S droidloom-gapps` does the same. Pacman upgrades
+it with the rest of Droidloom when the Android base moves.
+
+Google apps must be there before Android first starts on its storage. On a new
+installation, or one where Android has never started, installing the package
+is all it takes. Where Android already started without them, the package says
+so and leaves that storage alone. To start over with Google apps there:
+
+```console
+droidloomctl stop
+sudo mv /var/lib/droidloom/users/$(id -u)/data /var/lib/droidloom/users/$(id -u)/data-before-gapps
+sudo pacman -S droidloom-gapps
+droidloomctl start
+```
+
+The old storage stays in `data-before-gapps`; `droidloomctl backup` before the
+move keeps a copy of it as an archive too.
 
 `droidloom-base` comes with them as a dependency.
 

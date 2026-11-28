@@ -10,16 +10,27 @@ fn version(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
+/// A pacman release: digits, with an optional `.N` of a phone candidate.
+fn release(value: &str) -> bool {
+    let mut parts = value.split('.');
+    let number = |part: Option<&str>| {
+        part.is_some_and(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    number(parts.next()) && parts.next().is_none_or(|p| number(Some(p))) && parts.next().is_none()
+}
+
 pub fn build(
     addon: &Path,
     output: &Path,
     package_version: &str,
+    package_release: &str,
     standalone: bool,
 ) -> Result<()> {
     if !version(package_version) || package_version.contains('-') {
-        return Err(
-            "the package version is not a plain version without a release".into(),
-        );
+        return Err("the package version is not a plain version without a release".into());
+    }
+    if !release(package_release) {
+        return Err("the package release is not a number such as 49 or 52.3".into());
     }
     new_output(output)?;
     let manifest = Manifest::load(&addon.join("manifest.json"))?;
@@ -79,7 +90,7 @@ pub fn build(
     // Only validated scalar values enter PKGBUILD. Paths are supplied via the
     // process working directory, never interpolated into shell source.
     let recipe = format!(
-        "pkgname=droidloom-gapps\npkgver={package_version}\npkgrel=1\narch=({})\npkgdesc='Optional locally imported Google apps for Droidloom Android 17'\nlicense=(LicenseRef-Android LicenseRef-Google MIT)\noptions=(!strip !debug !purge)\n{dependencies}package() {{\n  cp -a \"$startdir/payload/usr\" \"$pkgdir/\"\n  chown -R 0:0 \"$pkgdir/usr\"\n  chmod -R u=rwX,go=rX \"$pkgdir/usr\"\n}}\n",
+        "pkgname=droidloom-gapps\npkgver={package_version}\npkgrel={package_release}\narch=({})\npkgdesc='Optional Google apps for Droidloom Android 17'\nlicense=(LicenseRef-Android LicenseRef-Google MIT)\noptions=(!strip !debug !purge)\n{dependencies}package() {{\n  cp -a \"$startdir/payload/usr\" \"$pkgdir/\"\n  chown -R 0:0 \"$pkgdir/usr\"\n  chmod -R u=rwX,go=rX \"$pkgdir/usr\"\n}}\n",
         manifest.architecture.as_str()
     );
     write(&work.path().join("PKGBUILD"), recipe)?;
@@ -95,7 +106,13 @@ pub fn build(
         .ancestors()
         .find(|p| p.join("packaging/arch/Containerfile").is_file())
         .ok_or("run package inside the Droidloom checkout")?;
-    let storage = repo.join(".work/arch");
+    // The package build's own Arch builder storage, as droidloom-package uses it.
+    let storage = std::env::var_os("DROIDLOOM_PACKAGE_WORK")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| repo.join(".work/arch"));
+    if !storage.is_absolute() {
+        return Err("DROIDLOOM_PACKAGE_WORK must be an absolute path".into());
+    }
     fs::create_dir_all(&storage)?;
     let podman = || {
         let mut command = Command::new("podman");
@@ -180,5 +197,14 @@ mod tests {
         }
         assert!(version("4.9.20260513"));
         assert!(version("0.1.0-14"));
+    }
+    #[test]
+    fn accepts_only_numeric_releases() {
+        for input in ["49", "52.3", "1"] {
+            assert!(release(input));
+        }
+        for input in ["", "49.", ".3", "1.2.3", "4a", "$(id)", "1\narch=(any)"] {
+            assert!(!release(input));
+        }
     }
 }

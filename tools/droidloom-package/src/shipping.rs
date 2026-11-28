@@ -16,6 +16,9 @@ const RELEASE: &str = "packages";
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// Put droidloom-gapps beside each architecture's packages, built again
+    /// only when the Android base moved (DROIDLOOM_GAPPS names the inputs).
+    Gapps,
     /// Write the Pages databases and installer from the current package pairs.
     Prepare,
     /// Upload immutable package archives before deploying the Pages database.
@@ -23,7 +26,8 @@ pub enum Action {
 }
 
 /// One architecture's packages: runtime and image, then the base when this
-/// release packed one, with the build's base decision.
+/// release packed one and droidloom-gapps when `ship gapps` put one beside
+/// them, with the build's base decision.
 struct Release {
     packages: Vec<PathBuf>,
     decision: Decision,
@@ -57,6 +61,19 @@ fn packages(repo: &Path, version: &Version) -> Result<Release> {
     }
     if decision.packed {
         packages.push(checked(output.join(decision.file()))?);
+    }
+    let suffix = format!("-{}.pkg.tar.zst", version.architecture);
+    let mut gapps = Vec::new();
+    for entry in fs::read_dir(&output)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with("droidloom-gapps-") && name.ends_with(&suffix) {
+            gapps.push(name);
+        }
+    }
+    match gapps.as_slice() {
+        [] => {}
+        [name] => packages.push(checked(output.join(name))?),
+        _ => return Err(format!("more than one droidloom-gapps in {}", output.display()).into()),
     }
     Ok(Release { packages, decision })
 }
@@ -98,6 +115,9 @@ fn gh() -> Command {
 
 pub fn execute(action: Action) -> Result<()> {
     let repo = repository(None)?;
+    if let Action::Gapps = action {
+        return super::gapps::release(&repo);
+    }
     // Every architecture ships the same release, or none does.
     let mut releases = Vec::new();
     for architecture in Architecture::ALL {
@@ -140,11 +160,12 @@ pub fn execute(action: Action) -> Result<()> {
             fs::write(
                 site.join("index.html"),
                 format!(
-                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux on x86_64, Arch Linux ARM on aarch64. NVIDIA graphics are not supported yet; support is planned and under development, and <a href=\"https://denialwm.org/support.html\">supporting the project</a> helps it move forward.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update.</p>\n<p>Packages are unsigned and delivered over HTTPS. The installer configures this policy only for the Droidloom repository.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/latest\">Packages and source</a></p></html>\n",
+                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux on x86_64, Arch Linux ARM on aarch64. NVIDIA graphics are not supported yet; support is planned and under development, and <a href=\"https://denialwm.org/support.html\">supporting the project</a> helps it move forward.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n<p>Packages are unsigned and delivered over HTTPS. The installer configures this policy only for the Droidloom repository.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/latest\">Packages and source</a></p></html>\n",
                     version.directory()
                 ),
             )?;
         }
+        Action::Gapps => unreachable!(),
         Action::Publish => {
             let metadata = gh()
                 .args(["api", "repos/denialwm/droidloom/releases/tags/packages"])
@@ -206,7 +227,7 @@ pub fn execute(action: Action) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn publication_requires_runtime_image_and_a_packed_base_and_excludes_addons() {
+    fn publication_requires_runtime_image_and_a_packed_base_and_carries_gapps() {
         let temp = tempfile::tempdir().unwrap();
         let version = Version {
             version: "1.2.3".into(),
@@ -239,8 +260,21 @@ mod tests {
             "image",
         )
         .unwrap();
-        fs::write(output.join("droidloom-gapps-1-x86_64.pkg.tar.zst"), "addon").unwrap();
         assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 2);
+        fs::write(
+            output.join("droidloom-gapps-4.9-2-x86_64.pkg.tar.zst"),
+            "addon",
+        )
+        .unwrap();
+        assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 3);
+        fs::write(
+            output.join("droidloom-gapps-4.9-1-x86_64.pkg.tar.zst"),
+            "old",
+        )
+        .unwrap();
+        assert!(packages(temp.path(), &version).is_err());
+        fs::remove_file(output.join("droidloom-gapps-4.9-1-x86_64.pkg.tar.zst")).unwrap();
+        fs::remove_file(output.join("droidloom-gapps-4.9-2-x86_64.pkg.tar.zst")).unwrap();
         fs::write(
             output.join("base.json"),
             serde_json::to_vec(&decision(true)).unwrap(),

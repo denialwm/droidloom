@@ -16,10 +16,12 @@ Both packages include Droidloom's GPL notice and license text under
 the image includes Android and Mesa notices. See [THIRD_PARTY.md](../../THIRD_PARTY.md)
 for license scope and corresponding-source requirements.
 
-`droidloom-gapps` is a separate, explicitly enabled optional package built from
-a locally supplied archive. See [optional Google apps](../../docs/BUILDING.md#optional-google-apps).
-Managed add-on packages depend on the exact runtime/image release and stop
-Droidloom before upgrade or removal. The standalone ARM developer package has
+`droidloom-gapps` is a separate optional package, published in the repository
+with every release (`sh install.sh --gapps` or `pacman -S droidloom-gapps`). See
+[optional Google apps](../../docs/BUILDING.md#optional-google-apps). The managed
+package depends on runtime and image of any release, stops Droidloom before
+install, upgrade or removal, and runs setup afterwards, which turns it on when
+Android has never started on the storage. The standalone ARM developer package has
 no dependency on the x86_64 package workflow and requires an explicit stop
 before installation, replacement or removal. Neither form starts Android or
 changes its data automatically.

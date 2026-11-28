@@ -1,6 +1,7 @@
 //! Rust orchestration around makepkg's standard package interface.
 mod base;
 mod components;
+mod gapps;
 mod runner;
 mod shipping;
 mod validation;

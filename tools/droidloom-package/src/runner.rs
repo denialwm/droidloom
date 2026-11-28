@@ -145,6 +145,14 @@ pub fn execute(action: Action) -> Result<()> {
                 )
                 .into());
             }
+            // Every release carries droidloom-gapps (docs/BUILDING.md).
+            if !root.join("gapps/inputs.json").is_file() {
+                return Err(format!(
+                    "no Google apps inputs at {}/gapps/inputs.json",
+                    root.display()
+                )
+                .into());
+            }
             let status = Command::new(directory.join("config.sh"))
                 .current_dir(&directory)
                 .args([
@@ -200,6 +208,7 @@ pub fn execute(action: Action) -> Result<()> {
                     "--setenv=DROIDLOOM_ARM64_SYSROOT={}/sysroot",
                     root.display()
                 ))
+                .arg(format!("--setenv=DROIDLOOM_GAPPS={}/gapps", root.display()))
                 .arg(directory.join("run.sh")));
             if result.is_err() {
                 unregister(&directory)?;

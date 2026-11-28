@@ -61,6 +61,9 @@ jobs:
           wait "$x86_64" || status=1
           wait "$aarch64" || status=1
           exit "$status"
+      # Built again only when a release moves the Android base.
+      - name: Pack Google apps for each architecture's base
+        run: cargo run --locked -j 1 -p droidloom-package -- ship gapps
       - name: Prepare pacman database and installer
         run: cargo run --locked -j 1 -p droidloom-package -- ship prepare
       - name: Upload packages and matching source
