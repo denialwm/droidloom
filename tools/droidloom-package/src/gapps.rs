@@ -3,7 +3,7 @@
 //! architecture and the inputs it is built from; a release reuses the add-on
 //! while the base stays, builds it again when the base moved, and packs it with
 //! the base's release as its pkgrel, so a newer base always upgrades it.
-use super::{Architecture, Result, Version, base::Decision, run};
+use super::{Architecture, Result, Version, base::Decision, run, shipping::DOWNLOADS};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -12,8 +12,6 @@ use std::{
     process::Command,
 };
 
-/// Where the package archives are published.
-const DOWNLOADS: &str = "https://github.com/denialwm/droidloom/releases/download/packages";
 const ROLES: [&str; 3] = ["product", "system", "system_ext"];
 
 /// `inputs.json` in the worker's Google apps folder. Relative paths are

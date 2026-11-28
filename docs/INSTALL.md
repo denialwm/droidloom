@@ -28,17 +28,18 @@ your ordinary user. Do not run `droidloomctl start` or app launches with sudo.
 
 ## 2. Install the packages
 
-Install or update from the published pacman repository:
+Install or update from the published pacman repository, with Google apps:
 
 ```console
 curl -fLO https://denialwm.github.io/droidloom/install.sh
 less install.sh
-sh install.sh
+sh install.sh --gapps
 ```
 
-The script adds `/etc/pacman.d/droidloom.conf` to pacman's configuration and runs
-`pacman -Syu --needed droidloom-runtime droidloom-image`, with pacman's normal
-confirmation. This performs a full system upgrade to avoid partial Arch upgrades.
+Plain `sh install.sh` installs Droidloom without Google apps. The script adds
+`/etc/pacman.d/droidloom.conf` to pacman's configuration and runs `pacman -Syu
+--needed droidloom-runtime droidloom-image` (with `droidloom-gapps` for
+`--gapps`), with pacman's normal confirmation. This performs a full system upgrade to avoid partial Arch upgrades.
 Run the same script again to update, or use your normal `sudo pacman -Syu`.
 The initial repository publishes **unsigned packages over HTTPS**; `SigLevel =
 Never` applies only to `[droidloom]`. Other repositories keep their signing policy.
@@ -48,10 +49,10 @@ repository.
 
 ### Google apps
 
-`sh install.sh --gapps` also installs `droidloom-gapps`: Google Services
-Framework, Play services and Play Store, for both architectures. On an existing
-installation, `sudo pacman -S droidloom-gapps` does the same. Pacman upgrades
-it with the rest of Droidloom when the Android base moves.
+`droidloom-gapps` holds Google Services Framework, Play services and Play
+Store, for both architectures, about 500 MiB to download. `sh install.sh
+--gapps` installs it; on an existing installation, `sudo pacman -S
+droidloom-gapps` does the same. Pacman upgrades it with the rest of Droidloom.
 
 Google apps must be there before Android first starts on its storage. On a new
 installation, or one where Android has never started, installing the package

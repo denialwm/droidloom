@@ -98,7 +98,8 @@ apps run natively.
 
 Apps run during development include WhatsApp, Telegram, Discord, Firefox,
 TikTok, Google Play, Arknights, Arknights: Endfield, Brawl Stars, Clash of Clans
-and Neverness to Everness. Google apps are an optional add-on.
+and Neverness to Everness. Google Play comes with one flag at install:
+`sh install.sh --gapps`.
 
 ## Fast frames. Less wasted work.
 
@@ -157,19 +158,27 @@ Their contracts are in [docs/contracts](docs/contracts).
 Follow the **[step-by-step installation guide](docs/INSTALL.md)**, including
 first-time setup and **[installing APKs](docs/INSTALL.md#5-install-an-apk)**.
 
-1. Download and review the installer:
+On Arch Linux (x86_64) or Arch Linux ARM (aarch64):
 
-   ```console
-   curl -fLO https://denialwm.github.io/droidloom/install.sh
-   less install.sh
-   ```
+```console
+curl -fLO https://denialwm.github.io/droidloom/install.sh
+less install.sh
+sh install.sh --gapps
+droidloomctl start
+```
 
-2. Run `sh install.sh` to add the pacman repository and install or update
-   Droidloom's packages. It picks the x86_64 or aarch64 repository for your machine, asks
-   for administrator access and keeps pacman's confirmation before a full
-   system upgrade. Droidloom packages are currently unsigned over HTTPS; this
-   policy is scoped to the Droidloom repository. Later updates arrive through
-   normal `sudo pacman -Syu`.
+1. `sh install.sh --gapps` adds Droidloom's pacman repository and installs
+   Droidloom with Google apps: Play Store, Play services and Google Services
+   Framework. Leave out `--gapps` for Droidloom alone. It picks the x86_64 or
+   aarch64 repository for your machine, asks for administrator access and
+   keeps pacman's confirmation before a full system upgrade. Droidloom
+   packages are currently unsigned over HTTPS; this policy is scoped to the
+   Droidloom repository. Updates, Google apps included, arrive through normal
+   `sudo pacman -Syu`.
+2. Already installed without Google apps? `sudo pacman -S droidloom-gapps`.
+   They turn on by themselves if Android has never started yet; otherwise
+   they need fresh Android storage
+   ([how](docs/INSTALL.md#google-apps)).
 3. From your normal Wayland desktop terminal, run `droidloomctl start`. First start
    requests administrator authentication to create Android data, runtime
    configuration and the system-service permission. The guide includes an explicit
@@ -177,10 +186,7 @@ first-time setup and **[installing APKs](docs/INSTALL.md#5-install-an-apk)**.
 4. Try `droidloomctl launch com.android.settings`, then install your APKs with
    `droidloomctl install /path/to/application.apk`.
 
-Startup is manual; launching an app does not start a stopped runtime. Google
-apps are not included; an experimental
-[builder](docs/BUILDING.md#optional-google-apps) can add them from archives you
-supply.
+Startup is manual; launching an app does not start a stopped runtime.
 
 ## Use Droidloom
 

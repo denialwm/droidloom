@@ -20,7 +20,8 @@ never overwritten. A publication retry accepts existing assets only when their
 bytes match. If a rebuilt package differs, increment the release. Old archives
 stay available for users with cached pacman databases. Each package release also
 includes a matching Git source snapshot; pinned upstream sources and licenses
-are documented in that snapshot. Optional Google apps are not published.
+are documented in that snapshot. Each release also publishes `droidloom-gapps`
+([Google apps in releases](#google-apps-in-releases)).
 
 `droidloom-base` holds the Android partitions that change only with the pinned
 base, Teto or the image policy: `system.img`, `system_ext.img` and
@@ -707,8 +708,10 @@ A stopped service alone does not prove every package compiled successfully.
 
 ## Optional Google apps
 
-`droidloom-gapps` builds an optional add-on from a **locally supplied LiteGapps
-regular lite archive for Android 17/API 37**. The guest architecture comes from
+Releases publish `droidloom-gapps`; users install it with `sh install.sh
+--gapps` or `pacman -S droidloom-gapps` ([installation guide](INSTALL.md#google-apps)).
+This section is for building it. `droidloom-gapps` builds the add-on from a
+**LiteGapps regular lite archive for Android 17/API 37**. The guest architecture comes from
 the APK payload and base build properties, independently of the build host.
 Both raw ext4 developer partitions and the standard desktop EROFS partitions
 are supported. Every selected APK must contain the guest's native ABI or be

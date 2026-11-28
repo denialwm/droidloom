@@ -13,6 +13,9 @@ use std::{
 
 const REPOSITORY: &str = "denialwm/droidloom";
 const RELEASE: &str = "packages";
+/// Where the package archives are published.
+pub(crate) const DOWNLOADS: &str =
+    "https://github.com/denialwm/droidloom/releases/download/packages";
 
 #[derive(Subcommand)]
 pub enum Action {
@@ -155,13 +158,30 @@ pub fn execute(action: Action) -> Result<()> {
                     fs::copy(database.join(format!("{name}.tar.gz")), database.join(name))?;
                 }
             }
+            // Phones flash Google apps before Android first starts: this page
+            // is where they find the current file.
+            let gapps: Vec<String> = packages
+                .iter()
+                .filter_map(|path| path.file_name()?.to_str())
+                .filter(|name| name.starts_with("droidloom-gapps-"))
+                .map(|name| format!("<a href=\"{DOWNLOADS}/{name}\">{name}</a>"))
+                .collect();
+            let gapps = if gapps.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<p>Google apps, to flash on a phone with its image: {}</p>\n",
+                    gapps.join(" · ")
+                )
+            };
             fs::copy(repo.join("install.sh"), site.join("install.sh"))?;
             fs::write(site.join(".nojekyll"), "")?;
             fs::write(
                 site.join("index.html"),
                 format!(
-                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux on x86_64, Arch Linux ARM on aarch64. NVIDIA graphics are not supported yet; support is planned and under development, and <a href=\"https://denialwm.org/support.html\">supporting the project</a> helps it move forward.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n<p>Packages are unsigned and delivered over HTTPS. The installer configures this policy only for the Droidloom repository.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/latest\">Packages and source</a></p></html>\n",
-                    version.directory()
+                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux on x86_64, Arch Linux ARM on aarch64. NVIDIA graphics are not supported yet; support is planned and under development, and <a href=\"https://denialwm.org/support.html\">supporting the project</a> helps it move forward.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n{}<p>Packages are unsigned and delivered over HTTPS. The installer configures this policy only for the Droidloom repository.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/latest\">Packages and source</a></p></html>\n",
+                    version.directory(),
+                    gapps
                 ),
             )?;
         }
