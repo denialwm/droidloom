@@ -45,7 +45,7 @@ whose US characters would replace the layout's symbols. Its character map also
 remaps the scan code where that layout moves keys; otherwise the receiver's
 US-position key code stands.
 
-The receiver validates input ABI 7 and rejects stale incarnations. It sleeps in
+The receiver validates input ABI 9 and rejects stale incarnations. It sleeps in
 socket polling at idle, cancels keys/gestures on disconnect or route retirement,
 and retains Binder tokens through cancellation dispatch. Native input ABI 2
 metadata prevents mixed framework/Composer builds. The Wayland presenter writes
@@ -55,3 +55,26 @@ duplicate and forwards no touch/key records. The existing framework policy
 handler applies the low-frequency PowerManager callback. System_server delegates
 authenticated connected descriptors to the existing IME/SystemUI adapters; their
 payloads travel directly to the host. No standalone input bridge remains.
+
+## Game controllers
+
+`0006-droidloom-host-controllers.patch` lets Android read the host's game
+controllers without a `/dev/input` node. The presenter watches the host's
+`/dev/input`, opens every node with gamepad or joystick buttons and no letter
+keys or pointer buttons (Steam's virtual gamepad aside, which mirrors a
+physical one), and sends its descriptor in an input ABI 9 controller record.
+The receiver hands it to `EventHub::addHostController`, which opens it as an
+ordinary evdev device: Android's key layouts by vendor and product, axes,
+rumble and player lights all apply. The device keeps a duplicate, so a reopen
+finds it again; its path names no sysfs node, so no battery or lights are
+looked up there.
+
+Controller input follows the host's keyboard focus, not Android's. The
+presenter names the focused task's route in a controller-focus record; the
+receiver passes that task's application token and display to
+`InputDispatcher::setHostControllerTarget`. Every key or motion the reader
+produces with a gamepad, joystick or D-pad source then goes to that
+application's window, and is dropped while no Droidloom window has focus.
+Switching applications cancels buttons still held in the one that lost them.
+A disconnect detaches every controller; the presenter hands them over again
+on the next connection.

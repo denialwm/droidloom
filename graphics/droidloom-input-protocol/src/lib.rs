@@ -1,8 +1,11 @@
-//! Fixed-size, descriptor-free records for the Android framework bridge.
+//! Fixed-size records for the Android framework bridge.
 //!
 //! The Wayland compositor remains the physical-input authority. This protocol
 //! carries touch, scroll and keyboard events already routed to one
-//! authenticated Android task surface.
+//! authenticated Android task surface. Game controllers are the one exception
+//! to forwarding: the host hands Android an open evdev descriptor per
+//! controller, the only record that carries one, and names the task that
+//! receives their input.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -12,7 +15,7 @@ use core::fmt;
 /// Marker at the start of every input record.
 pub const MAGIC: [u8; 4] = *b"DLIN";
 /// Wire protocol major version.
-pub const PROTOCOL_MAJOR: u16 = 8;
+pub const PROTOCOL_MAJOR: u16 = 9;
 
 /// Build metadata retained by the native sender for offline package verification.
 pub const BUILD_COMPATIBILITY: [u8; 26] = compatibility_marker(PROTOCOL_MAJOR);
@@ -47,6 +50,11 @@ pub const KIND_TASK_CLOSE: u8 = 5;
 pub const KIND_DISPLAY_POWER: u8 = 6;
 /// Record kind for one wheel or touchpad scroll at a task-local position.
 pub const KIND_SCROLL: u8 = 7;
+/// Record kind for a host game controller arriving (with its evdev descriptor)
+/// or leaving.
+pub const KIND_CONTROLLER: u8 = 8;
+/// Record kind for the task that receives game-controller input, or none.
+pub const KIND_CONTROLLER_FOCUS: u8 = 9;
 /// Highest pointer identity accepted by Android `MotionEvent`.
 pub const MAX_POINTER_ID: u32 = 31;
 /// Highest key identity defined by Linux's evdev input ABI.
@@ -75,6 +83,8 @@ pub enum InputProtocolError {
     Incarnation,
     /// Record length, version, reserved fields or kind is invalid.
     Record,
+    /// Game controller identities are non-zero.
+    Controller,
 }
 
 impl fmt::Display for InputProtocolError {
@@ -90,6 +100,7 @@ impl fmt::Display for InputProtocolError {
             Self::TaskExtent => "Android task bounds are outside the framework range",
             Self::Incarnation => "input requires a positive framework task incarnation",
             Self::Record => "invalid routed input record",
+            Self::Controller => "game controller identity must be non-zero",
         })
     }
 }
@@ -362,6 +373,58 @@ pub fn encode_display_power(powered: bool) -> [u8; RECORD_BYTES] {
     record
 }
 
+/// Encode a host game controller arriving or leaving. An arriving
+/// controller's record carries its open evdev descriptor as the packet's only
+/// ancillary descriptor; a leaving one carries none. Identities are the
+/// sender's and never reused while the connection lives.
+///
+/// # Errors
+///
+/// Rejects the zero identity.
+pub fn encode_controller(
+    id: u32,
+    attached: bool,
+) -> Result<[u8; RECORD_BYTES], InputProtocolError> {
+    if id == 0 {
+        return Err(InputProtocolError::Controller);
+    }
+    let mut record = [0_u8; RECORD_BYTES];
+    record[0..4].copy_from_slice(&MAGIC);
+    record[4..6].copy_from_slice(&PROTOCOL_MAJOR.to_le_bytes());
+    record[6] = KIND_CONTROLLER;
+    record[7] = u8::from(attached);
+    record[8..12].copy_from_slice(&id.to_le_bytes());
+    Ok(record)
+}
+
+/// Encode the task that receives game-controller input: the one holding the
+/// host's keyboard focus, or `None` while no Android window has it.
+///
+/// # Errors
+///
+/// Rejects task identities and incarnations Android cannot represent.
+pub fn encode_controller_focus(
+    route: Option<(u64, u64)>,
+) -> Result<[u8; RECORD_BYTES], InputProtocolError> {
+    let mut record = [0_u8; RECORD_BYTES];
+    record[0..4].copy_from_slice(&MAGIC);
+    record[4..6].copy_from_slice(&PROTOCOL_MAJOR.to_le_bytes());
+    record[6] = KIND_CONTROLLER_FOCUS;
+    if let Some((task_id, incarnation)) = route {
+        let task_id = u32::try_from(task_id).map_err(|_| InputProtocolError::TaskId)?;
+        if task_id == 0 || task_id > i32::MAX as u32 {
+            return Err(InputProtocolError::TaskId);
+        }
+        if incarnation == 0 || incarnation > i64::MAX as u64 {
+            return Err(InputProtocolError::Incarnation);
+        }
+        record[7] = 1;
+        record[36..40].copy_from_slice(&task_id.to_le_bytes());
+        record[40..48].copy_from_slice(&incarnation.to_le_bytes());
+    }
+    Ok(record)
+}
+
 /// Validated sample addressed to one framework task incarnation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
@@ -421,9 +484,22 @@ pub enum Record {
     Input(Sample),
     /// Whether any physical host output is powered.
     DisplayPower(bool),
+    /// A host game controller arrived, with exactly one evdev descriptor, or
+    /// left, with none.
+    Controller {
+        /// Sender-chosen identity, non-zero.
+        id: u32,
+        /// True when the packet carries the controller's descriptor.
+        attached: bool,
+    },
+    /// The task that receives game-controller input: task and incarnation,
+    /// or `None` to drop it.
+    ControllerFocus(Option<(i32, u64)>),
 }
 
-/// Decode exactly one descriptor-free packet. Retired task-control kinds are rejected.
+/// Decode exactly one packet. Only an attaching controller carries a
+/// descriptor; the caller checks the count. Retired task-control kinds are
+/// rejected.
 ///
 /// # Errors
 /// Rejects malformed, incompatible or out-of-range records.
@@ -442,6 +518,37 @@ pub fn decode(bytes: &[u8]) -> Result<Record, InputProtocolError> {
             return Err(InputProtocolError::Record);
         }
         return Ok(Record::DisplayPower(bytes[7] != 0));
+    }
+    if bytes[6] == KIND_CONTROLLER {
+        let id = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        if bytes[7] > 1 || id == 0 || bytes[12..].iter().any(|byte| *byte != 0) {
+            return Err(InputProtocolError::Record);
+        }
+        return Ok(Record::Controller {
+            id,
+            attached: bytes[7] != 0,
+        });
+    }
+    if bytes[6] == KIND_CONTROLLER_FOCUS {
+        if bytes[8..36].iter().any(|byte| *byte != 0) {
+            return Err(InputProtocolError::Record);
+        }
+        return match bytes[7] {
+            0 if bytes[36..].iter().all(|byte| *byte == 0) => Ok(Record::ControllerFocus(None)),
+            1 => {
+                let task = i32::try_from(u32::from_le_bytes(bytes[36..40].try_into().unwrap()))
+                    .map_err(|_| InputProtocolError::TaskId)?;
+                let incarnation = u64::from_le_bytes(bytes[40..48].try_into().unwrap());
+                if task <= 0 {
+                    return Err(InputProtocolError::TaskId);
+                }
+                if incarnation == 0 || incarnation > i64::MAX as u64 {
+                    return Err(InputProtocolError::Incarnation);
+                }
+                Ok(Record::ControllerFocus(Some((task, incarnation))))
+            }
+            _ => Err(InputProtocolError::Record),
+        };
     }
     let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
     let wide = |offset| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
@@ -772,6 +879,51 @@ mod tests {
         assert_eq!(record[7], 0);
         assert_eq!(&record[8..12], &29_u32.to_le_bytes());
         assert!(record[12..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn controller_records_round_trip_and_fail_closed() {
+        let attach = encode_controller(3, true).unwrap();
+        assert_eq!(attach[6], KIND_CONTROLLER);
+        assert_eq!(
+            decode(&attach),
+            Ok(Record::Controller {
+                id: 3,
+                attached: true
+            })
+        );
+        assert_eq!(
+            decode(&encode_controller(3, false).unwrap()),
+            Ok(Record::Controller {
+                id: 3,
+                attached: false
+            })
+        );
+        assert_eq!(
+            encode_controller(0, true),
+            Err(InputProtocolError::Controller)
+        );
+        for (offset, value) in [(7, 2), (8, 0), (12, 1), (47, 1)] {
+            let mut malformed = attach;
+            malformed[offset] = value;
+            assert!(decode(&malformed).is_err(), "offset {offset}");
+        }
+
+        let focus = encode_controller_focus(Some((29, 7))).unwrap();
+        assert_eq!(decode(&focus), Ok(Record::ControllerFocus(Some((29, 7)))));
+        let none = encode_controller_focus(None).unwrap();
+        assert_eq!(decode(&none), Ok(Record::ControllerFocus(None)));
+        assert!(encode_controller_focus(Some((0, 7))).is_err());
+        assert!(encode_controller_focus(Some((29, 0))).is_err());
+        for (record, offset, value) in [(focus, 7, 2), (focus, 8, 1), (focus, 40, 0), (none, 36, 1)]
+        {
+            let mut malformed = record;
+            malformed[offset] = value;
+            if offset == 40 {
+                malformed[40..48].fill(0);
+            }
+            assert!(decode(&malformed).is_err(), "offset {offset}");
+        }
     }
 
     #[test]

@@ -299,7 +299,7 @@ For manual desktop acceptance after activating a matching build:
 Routed input is received inside `libinputflinger`. Rust owns its listening socket
 below `/dev/socket/droidloom-framework`, a system-owned private directory. The
 existing policy's systemReady hook starts it without a support process or FD relay.
-The Rust receiver validates fixed 48-byte input ABI 7 records, including the
+The Rust receiver validates fixed 48-byte input ABI 9 records, including the
 framework task incarnation, and tracks gestures, repeats and modifiers. A small
 C++ adapter constructs native Android events and calls the existing targeted
 InputDispatcher entry point without the support bridge's per-event Java objects
@@ -310,7 +310,9 @@ no task-bounds Binder query or SurfaceFlinger token lookup. Retirement, token
 replacement and disconnects cancel active input. The presenter writes directly
 to InputFlinger over a dedicated nonblocking socket. Composer only delegates a
 connected writer FD on startup/recovery and publishes task-route metadata;
-it forwards no touch/key events. Native input ABI 2
+it forwards no touch/key events. Game controllers travel as open evdev
+descriptors on the same socket; see `android/inputflinger/README.md`. Native
+input ABI 2
 metadata pairs services.jar, InputFlinger and Composer, and bundle
 verification also checks InputFlinger's input wire version against Composer.
 Boot `framework.jar`, public AIDL and stock Binder transaction numbers remain

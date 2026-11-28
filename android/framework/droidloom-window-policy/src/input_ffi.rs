@@ -3,8 +3,8 @@ use crate::input::{Engine, Event, RoutedEvent, Target};
 use droidloom_denial_ipc::{IpcError, SeqPacket, SeqPacketListener};
 use droidloom_input_protocol::{decode, Record, RECORD_BYTES};
 use std::{
-    collections::BTreeMap,
-    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+    collections::{BTreeMap, BTreeSet},
+    os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -20,15 +20,24 @@ pub static DROIDLOOM_NATIVE_INPUT_WIRE_ABI: [u8; 26] =
 type Inject = unsafe extern "C" fn(usize, *const Event, usize) -> bool;
 type WorkerLifecycle = unsafe extern "C" fn(usize, bool) -> bool;
 type Release = unsafe extern "C" fn(usize);
+/// Game controllers: `CONTROLLER_ATTACH` transfers `fd`, `CONTROLLER_DETACH`
+/// names an attached identity, `CONTROLLER_FOCUS` passes a borrowed task token
+/// or zero, with the task's Android display in place of the identity.
+type Controller = unsafe extern "C" fn(usize, u32, u32, i32, usize) -> bool;
+const CONTROLLER_ATTACH: u32 = 1;
+const CONTROLLER_DETACH: u32 = 2;
+const CONTROLLER_FOCUS: u32 = 3;
 #[derive(Clone, Copy)]
 struct Sink {
     context: usize,
     inject: Inject,
     lifecycle: WorkerLifecycle,
+    controller: Controller,
 }
 struct Token {
     pointer: usize,
     incarnation: u64,
+    display: i32,
     release: Release,
 }
 impl Drop for Token {
@@ -44,6 +53,12 @@ struct State {
     sink: Option<Sink>,
     recovering: bool,
     pending_retire: BTreeMap<i32, u64>,
+    /// Controllers Android holds for the connected sender.
+    controllers: BTreeSet<u32>,
+    /// The task the host names for controller input, and whether Android's
+    /// dispatcher currently targets its token.
+    controller_focus: Option<(i32, u64)>,
+    controller_target: Option<(i32, u64)>,
 }
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -111,6 +126,7 @@ impl State {
             self.engine.retire(task, incarnation, now());
             self.tokens.remove(&task);
         }
+        self.aim_controllers();
         true
     }
     fn process(&mut self, sample: droidloom_input_protocol::Sample) -> Result<(), &'static str> {
@@ -127,6 +143,53 @@ impl State {
         self.engine = next;
         Ok(())
     }
+    fn controller(&self, operation: u32, id: u32, fd: i32, token: usize) -> bool {
+        // SAFETY: as dispatch; an attached descriptor's ownership moves to C++.
+        self.sink.is_some_and(|sink| unsafe {
+            (sink.controller)(sink.context, operation, id, fd, token)
+        })
+    }
+    fn attach_controller(&mut self, id: u32, fd: OwnedFd) {
+        if self.controllers.contains(&id) || self.sink.is_none() {
+            return; // Dropping the descriptor closes it.
+        }
+        if self.controller(CONTROLLER_ATTACH, id, fd.into_raw_fd(), 0) {
+            self.controllers.insert(id);
+        }
+    }
+    fn detach_controller(&mut self, id: u32) {
+        if self.controllers.remove(&id) {
+            self.controller(CONTROLLER_DETACH, id, -1, 0);
+        }
+    }
+    /// Point Android's controller input at the focused task's current token,
+    /// or nowhere when the host names none or the named incarnation is gone.
+    fn aim_controllers(&mut self) {
+        // Compare routes, not token addresses: a replaced token's allocation
+        // may be reused by its successor.
+        let target = self.controller_focus.filter(|(task, incarnation)| {
+            self.tokens
+                .get(task)
+                .is_some_and(|token| token.incarnation == *incarnation)
+        });
+        if target == self.controller_target {
+            return;
+        }
+        let (display, token) = target
+            .and_then(|(task, _)| self.tokens.get(&task))
+            .map_or((0, 0), |token| (token.display, token.pointer));
+        let display = u32::try_from(display).unwrap_or(0); // Publication rejects negatives.
+        if self.controller(CONTROLLER_FOCUS, display, -1, token) {
+            self.controller_target = target;
+        }
+    }
+    fn release_controllers(&mut self) {
+        for id in std::mem::take(&mut self.controllers) {
+            self.controller(CONTROLLER_DETACH, id, -1, 0);
+        }
+        self.controller_focus = None;
+        self.aim_controllers();
+    }
     fn publish(&mut self, target: Target, token: Token) -> bool {
         if self.recovering && !self.reset() {
             return false;
@@ -137,6 +200,7 @@ impl State {
         }
         self.engine = next;
         self.tokens.insert(target.task, token);
+        self.aim_controllers();
         true
     }
     fn retire(&mut self, task: i32, incarnation: u64) {
@@ -155,6 +219,7 @@ impl State {
         }
         self.engine = next;
         self.tokens.remove(&task);
+        self.aim_controllers();
     }
 }
 
@@ -178,6 +243,7 @@ pub extern "C" fn droidloom_input_publish(
     let token = Token {
         pointer: token,
         incarnation: u64::try_from(incarnation).unwrap_or(0),
+        display,
         release,
     };
     if task <= 0 || display < 0 || incarnation <= 0 || token_identity == 0 {
@@ -236,11 +302,13 @@ pub extern "C" fn droidloom_input_create(
     context: usize,
     inject: Inject,
     lifecycle: WorkerLifecycle,
+    controller: Controller,
 ) -> *mut Handle {
     let sink = Sink {
         context,
         inject,
         lifecycle,
+        controller,
     };
     state().sink = Some(sink);
     Box::into_raw(Box::new(Handle {
@@ -351,7 +419,10 @@ fn listen(handle: &Handle, listener: SeqPacketListener, path: Option<SocketPath>
             if let Err(error) = receive(&listener, &receiver) {
                 eprintln!("Droidloom native input: {error}");
             }
-            state().reset();
+            let mut ended = state();
+            ended.reset();
+            ended.release_controllers();
+            drop(ended);
             // SAFETY: cancellation has finished; this is the matching detach.
             unsafe { (sink.lifecycle)(sink.context, false) };
         })
@@ -389,6 +460,7 @@ pub unsafe extern "C" fn droidloom_input_destroy(handle: *mut Handle) {
     }
     let mut state = state();
     let retired = state.reset();
+    state.release_controllers();
     state.sink = None;
     if retired {
         state.engine = Engine::default();
@@ -449,15 +521,32 @@ fn receive(listener: &SeqPacketListener, wake: &SeqPacket) -> Result<(), String>
         }
         let mut bytes = [0; RECORD_BYTES];
         while ready(client.as_fd(), wake)? {
-            let record = match client.receive_record_into(&mut bytes) {
-                Ok(record) if record.descriptors.is_empty() => record,
-                _ => break,
+            let Ok(mut record) = client.receive_record_into(&mut bytes) else {
+                break;
             };
             let Ok(decoded) = decode(record.bytes) else {
                 break;
             };
+            // Only an arriving controller carries a descriptor, exactly one.
+            let attaching = matches!(decoded, Record::Controller { attached: true, .. });
+            if record.descriptors.len() != usize::from(attaching) {
+                break;
+            }
             let mut state = state();
             match decoded {
+                Record::Controller { id, attached: true } => {
+                    if let Some(fd) = record.descriptors.pop() {
+                        state.attach_controller(id, fd);
+                    }
+                }
+                Record::Controller {
+                    id,
+                    attached: false,
+                } => state.detach_controller(id),
+                Record::ControllerFocus(focus) => {
+                    state.controller_focus = focus;
+                    state.aim_controllers();
+                }
                 Record::DisplayPower(powered) => {
                     if !powered {
                         state.reset();
@@ -480,7 +569,13 @@ fn receive(listener: &SeqPacketListener, wake: &SeqPacket) -> Result<(), String>
                 },
             }
         }
-        state().reset();
+        {
+            // A sender's controllers and focus end with its connection; the
+            // next one announces its own.
+            let mut state = state();
+            state.reset();
+            state.release_controllers();
+        }
         // If shutdown woke the inner loop, it must also end the accept loop.
         if !ready_now(wake)? {
             return Ok(());
@@ -514,6 +609,10 @@ mod tests {
         time::Duration,
     };
 
+    /// The receiver's state is process-wide, as in `InputFlinger`; tests that
+    /// drive it through the C ABI take turns.
+    static GLOBAL_RECEIVER: Mutex<()> = Mutex::new(());
+
     struct Context {
         sender: mpsc::Sender<Event>,
         starts: AtomicUsize,
@@ -531,6 +630,13 @@ mod tests {
         true
     }
     unsafe extern "C" fn startup_failure(_: usize, _: bool) -> bool {
+        false
+    }
+    unsafe extern "C" fn no_controllers(_: usize, _: u32, _: u32, fd: i32, _: usize) -> bool {
+        if fd >= 0 {
+            // SAFETY: attach transfers the descriptor's ownership.
+            drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        }
         false
     }
 
@@ -593,6 +699,7 @@ mod tests {
                 context: std::ptr::from_mut(verifier) as usize,
                 inject: verify,
                 lifecycle: startup_failure,
+                controller: no_controllers,
             }),
             ..State::default()
         };
@@ -612,6 +719,7 @@ mod tests {
             Token {
                 pointer: 9,
                 incarnation: 7,
+                display: 0,
                 release: keep_token,
             },
         );
@@ -690,6 +798,7 @@ mod tests {
             Token {
                 pointer: 10,
                 incarnation: 8,
+                display: 0,
                 release: keep_token
             }
         ));
@@ -707,6 +816,7 @@ mod tests {
             Token {
                 pointer: 10,
                 incarnation: 8,
+                display: 0,
                 release: keep_token
             }
         ));
@@ -728,6 +838,9 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)] // Exercise the full reconnect/retire/shutdown lifecycle.
     fn inherited_socket_dispatches_cancels_and_replaces_without_an_idle_poll() {
+        let _global = GLOBAL_RECEIVER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(std::mem::size_of::<Event>(), 584);
         let dir = tempfile::tempdir().unwrap();
         let listener = SeqPacketListener::bind(dir.path().join("input")).unwrap();
@@ -738,7 +851,7 @@ mod tests {
             stops: AtomicUsize::new(0),
             verifier: Mutex::new(Verifier::default()),
         }));
-        let handle = droidloom_input_create(context as usize, inject, lifecycle);
+        let handle = droidloom_input_create(context as usize, inject, lifecycle, no_controllers);
         assert!(droidloom_input_publish(
             42,
             0,
@@ -922,7 +1035,8 @@ mod tests {
             droidloom_input_destroy(handle);
             assert_eq!((*context).starts.load(Ordering::SeqCst), 4);
             assert_eq!((*context).stops.load(Ordering::SeqCst), 4);
-            let failed = droidloom_input_create(context as usize, inject, startup_failure);
+            let failed =
+                droidloom_input_create(context as usize, inject, startup_failure, no_controllers);
             assert!(!droidloom_input_listen(
                 failed,
                 listener.as_fd().as_raw_fd()
@@ -930,5 +1044,84 @@ mod tests {
             droidloom_input_destroy(failed);
             drop(Box::from_raw(context));
         }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum ControllerCall {
+        Attach(u32),
+        Detach(u32),
+        Focus(usize),
+    }
+    unsafe extern "C" fn record_controller(
+        context: usize,
+        operation: u32,
+        id: u32,
+        fd: i32,
+        token: usize,
+    ) -> bool {
+        // SAFETY: the test keeps the channel alive until the receiver is joined.
+        let sender = unsafe { &*(context as *const Mutex<mpsc::Sender<ControllerCall>>) };
+        let call = match operation {
+            CONTROLLER_ATTACH => {
+                assert!(fd >= 0);
+                // SAFETY: attach transfers the descriptor's ownership.
+                drop(unsafe { OwnedFd::from_raw_fd(fd) });
+                ControllerCall::Attach(id)
+            }
+            CONTROLLER_DETACH => ControllerCall::Detach(id),
+            CONTROLLER_FOCUS => ControllerCall::Focus(token),
+            _ => return false,
+        };
+        sender.lock().unwrap().send(call).is_ok()
+    }
+    unsafe extern "C" fn accept_all(_: usize, _: *const Event, _: usize) -> bool {
+        true
+    }
+    unsafe extern "C" fn attach_none(_: usize, _: bool) -> bool {
+        true
+    }
+
+    #[test]
+    fn controllers_follow_the_focused_task_and_end_with_their_sender() {
+        use droidloom_input_protocol::{encode_controller, encode_controller_focus};
+        let _global = GLOBAL_RECEIVER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (sender, calls) = mpsc::channel::<ControllerCall>();
+        let context = Box::into_raw(Box::new(Mutex::new(sender)));
+        let next = || calls.recv_timeout(Duration::from_secs(2)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let listener = SeqPacketListener::bind(dir.path().join("input")).unwrap();
+        let handle =
+            droidloom_input_create(context as usize, accept_all, attach_none, record_controller);
+        // SAFETY: live Handle and listener; destroy is called once after all I/O.
+        assert!(unsafe { droidloom_input_listen(handle, listener.as_fd().as_raw_fd()) });
+        let client = SeqPacket::connect(dir.path().join("input")).unwrap();
+        let (device, _peer) = SeqPacket::pair().unwrap();
+        client
+            .send_record(&encode_controller(5, true).unwrap(), &[device.as_fd()])
+            .unwrap();
+        assert_eq!(next(), ControllerCall::Attach(5));
+        // Focus may name a task before WMS publishes its token.
+        client
+            .send_record(&encode_controller_focus(Some((61, 3))).unwrap(), &[])
+            .unwrap();
+        let token = Box::into_raw(Box::new(61_u64)) as usize;
+        assert!(droidloom_input_publish(61, 0, 3, 0, 0, 61, token, release));
+        assert_eq!(next(), ControllerCall::Focus(token));
+        droidloom_input_retire(61, 3);
+        assert_eq!(next(), ControllerCall::Focus(0));
+        // A descriptor on any other record, or none on an attach, ends the sender.
+        client
+            .send_record(&encode_controller(6, true).unwrap(), &[])
+            .unwrap();
+        assert_eq!(next(), ControllerCall::Detach(5));
+        drop(client);
+        // SAFETY: stop joins the worker before its callback context is freed.
+        unsafe {
+            droidloom_input_destroy(handle);
+            drop(Box::from_raw(context));
+        }
+        assert!(calls.try_recv().is_err());
     }
 }

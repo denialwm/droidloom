@@ -3,6 +3,8 @@
 #include "DroidloomInput.h"
 #include <dispatcher/InputDispatcher.h>
 #include <InputReaderBase.h>
+#include <EventHub.h>
+#include <android-base/unique_fd.h>
 #include <binder/IPCThreadState.h>
 #include <input/Input.h>
 #include <private/android_filesystem_config.h>
@@ -20,8 +22,9 @@ std::map<InputManager*, std::shared_ptr<DroidloomInput>> gManagers;
 }
 
 void DroidloomInput::registerManager(InputManager* manager,
-        inputdispatcher::InputDispatcher& dispatcher, InputReaderInterface& reader, JavaVM* vm) {
-    auto input = std::make_shared<DroidloomInput>(dispatcher, reader, vm);
+        inputdispatcher::InputDispatcher& dispatcher, InputReaderInterface& reader,
+        std::shared_ptr<EventHub> eventHub, JavaVM* vm) {
+    auto input = std::make_shared<DroidloomInput>(dispatcher, reader, std::move(eventHub), vm);
     std::lock_guard lock(gManagersLock);
     gManagers.emplace(manager, std::move(input));
 }
@@ -52,7 +55,8 @@ struct DroidloomInputEvent {
 static_assert(sizeof(DroidloomInputEvent) == 584);
 static_assert(offsetof(DroidloomInputEvent, downTime) == 40);
 extern "C" void* droidloom_input_create(uintptr_t,
-        bool (*)(uintptr_t, const DroidloomInputEvent*, uintptr_t), bool (*)(uintptr_t, bool));
+        bool (*)(uintptr_t, const DroidloomInputEvent*, uintptr_t), bool (*)(uintptr_t, bool),
+        bool (*)(uintptr_t, uint32_t, uint32_t, int32_t, uintptr_t));
 extern "C" bool droidloom_input_start(void*);
 extern "C" void droidloom_input_destroy(void*);
 extern "C" bool droidloom_input_publish(int32_t, int32_t, int64_t, int32_t, int32_t,
@@ -62,9 +66,13 @@ extern "C" void droidloom_input_retire(int32_t, int64_t);
 static void releaseToken(uintptr_t token) { delete reinterpret_cast<sp<IBinder>*>(token); }
 
 DroidloomInput::DroidloomInput(inputdispatcher::InputDispatcher& dispatcher,
-        InputReaderInterface& reader, JavaVM* vm)
-      : mDispatcher(dispatcher), mReader(reader), mVm(vm),
-        mNative(droidloom_input_create(reinterpret_cast<uintptr_t>(this), inject, workerLifecycle)) {}
+        InputReaderInterface& reader, std::shared_ptr<EventHub> eventHub, JavaVM* vm)
+      : mDispatcher(dispatcher), mReader(reader), mEventHub(std::move(eventHub)), mVm(vm),
+        mNative(droidloom_input_create(reinterpret_cast<uintptr_t>(this), inject, workerLifecycle,
+                controller)) {
+    // Controllers reach no Android window until the host names one.
+    mDispatcher.setHostControllerTarget(ui::LogicalDisplayId::INVALID, nullptr);
+}
 DroidloomInput::~DroidloomInput() { stop(); }
 void DroidloomInput::stop() {
     std::lock_guard lock(mRegistrationLock);
@@ -83,7 +91,7 @@ status_t DroidloomInput::transact(uint32_t code, const Parcel& data, Parcel* rep
         sp<IBinder> power;
         if (data.readStrongBinder(&power) != OK || power == nullptr || data.dataAvail() != 0) return BAD_VALUE;
         std::lock_guard registration(mRegistrationLock);
-        if (mNative == nullptr) mNative = droidloom_input_create(reinterpret_cast<uintptr_t>(this), inject, workerLifecycle);
+        if (mNative == nullptr) mNative = droidloom_input_create(reinterpret_cast<uintptr_t>(this), inject, workerLifecycle, controller);
         {
             std::lock_guard lock(mPowerLock);
             mPower = power;
@@ -122,6 +130,33 @@ bool DroidloomInput::workerLifecycle(uintptr_t context, bool starting) {
     // it gets the dispatcher's own scheduling (InputThread.cpp).
     if (!SetTaskProfiles(0, {"InputPolicy"})) ALOGW("Droidloom input worker kept normal scheduling");
     return attached;
+}
+
+// Game controllers: the host's open evdev descriptors become EventHub devices,
+// so Android maps, vibrates and lights them as its own. Their input goes to
+// the task the host focuses; the receiver passes that task's token.
+bool DroidloomInput::controller(uintptr_t context, uint32_t operation, uint32_t id, int32_t fd,
+        uintptr_t token) {
+    auto& input = *reinterpret_cast<DroidloomInput*>(context);
+    base::unique_fd descriptor(fd);
+    switch (operation) {
+        case 1:
+            if (!descriptor.ok() || id == 0) return false;
+            input.mEventHub->addHostController(id, std::move(descriptor));
+            return true;
+        case 2:
+            input.mEventHub->removeHostController(id);
+            return true;
+        case 3:
+            // The identity carries the task's Android display.
+            input.mDispatcher.setHostControllerTarget(
+                    token == 0 ? ui::LogicalDisplayId::INVALID
+                               : ui::LogicalDisplayId{static_cast<int32_t>(id)},
+                    token == 0 ? nullptr : *reinterpret_cast<const sp<IBinder>*>(token));
+            return true;
+        default:
+            return false;
+    }
 }
 
 bool DroidloomInput::inject(uintptr_t context, const DroidloomInputEvent* event, uintptr_t token) {

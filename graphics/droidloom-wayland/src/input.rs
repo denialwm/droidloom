@@ -2,8 +2,8 @@
 use droidloom_denial_ipc::{IpcError, SeqPacket};
 use droidloom_denial_protocol::{InputEvent, TouchAction};
 use droidloom_input_protocol::{
-    MAX_POINTER_ID, PROTOCOL_MAJOR, RECORD_BYTES, encode_display_power, encode_key, encode_scroll,
-    encode_touch, scale_fixed,
+    MAX_POINTER_ID, PROTOCOL_MAJOR, RECORD_BYTES, encode_controller, encode_controller_focus,
+    encode_display_power, encode_key, encode_scroll, encode_touch, scale_fixed,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -22,11 +22,16 @@ pub(super) struct Route {
 #[derive(Default)]
 pub(super) struct DirectInput {
     socket: Option<SeqPacket>,
-    queue: VecDeque<[u8; RECORD_BYTES]>,
+    /// Records, an arriving controller's with a duplicate of its descriptor.
+    queue: VecDeque<([u8; RECORD_BYTES], Option<OwnedFd>)>,
     pointers: BTreeMap<(u32, u32), (u32, Route)>,
     generation: u64,
     requested: bool,
     power: Option<bool>,
+    /// Host game controllers, kept to hand over again after a reconnect.
+    controllers: BTreeMap<u32, OwnedFd>,
+    /// The task controllers go to, as task and incarnation.
+    controller_focus: Option<(u64, u64)>,
 }
 
 impl DirectInput {
@@ -59,7 +64,55 @@ impl DirectInput {
         if let Some(power) = self.power {
             self.enqueue(encode_display_power(power))?;
         }
+        // A new connection starts with no controllers and none focused.
+        let ids: Vec<u32> = self.controllers.keys().copied().collect();
+        for id in ids {
+            self.enqueue_controller(id)?;
+        }
+        if self.controller_focus.is_some() {
+            self.enqueue(
+                encode_controller_focus(self.controller_focus).map_err(|e| e.to_string())?,
+            )?;
+        }
         Ok(true)
+    }
+
+    /// A host controller arrived; Android receives it now or on connection.
+    pub fn add_controller(&mut self, id: u32, fd: OwnedFd) -> Result<(), String> {
+        self.controllers.insert(id, fd);
+        if self.socket.is_some() {
+            self.enqueue_controller(id)?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_controller(&mut self, id: u32) -> Result<(), String> {
+        if self.controllers.remove(&id).is_some() && self.socket.is_some() {
+            self.enqueue(encode_controller(id, false).map_err(|e| e.to_string())?)?;
+        }
+        Ok(())
+    }
+
+    /// Name the task that receives controller input, or none.
+    pub fn set_controller_focus(&mut self, route: Option<Route>) -> Result<(), String> {
+        let focus = route.map(|route| (route.task, route.incarnation));
+        if focus == self.controller_focus {
+            return Ok(());
+        }
+        self.controller_focus = focus;
+        if self.socket.is_some() {
+            self.enqueue(encode_controller_focus(focus).map_err(|e| e.to_string())?)?;
+        }
+        Ok(())
+    }
+
+    fn enqueue_controller(&mut self, id: u32) -> Result<(), String> {
+        let Some(fd) = self.controllers.get(&id) else {
+            return Ok(());
+        };
+        let duplicate = fd.try_clone().map_err(|e| e.to_string())?;
+        let record = encode_controller(id, true).map_err(|e| e.to_string())?;
+        self.enqueue_with(record, Some(duplicate))
     }
 
     pub fn disconnect(&mut self) {
@@ -245,17 +298,31 @@ impl DirectInput {
     }
 
     fn enqueue(&mut self, record: [u8; RECORD_BYTES]) -> Result<(), String> {
+        self.enqueue_with(record, None)
+    }
+
+    fn enqueue_with(
+        &mut self,
+        record: [u8; RECORD_BYTES],
+        descriptor: Option<OwnedFd>,
+    ) -> Result<(), String> {
         self.flush()?;
         if self.queue.len() == QUEUE_LIMIT {
             return self.fail("native input queue exhausted; cancelling stream");
         }
-        self.queue.push_back(record);
+        self.queue.push_back((record, descriptor));
         self.flush()
     }
 
     pub fn flush(&mut self) -> Result<(), String> {
-        while let (Some(socket), Some(record)) = (self.socket.as_ref(), self.queue.front()) {
-            match socket.send_record(record, &[]) {
+        while let (Some(socket), Some((record, descriptor))) =
+            (self.socket.as_ref(), self.queue.front())
+        {
+            let descriptors: &[_] = match descriptor {
+                Some(fd) => &[fd.as_fd()],
+                None => &[],
+            };
+            match socket.send_record(record, descriptors) {
                 Ok(()) => {
                     self.queue.pop_front();
                 }
@@ -406,6 +473,82 @@ mod tests {
         );
         input.disconnect();
         assert!(receiver.receive_record().is_err()); // Native receiver can now cancel held input.
+    }
+
+    #[test]
+    fn controllers_and_their_focus_are_handed_over_again_on_each_connection() {
+        let mut input = DirectInput::default();
+        let (device, _peer) = SeqPacket::pair().unwrap();
+        // Known before any connection: sent once one exists.
+        input
+            .add_controller(4, device.as_fd().try_clone_to_owned().unwrap())
+            .unwrap();
+        input.set_controller_focus(Some(route())).unwrap();
+        for _ in 0..2 {
+            let (writer, receiver) = SeqPacket::pair().unwrap();
+            receiver
+                .set_io_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            let generation = input.next_request().unwrap();
+            input
+                .attach(
+                    generation,
+                    PROTOCOL_MAJOR,
+                    writer.as_fd().try_clone_to_owned().unwrap(),
+                )
+                .unwrap();
+            let attach = receiver.receive_record().unwrap();
+            assert_eq!(
+                decode(&attach.bytes),
+                Ok(Record::Controller {
+                    id: 4,
+                    attached: true
+                })
+            );
+            assert_eq!(attach.descriptors.len(), 1);
+            let focus = receiver.receive_record().unwrap();
+            assert_eq!(
+                decode(&focus.bytes),
+                Ok(Record::ControllerFocus(Some((42, 7))))
+            );
+            assert!(focus.descriptors.is_empty());
+            input.disconnect();
+        }
+        let (mut input, receiver) = {
+            let (writer, receiver) = SeqPacket::pair().unwrap();
+            receiver
+                .set_io_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
+            let generation = input.next_request().unwrap();
+            input
+                .attach(
+                    generation,
+                    PROTOCOL_MAJOR,
+                    writer.as_fd().try_clone_to_owned().unwrap(),
+                )
+                .unwrap();
+            (input, receiver)
+        };
+        receiver.receive_record().unwrap();
+        receiver.receive_record().unwrap();
+        // Unchanged focus sends nothing; a change and a removal do.
+        input.set_controller_focus(Some(route())).unwrap();
+        input.set_controller_focus(None).unwrap();
+        input.remove_controller(4).unwrap();
+        input.remove_controller(4).unwrap();
+        assert_eq!(
+            decode(&receiver.receive_record().unwrap().bytes),
+            Ok(Record::ControllerFocus(None))
+        );
+        assert_eq!(
+            decode(&receiver.receive_record().unwrap().bytes),
+            Ok(Record::Controller {
+                id: 4,
+                attached: false
+            })
+        );
+        input.disconnect();
+        assert!(receiver.receive_record().is_err());
     }
 
     #[test]

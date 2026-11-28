@@ -1,0 +1,263 @@
+diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
+index 64f7fea..efac085 100644
+--- a/services/inputflinger/InputManager.cpp
++++ b/services/inputflinger/InputManager.cpp
+@@ -229,12 +229,14 @@ InputManager::InputManager(const sp<InputReaderPolicyInterface>& readerPolicy,
+     mTracingStages.emplace_back(
+             std::make_unique<TracedInputListener>("UnwantedInteractionBlocker", *mBlocker));
+ 
+-    mReader = std::make_unique<InputReader>(std::make_unique<EventHub>(), readerPolicy,
+-                                            *mTracingStages.back(), vm, tracingBackend);
++    auto eventHub = std::make_shared<EventHub>();
++    mReader = std::make_unique<InputReader>(eventHub, readerPolicy, *mTracingStages.back(), vm,
++                                            tracingBackend);
+ #if !defined(__ANDROID_HOST__)
+     if (base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_tasks", false)) {
+         DroidloomInput::registerManager(this,
+-                *static_cast<inputdispatcher::InputDispatcher*>(mDispatcher.get()), *mReader, vm);
++                *static_cast<inputdispatcher::InputDispatcher*>(mDispatcher.get()), *mReader,
++                eventHub, vm);
+     }
+ #endif
+ }
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index 014d301..222373d 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -2469,9 +2469,19 @@ Result<sp<WindowInfoHandle>, InputEventInjectionResult>
+ InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventEntry& entry,
+                                                nsecs_t& nextWakeupTime) {
+     ui::LogicalDisplayId displayId = getTargetDisplayId(entry);
+-    const sp<IBinder> targetApplicationToken = entry.injectionState != nullptr
++    sp<IBinder> targetApplicationToken = entry.injectionState != nullptr
+             ? entry.injectionState->targetApplicationToken
+             : nullptr;
++    if (isHostControllerEventLocked(entry)) {
++        if (mHostControllerToken == nullptr) {
++            return injectionError(InputEventInjectionResult::FAILED); // No Android window has it.
++        }
++        mHostControllerDevices.insert(entry.type == EventEntry::Type::KEY
++                                              ? static_cast<const KeyEntry&>(entry).deviceId
++                                              : static_cast<const MotionEntry&>(entry).deviceId);
++        targetApplicationToken = mHostControllerToken;
++        displayId = mHostControllerDisplay;
++    }
+     sp<WindowInfoHandle> focusedWindowHandle = targetApplicationToken != nullptr
+             ? mWindowInfos.findWindowByApplicationToken(displayId, targetApplicationToken)
+             : getFocusedWindowHandleLocked(displayId);
+@@ -2481,8 +2491,9 @@ InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventE
+             : getValueByKey(mFocusedApplicationHandlesByDisplay, displayId);
+ 
+     if (targetApplicationToken != nullptr && focusedWindowHandle == nullptr) {
+-        ALOGW("Dropping targeted injected event because its application has no input window on "
++        ALOGW("Dropping targeted %s event because its application has no input window on "
+               "display %s.",
++              entry.injectionState != nullptr ? "injected" : "host controller",
+               displayId.toString().c_str());
+         return injectionError(InputEventInjectionResult::TARGET_MISMATCH);
+     }
+@@ -5986,6 +5997,49 @@ void InputDispatcher::setMinTimeBetweenUserActivityPokes(std::chrono::millisecon
+  * cancel all the unreleased display-unspecified events for the focused window on the old focused
+  * display. The display-specified events won't be affected.
+  */
++bool InputDispatcher::isHostControllerEventLocked(const EventEntry& entry) const {
++    // Android's /dev/input is empty in a Droidloom cell: every event the
++    // reader produces there comes from a controller the host passed in.
++    if (!mHostControllerRouting || entry.injectionState != nullptr) {
++        return false;
++    }
++    uint32_t source;
++    if (entry.type == EventEntry::Type::KEY) {
++        source = static_cast<const KeyEntry&>(entry).source;
++    } else if (entry.type == EventEntry::Type::MOTION) {
++        source = static_cast<const MotionEntry&>(entry).source;
++    } else {
++        return false;
++    }
++    return isFromSource(source, AINPUT_SOURCE_GAMEPAD) ||
++            isFromSource(source, AINPUT_SOURCE_JOYSTICK) || isFromSource(source, AINPUT_SOURCE_DPAD);
++}
++
++void InputDispatcher::setHostControllerTarget(ui::LogicalDisplayId displayId,
++                                              const sp<IBinder>& applicationToken) {
++    std::scoped_lock _l(mLock);
++    ScopedSyntheticEventTracer traceContext(mTracer);
++    // Buttons held in the application that loses the controllers come up as
++    // cancelled, as when Android's own focus leaves a window.
++    if (mHostControllerToken != nullptr &&
++        (mHostControllerToken != applicationToken || mHostControllerDisplay != displayId)) {
++        const sp<WindowInfoHandle> window =
++                mWindowInfos.findWindowByApplicationToken(mHostControllerDisplay,
++                                                          mHostControllerToken);
++        if (window != nullptr) {
++            for (const DeviceId deviceId : mHostControllerDevices) {
++                CancellationOptions options(CancellationOptions::Mode::CANCEL_NON_POINTER_EVENTS,
++                                            "host controller focus left the application", window,
++                                            deviceId, traceContext.getTracker());
++                synthesizeCancellationEventsForWindowLocked(options);
++            }
++        }
++    }
++    mHostControllerRouting = true;
++    mHostControllerToken = applicationToken;
++    mHostControllerDisplay = displayId;
++}
++
+ void InputDispatcher::setFocusedDisplay(ui::LogicalDisplayId displayId) {
+     { // acquire lock
+         std::scoped_lock _l(mLock);
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
+index 6be2824..4d32ca4 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.h
++++ b/services/inputflinger/dispatcher/InputDispatcher.h
+@@ -121,6 +121,12 @@ public:
+             android::os::InputEventInjectionSync syncMode, std::chrono::milliseconds timeout,
+             uint32_t policyFlags, const sp<IBinder>& targetApplicationToken);
+ 
++    // Droidloom: game controllers follow the host's keyboard focus, which
++    // names an application token, never Android's own focus. A null token
++    // drops their input. Until the first call, routing stays stock.
++    void setHostControllerTarget(ui::LogicalDisplayId displayId,
++                                 const sp<IBinder>& applicationToken);
++
+     std::unique_ptr<VerifiedInputEvent> verifyInputEvent(const InputEvent& event) override;
+ 
+     void setFocusedApplication(
+@@ -709,6 +715,15 @@ private:
+     // Top focused display.
+     ui::LogicalDisplayId mFocusedDisplayId GUARDED_BY(mLock);
+ 
++    // Droidloom host controller routing; see setHostControllerTarget.
++    bool mHostControllerRouting GUARDED_BY(mLock) = false;
++    sp<IBinder> mHostControllerToken GUARDED_BY(mLock);
++    ui::LogicalDisplayId mHostControllerDisplay GUARDED_BY(mLock) =
++            ui::LogicalDisplayId::INVALID;
++    // Devices whose input was routed that way, for cancellation on a switch.
++    std::unordered_set<DeviceId> mHostControllerDevices GUARDED_BY(mLock);
++    bool isHostControllerEventLocked(const EventEntry& entry) const REQUIRES(mLock);
++
+     // Keeps track of the focused window per display and determines focus changes.
+     FocusResolver mFocusResolver GUARDED_BY(mLock);
+ 
+diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
+index dd49b64..3c14ab9 100644
+--- a/services/inputflinger/reader/EventHub.cpp
++++ b/services/inputflinger/reader/EventHub.cpp
+@@ -256,6 +256,13 @@ static nsecs_t processEventTimestamp(const struct input_event& event) {
+ /**
+  * Returns the sysfs root path of the input device.
+  */
++// Droidloom host controllers have no node under Android's /dev/input.
++static constexpr char HOST_CONTROLLER_PATH[] = "droidloom-host-controller:";
++
++static std::string hostControllerPath(uint32_t id) {
++    return HOST_CONTROLLER_PATH + std::to_string(id);
++}
++
+ static std::optional<std::filesystem::path> getSysfsRootForEvdevDevicePath(const char* devicePath) {
+     std::error_code errorCode;
+ 
+@@ -1755,6 +1762,9 @@ void EventHub::assignDescriptorLocked(InputDeviceIdentifier& identifier) {
+ 
+ std::shared_ptr<const EventHub::AssociatedDevice> EventHub::obtainAssociatedDeviceLocked(
+         const std::filesystem::path& devicePath, const std::shared_ptr<PropertyMap>& config) const {
++    if (devicePath.native().starts_with(HOST_CONTROLLER_PATH)) {
++        return nullptr; // The cell's /sys does not describe host devices.
++    }
+     const std::optional<std::filesystem::path> sysfsRootPathOpt =
+             getSysfsRootForEvdevDevicePath(devicePath.c_str());
+     if (!sysfsRootPathOpt) {
+@@ -2229,7 +2239,36 @@ std::vector<RawEvent> EventHub::getEvents(int timeoutMillis) {
+     return events;
+ }
+ 
++void EventHub::addHostController(uint32_t id, base::unique_fd fd) {
++    {
++        std::scoped_lock _l(mLock);
++        mHostControllers[id] = std::move(fd);
++        mHostControllerChanges.push_back(id);
++    }
++    wake();
++}
++
++void EventHub::removeHostController(uint32_t id) {
++    {
++        std::scoped_lock _l(mLock);
++        mHostControllers.erase(id);
++        mHostControllerChanges.push_back(id);
++    }
++    wake();
++}
++
++void EventHub::handleHostControllerChangesLocked() {
++    for (const uint32_t id : std::exchange(mHostControllerChanges, {})) {
++        const std::string path = hostControllerPath(id);
++        closeDeviceByPathLocked(path);
++        if (mHostControllers.contains(id)) {
++            openDeviceLocked(path);
++        }
++    }
++}
++
+ void EventHub::handleDeviceChangesLocked(std::vector<RawEvent>& events, nsecs_t now) {
++    handleHostControllerChangesLocked();
+     // Use a do-while loop to ensure that we drain the closing and opening devices
+     // at least once, even if there are no devices to re-open.
+     do {
+@@ -2457,7 +2496,17 @@ void EventHub::openDeviceLocked(const std::string& devicePath) {
+ 
+     ALOGV("Opening device: %s", devicePath.c_str());
+ 
+-    int fd = open(devicePath.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
++    int fd;
++    if (devicePath.starts_with(HOST_CONTROLLER_PATH)) {
++        // The host opened it read-write and non-blocking; the duplicate shares
++        // that open file. Its path names no sysfs node, so no associated
++        // battery or lights are looked up.
++        const auto held = mHostControllers.find(
++                std::stoul(devicePath.substr(sizeof(HOST_CONTROLLER_PATH) - 1)));
++        fd = held == mHostControllers.end() ? -1 : fcntl(held->second.get(), F_DUPFD_CLOEXEC, 0);
++    } else {
++        fd = open(devicePath.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
++    }
+     if (fd < 0) {
+         ALOGE("could not open %s, %s\n", devicePath.c_str(), strerror(errno));
+         return;
+diff --git a/services/inputflinger/reader/include/EventHub.h b/services/inputflinger/reader/include/EventHub.h
+index 83ff604..7df9f1f 100644
+--- a/services/inputflinger/reader/include/EventHub.h
++++ b/services/inputflinger/reader/include/EventHub.h
+@@ -31,6 +31,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include <android-base/unique_fd.h>
+ #include <batteryservice/BatteryService.h>
+ #include <ftl/flags.h>
+ #include <input/BlockingQueue.h>
+@@ -604,6 +605,13 @@ public:
+ 
+     void wake() override final;
+ 
++    // Droidloom: a game controller the host opened and passed in. Android's
++    // /dev/input stays empty; the device is otherwise an ordinary evdev node,
++    // read, configured and vibrated through this descriptor. Identities are
++    // the host's; adding a held identity replaces that controller.
++    void addHostController(uint32_t id, base::unique_fd fd);
++    void removeHostController(uint32_t id);
++
+     void dump(std::string& dump) const override final;
+ 
+     void monitor() const override final;
+@@ -831,6 +839,11 @@ private:
+     bool mNeedToScanDevices;
+     std::vector<std::string> mExcludedDevices;
+     std::vector<RawDeviceId> mDeviceIdsToReopen;
++    // Host controllers by identity. Each Device reads a duplicate, so a
++    // reopen finds its controller here again.
++    std::map<uint32_t, base::unique_fd> mHostControllers;
++    std::vector<uint32_t> mHostControllerChanges;
++    void handleHostControllerChangesLocked() REQUIRES(mLock);
+ 
+     int mEpollFd;
+     int mINotifyFd;

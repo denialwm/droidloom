@@ -5,6 +5,7 @@
 mod activation;
 mod clipboard;
 mod clock;
+mod controllers;
 mod density;
 mod fence_wakeup;
 mod frame_timeline;
@@ -408,6 +409,7 @@ struct App {
     window_policy: WindowPolicyStore,
     /// The density each task gets on the output it is on.
     densities: density::Densities,
+    controllers: controllers::Controllers,
     titles: titles::Titles,
     /// The task last given a density, and the density last sent for new tasks.
     density_task: Option<TaskObjectId>,
@@ -2342,6 +2344,24 @@ impl App {
     }
 
     fn pump_direct_input(&mut self) -> Result<(), PresenterError> {
+        for change in self.controllers.take() {
+            let result = match change {
+                controllers::Change::Added(id, fd) => self.direct_input.add_controller(id, fd),
+                controllers::Change::Removed(id) => self.direct_input.remove_controller(id),
+            };
+            if let Err(error) = result {
+                eprintln!("Droidloom controllers: {error}");
+            }
+        }
+        // Controllers follow the keyboard: the focused task's current route.
+        let route = self
+            .focused
+            .and_then(|object| self.tasks.get(&object))
+            .filter(|task| !task.closing)
+            .and_then(|task| task.input_route);
+        if let Err(error) = self.direct_input.set_controller_focus(route) {
+            eprintln!("Droidloom controllers: {error}");
+        }
         if let Err(error) = self.direct_input.flush() {
             eprintln!("Droidloom input: {error}");
         }
@@ -3740,6 +3760,7 @@ fn run() -> Result<(), PresenterError> {
         listener,
         window_policy,
         densities: density::Densities::load(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME")),
+        controllers: controllers::Controllers::watch(),
         titles: titles::Titles::new(env::var_os("XDG_DATA_HOME"), env::var_os("HOME")),
         density_task: None,
         new_task_density: None,
@@ -3888,7 +3909,7 @@ fn poll_sources(
             revents: 0,
         });
     }
-    if let Some(fd) = app.densities.fd() {
+    for fd in app.densities.fd().into_iter().chain(app.controllers.fd()) {
         descriptors.push(libc::pollfd {
             fd,
             events: libc::POLLIN,
@@ -3993,6 +4014,13 @@ fn poll_sources(
         for object in objects {
             app.update_task_density(object)?;
         }
+    }
+    let controllers = app.controllers.fd();
+    if descriptors
+        .iter()
+        .any(|event| Some(event.fd) == controllers && event.revents & libc::POLLIN != 0)
+    {
+        app.controllers.readable();
     }
     app.direct_input.notify_ready(descriptors);
     if app

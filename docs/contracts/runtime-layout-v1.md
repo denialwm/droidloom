@@ -47,7 +47,11 @@ scans are never lifecycle authority.
 Host hotplug uevents can reach Android even with synthetic sysfs. The sealed
 `/dev/input` mount prevents ueventd from recreating physical keyboard/mouse nodes
 that would bypass Wayland focus and duplicate forwarded input. The synthetic
-Host Keyboard and targeted input protocol do not use evdev nodes.
+Host Keyboard and targeted input protocol do not use evdev nodes. Game
+controllers are the one evdev input Android reads: the presenter opens each
+controller node with the session's access and passes the descriptor over the
+input socket, so none appears under `/dev/input`. Their input reaches only the
+task holding the host's keyboard focus.
 
 The Droidloom system-server policy is a paired file override:
 `/system/framework/services.jar` supplies the Java `WindowManagerPolicy` adapter,
