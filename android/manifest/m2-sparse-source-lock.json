@@ -373,6 +373,12 @@
       "purpose": "Pinned Java bytecode repackager required to build the Droidloom Android input bridge"
     },
     {
+      "path": "external/jsmn",
+      "name": "platform/external/jsmn",
+      "commit": "347e976387aa0026cd584c7dafcaff8e25a694fe",
+      "purpose": "JSON tokenizer the ClearKey DRM service parses license requests with"
+    },
+    {
       "path": "external/jsoncpp",
       "name": "platform/external/jsoncpp",
       "commit": "97cca484243e0dadc1da054e63823a5ce7478e54",
