@@ -37,6 +37,9 @@ struct Sink {
 struct Token {
     pointer: usize,
     incarnation: u64,
+    /// The binder's address: a task's next activity publishes a new one under
+    /// the same incarnation.
+    identity: u64,
     display: i32,
     release: Release,
 }
@@ -58,7 +61,7 @@ struct State {
     /// The task the host names for controller input, and whether Android's
     /// dispatcher currently targets its token.
     controller_focus: Option<(i32, u64)>,
-    controller_target: Option<(i32, u64)>,
+    controller_target: Option<(i32, u64, u64)>,
 }
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -165,18 +168,20 @@ impl State {
     /// Point Android's controller input at the focused task's current token,
     /// or nowhere when the host names none or the named incarnation is gone.
     fn aim_controllers(&mut self) {
-        // Compare routes, not token addresses: a replaced token's allocation
-        // may be reused by its successor.
-        let target = self.controller_focus.filter(|(task, incarnation)| {
+        // Compare binders, not the published allocations: a replaced token's
+        // allocation may be reused by its successor, while the dispatcher holds
+        // the binder it targets alive, so its address stays unique.
+        let target = self.controller_focus.and_then(|(task, incarnation)| {
             self.tokens
-                .get(task)
-                .is_some_and(|token| token.incarnation == *incarnation)
+                .get(&task)
+                .filter(|token| token.incarnation == incarnation)
+                .map(|token| (task, incarnation, token.identity))
         });
         if target == self.controller_target {
             return;
         }
         let (display, token) = target
-            .and_then(|(task, _)| self.tokens.get(&task))
+            .and_then(|(task, _, _)| self.tokens.get(&task))
             .map_or((0, 0), |token| (token.display, token.pointer));
         let display = u32::try_from(display).unwrap_or(0); // Publication rejects negatives.
         if self.controller(CONTROLLER_FOCUS, display, -1, token) {
@@ -243,6 +248,7 @@ pub extern "C" fn droidloom_input_publish(
     let token = Token {
         pointer: token,
         incarnation: u64::try_from(incarnation).unwrap_or(0),
+        identity: token_identity,
         display,
         release,
     };
@@ -719,6 +725,7 @@ mod tests {
             Token {
                 pointer: 9,
                 incarnation: 7,
+                identity: 9,
                 display: 0,
                 release: keep_token,
             },
@@ -798,6 +805,7 @@ mod tests {
             Token {
                 pointer: 10,
                 incarnation: 8,
+                identity: 10,
                 display: 0,
                 release: keep_token
             }
@@ -816,6 +824,7 @@ mod tests {
             Token {
                 pointer: 10,
                 incarnation: 8,
+                identity: 10,
                 display: 0,
                 release: keep_token
             }
@@ -1082,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn controllers_follow_the_focused_task_and_end_with_their_sender() {
+    fn controllers_follow_the_focused_task_and_its_activities_and_end_with_their_sender() {
         use droidloom_input_protocol::{encode_controller, encode_controller_focus};
         let _global = GLOBAL_RECEIVER
             .lock()
@@ -1109,6 +1118,10 @@ mod tests {
         let token = Box::into_raw(Box::new(61_u64)) as usize;
         assert!(droidloom_input_publish(61, 0, 3, 0, 0, 61, token, release));
         assert_eq!(next(), ControllerCall::Focus(token));
+        // The task's next activity: same incarnation, a new binder.
+        let page = Box::into_raw(Box::new(62_u64)) as usize;
+        assert!(droidloom_input_publish(61, 0, 3, 0, 0, 62, page, release));
+        assert_eq!(next(), ControllerCall::Focus(page));
         droidloom_input_retire(61, 3);
         assert_eq!(next(), ControllerCall::Focus(0));
         // A descriptor on any other record, or none on an attach, ends the sender.
