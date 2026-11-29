@@ -4,7 +4,7 @@ A lane that ends a moment after its grant costs SurfaceFlinger a frame
 per app frame until the next grant, and nothing said why it ended. Each
 end is now logged once: by the app with the frames the lane carried and
 the first reason a frame bypassed it, by SurfaceFlinger with the reason
-it revoked the lane.
+it revoked the lane, including why it had to compose.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
 index 4ac4510..868e759 100644
@@ -160,7 +160,7 @@ index 7f0b40a..5cba1b2 100644
      void unwatchReleasesLocked(bool force) REQUIRES(mMutex);
      bool laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>& fence, bool fromLane,
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index dcaa82b..78ec65b 100644
+index dcaa82b..c72c5b8 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -775,13 +775,15 @@ DroidloomLayers::~DroidloomLayers() = default;
@@ -202,11 +202,68 @@ index dcaa82b..78ec65b 100644
          // have shown newer frames since. Keep the direct scene a moment
          // while the apps send those here; a direct scene may then go again.
 -        revokeLanes(true);
-+        revokeLanes(true, "composing");
++        revokeLanes(true, (std::string("composing: ") + mFallback).c_str());
          if (!mHeld.empty() && systemTime(SYSTEM_TIME_MONOTONIC) < mHoldUntil &&
              !caughtUp(output)) {
              accepted = true;
-@@ -937,7 +939,12 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -884,10 +886,14 @@ uint64_t DroidloomLayers::workRevision() const {
+ 
+ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t width,
+                                    uint32_t height) {
+-    if (!droidloomAsyncReleasesEnabled()) return false;
++    const auto fallback = [&](const char* why) {
++        mFallback = why;
++        return false;
++    };
++    if (!droidloomAsyncReleasesEnabled()) return fallback("async releases are off");
+     {
+         std::lock_guard lock(mState->mutex);
+-        if (!mState->live) return false;
++        if (!mState->live) return fallback("stream lost");
+         // Coalesce under pressure, without staging references to skipped
+         // frames. Acceptance wakes a new composition using the latest snapshot.
+         if (mState->commits.defer()) return true;
+@@ -898,11 +904,11 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+                 ALOGW_IF(!mUnplaceableNoted, "Droidloom composes a scene the host cannot place");
+                 mUnplaceableNoted = true;
+             }
+-            return false;
++            return fallback("the host turned down the last scene");
+         }
+     }
+     std::array<uint32_t, 4> config;
+-    if (!configuration(mRequests.get(), mState->config, mSubscribed, width, height, &config)) return false;
++    if (!configuration(mRequests.get(), mState->config, mSubscribed, width, height, &config)) return fallback("no configuration");
+     std::vector<Export> exports;
+     std::set<uint64_t> buffers;
+     for (auto* layer : output.getOutputLayersOrderedByZ()) {
+@@ -911,20 +917,20 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         auto e = prepare(*layer, width, height, config[0], &reason);
+         if (!e) {
+             noteComposition(*layer, reason);
+-            return false;
++            return fallback("a layer the host cannot show");
+         }
+         if (exports.size() == kMaxLayers) {
+             noteComposition(*layer, "more layers than the host takes");
+-            return false;
++            return fallback("more layers than the host takes");
+         }
+         if (e->buffer && !buffers.insert(e->buffer->getId()).second) {
+             noteComposition(*layer, "one buffer in two layers");
+-            return false;
++            return fallback("one buffer in two layers");
+         }
+         exports.push_back(std::move(*e));
+     }
+-    if (exports.empty() || mNextTicket > UINT64_MAX - exports.size()) return false;
+-    if (!mDescriptions->assign(exports)) return false;
++    if (exports.empty() || mNextTicket > UINT64_MAX - exports.size()) return fallback("no layers");
++    if (!mDescriptions->assign(exports)) return fallback("colour descriptions exhausted");
+     const bool frameLanes = (config[0] & kFrameLanes) != 0;
+     {
+         // A lane ends with its layer, its format, or its app's return here.
+@@ -937,7 +943,12 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
                  ++it;
                  continue;
              }
@@ -220,7 +277,7 @@ index dcaa82b..78ec65b 100644
              it = mLanes.erase(it);
          }
          // A held layer keeps the host's frame until its app's catch-up lands.
-@@ -977,7 +984,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -977,7 +988,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
              const uint32_t flags = e.format != h->format ? 1 : 0;
              if (gui::droidloom::writeLaneGrant(*channel, app.get(), mLaneGeneration, e.frame, flags) !=
                  OK) {
@@ -229,11 +286,146 @@ index dcaa82b..78ec65b 100644
                  continue;
              }
              mLanes.emplace(e.id, Lane{mLaneGeneration, e.frame, e.format, 0});
+@@ -1020,7 +1031,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     for (const auto& e : exports) {
+         if (!e.buffer) continue;
+         const auto* h = handle(e.buffer);
+-        if (!h) return false;
++        if (!h) return fallback("no buffer handle");
+         currentImports.emplace(e.buffer->getId(),
+                                DroidloomImportUse{e.id, h->width, h->height, e.format});
+     }
+@@ -1033,16 +1044,16 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     for (const auto& e : exports) {
+         const auto& d = e.destination;
+         if (!onLogicalGrid({d.left, d.top, d.right, d.bottom}, logical, width, height)) {
+-            return false;
++            return fallback("an edge off the host's pixel grid");
+         }
+     }
+     // Also an arrangement it refused, until its layers, size or configure change.
+     if (!mUnplaceable.empty()) {
+-        if (sceneShape(scene) == mUnplaceable) return false;
++        if (sceneShape(scene) == mUnplaceable) return fallback("an arrangement the host cannot place");
+         mUnplaceable.clear();
+     }
+     // A composed scene stays composed while it moves.
+-    if (mScene.empty() && !settled) return false;
++    if (mScene.empty() && !settled) return fallback("moving after composition");
+     // A release can wake an otherwise unchanged scene solely to retire imports.
+     // Do not reattach buffers or create new reads for that cleanup.
+     if (scene == mScene) return true;
+@@ -1055,12 +1066,12 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             // A producer can change the blend mode without reallocating.
+             // Retire the old interpretation only after its host read ends;
+             // a busy import selects fallback, which detaches that old view.
+-            if (!retire(e.buffer->getId())) return false;
++            if (!retire(e.buffer->getId())) return fallback("a format change waits for its old read");
+             mBuffers.erase(cached);
+         }
+-        if (mBuffers.size() == kMaxBuffers) return false;
++        if (mBuffers.size() == kMaxBuffers) return fallback("import cache full");
+         const auto* h = handle(e.buffer);
+-        if (!h) return false;
++        if (!h) return fallback("no buffer handle");
+         std::vector<uint8_t> p;
+         put64(p, e.buffer->getId());
+         put32(p, h->width);
+@@ -1079,7 +1090,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         uint64_t attempt = 0;
+         if (asyncImports) {
+             std::lock_guard lock(mState->mutex);
+-            if (!mState->live) return false;
++            if (!mState->live) return fallback("stream lost");
+             attempt = mState->imports.begin(e.buffer->getId());
+             if (!attempt) continue; // Full batch; completion schedules the next.
+         }
+@@ -1089,7 +1100,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+                 mState->live = false;
+                 mState->completed.notify_all();
+             }
+-            return false;
++            return fallback("import failed");
+         }
+         if (attempt == 1) ALOGI("Droidloom asynchronous imports enabled (16 per task)");
+         mBuffers.emplace(e.buffer->getId(),
+@@ -1099,11 +1110,12 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         std::lock_guard lock(mState->mutex);
+         // Pending and rejected imports select composed fallback. No new source
+         // read is tracked until every allocation in this scene is usable.
+-        if (!mState->live || !mState->imports.ready(buffers)) return false;
++        if (!mState->live || !mState->imports.ready(buffers)) return fallback("imports pending");
+     }
+     std::unordered_map<uint32_t, Last> next;
+     std::vector<std::pair<uint64_t, std::shared_ptr<Read>>> added;
+-    auto reject = [&] {
++    auto reject = [&](const char* why) {
++        mFallback = why;
+         // Explicit pre-commit rejection proves these staged sources were never
+         // attached. Aborting pending metadata does not affect preceding reads.
+         transact(6, {});
+@@ -1119,7 +1131,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         if (!e.buffer || !e.color) continue;
+         auto& d = mDescriptions->entries[e.color];
+         if (d.sent) continue;
+-        if (!send(mRequests.get(), kDescribe, d.payload)) return reject();
++        if (!send(mRequests.get(), kDescribe, d.payload)) return reject("colour description not sent");
+         d.sent = true;
+     }
+     const bool batched = (config[0] & (4 | 8 | 16 | 64)) == (4 | 8 | 16 | 64);
+@@ -1161,7 +1173,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             layerFds.clear();
+             if (!(batched ? mBatch->add(mRequests.get(), p, layerFds)
+                           : stage(mRequests.get(), (config[0] & 4) != 0, p, layerFds)))
+-                return reject();
++                return reject("staging failed");
+             continue;
+         }
+         if (lane != mLanes.end()) {
+@@ -1216,7 +1228,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         fds.clear();
+         if (buffer && !reuse && e.acquire && e.acquire->isValid()) fds.push_back(e.acquire->get());
+         if (!(batched ? mBatch->add(mRequests.get(), p, fds)
+-                      : stage(mRequests.get(), (config[0] & 4) != 0, p, fds))) return reject();
++                      : stage(mRequests.get(), (config[0] & 4) != 0, p, fds))) return reject("staging failed");
+     }
+     std::vector<uint8_t> p;
+     put32(p, config[1]);
+@@ -1231,13 +1243,13 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             for (const auto& [ticket, read] : added) tickets.push_back(ticket);
+             id = mState->commits.begin(std::move(tickets));
+         }
+-        if (!id) return reject();
++        if (!id) return reject("a scene is still in flight");
+         if (!(batched ? mBatch->commit(mRequests.get(), id, p)
+                       : commitAsync(mRequests.get(), id, p))) {
+             std::lock_guard lock(mState->mutex);
+             mState->live = false;
+             mState->completed.notify_all();
+-            return false; // Ambiguous transport loss never releases reads.
++            return fallback("transport lost"); // Ambiguous transport loss never releases reads.
+         }
+         if (id == 1) ALOGI("Droidloom asynchronous layer commits enabled (one scene in flight)");
+         if (id == 1 && batched) ALOGI("Droidloom scene batches enabled (16 layers / 4 fences per packet)");
+@@ -1254,11 +1266,11 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         reply.size() != 1) {
+         std::lock_guard lock(mState->mutex);
+         mState->live = false;
+-        return false;
++        return fallback("transport lost");
+     }
+     if (reply[0] != 0) {
+         if (static_cast<int32_t>(reply[0]) == kUnplaceable) mUnplaceable = sceneShape(scene);
+-        return reject();
++        return reject("the host refused the scene");
+     }
+     mLayers = std::move(next);
+     mScene = std::move(scene);
 diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
-index 16e088e..76cfbfe 100644
+index 16e088e..e7d3e1e 100644
 --- a/services/surfaceflinger/DroidloomLayers.h
 +++ b/services/surfaceflinger/DroidloomLayers.h
-@@ -73,8 +73,8 @@ class DroidloomLayers {
+@@ -73,8 +73,10 @@ class DroidloomLayers {
      nsecs_t mHoldUntil = 0;
      std::function<void()> mRepaint;
      // Revoke a lane; true when it showed a frame.
@@ -241,6 +433,8 @@ index 16e088e..76cfbfe 100644
 -    void revokeLanes(bool hold);
 +    bool revokeLane(uint32_t id, uint32_t generation, nsecs_t now, const char* why);
 +    void revokeLanes(bool hold, const char* why);
++    // Why the last frame was composed.
++    const char* mFallback = "";
      bool caughtUp(compositionengine::Output& output) const;
      std::vector<uint64_t> mScene;
      // Shape of the last scene the host could not place, composed until it changes.

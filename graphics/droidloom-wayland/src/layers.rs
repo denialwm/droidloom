@@ -409,6 +409,8 @@ pub(super) struct Stream {
     active: bool,
     connected: bool,
     last_ticket: u64,
+    /// When a turned-down scene was last logged.
+    refusal_logged: Option<Instant>,
     last_scene: u64,
     last_import: u64,
     configuration: wire::ConfigPublisher,
@@ -932,6 +934,7 @@ impl App {
             active: false,
             connected: true,
             last_ticket: 0,
+            refusal_logged: None,
             last_scene: 0,
             last_import: 0,
             configuration: wire::ConfigPublisher::default(),
@@ -1690,15 +1693,28 @@ impl App {
                 })
             });
         let colours_ready = stream.colours_ready(&self.colour);
-        let valid = kept
-            && colours_ready
-            && !stream.staged.failed()
-            && self.layer_globals.alpha.is_some()
-            && task.accepts_present()
-            && !task.suspended
-            && task.configure_serial == serial
-            && task.buffer_size == (width, height)
-            && exact_geometry;
+        let refusal = if !kept {
+            Some("a kept layer has nothing to keep")
+        } else if !colours_ready {
+            Some("colour descriptions pending")
+        } else if stream.staged.failed() {
+            Some("staging failed")
+        } else if self.layer_globals.alpha.is_none() {
+            Some("no alpha modifier")
+        } else if !task.accepts_present() {
+            Some("the task does not present")
+        } else if task.suspended {
+            Some("the task is suspended")
+        } else if task.configure_serial != serial {
+            Some("an older configure")
+        } else if task.buffer_size != (width, height) {
+            Some("an older size")
+        } else if !exact_geometry {
+            Some("an edge off the logical grid")
+        } else {
+            None
+        };
+        let valid = refusal.is_none();
         let status = if valid {
             wire::assess_scene(
                 stream
@@ -1748,6 +1764,22 @@ impl App {
         }
         if status != wire::SceneStatus::Ready {
             stream.staged.clear();
+            // Turned-down scenes cost a composed frame: say why, once a second.
+            if !lane
+                && stream
+                    .refusal_logged
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+            {
+                stream.refusal_logged = Some(Instant::now());
+                eprintln!(
+                    "Droidloom task {}: scene turned down: {}",
+                    object.0,
+                    refusal.unwrap_or(match status {
+                        wire::SceneStatus::Busy => "a reused buffer is not released yet",
+                        _ => "invalid layers",
+                    })
+                );
+            }
             // Off-grid edges or a missing alpha global refuse the arrangement
             // itself; anything else may pass with the next scene.
             let code = if !exact_geometry || !colours_ready || self.layer_globals.alpha.is_none() {
