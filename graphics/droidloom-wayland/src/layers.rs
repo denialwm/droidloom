@@ -2,9 +2,11 @@
 //! or rendering occur here. The SHM buffers represent constant colors.
 use super::*;
 use droidloom_denial_ipc::SeqPacket;
+use droidloom_surface_bridge::lane;
 use droidloom_surface_bridge::layers::{self as wire, Buffer, Layer, Request};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::Write;
+use std::rc::Rc;
 use wayland_client::protocol::{wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface};
 use wayland_protocols::wp::alpha_modifier::v1::client::{
     wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
@@ -288,6 +290,57 @@ struct Read {
     ticket: u64,
     point: u64,
     fence_sent: bool,
+    /// A frame lane's read: its release goes to the app, not SurfaceFlinger.
+    app: Option<AppRelease>,
+}
+
+/// Frame-lane allocations and reads sit beside SurfaceFlinger's under this
+/// bit. Android buffer IDs and SurfaceFlinger's tickets never set it.
+const LANE_BIT: u64 = 1 << 63;
+/// Frames one lane may queue while earlier ones wait for a grant.
+const LANE_QUEUE: usize = 8;
+
+/// Where a lane frame's buffer goes back: the app's own release channel.
+#[derive(Clone)]
+struct AppRelease {
+    channel: Rc<SeqPacket>,
+    buffer: u64,
+    frame: u64,
+}
+
+/// One layer's frames, sent by its app without SurfaceFlinger.
+struct FrameLane {
+    generation: u32,
+    socket: SeqPacket,
+    releases: Rc<SeqPacket>,
+    /// App allocation IDs this lane imported, without `LANE_BIT`.
+    buffers: BTreeSet<u64>,
+    queue: VecDeque<(lane::Frame, Option<OwnedFd>)>,
+    /// Ticket and frame number of the last frame shown.
+    shown: Option<(u64, u64)>,
+}
+
+impl FrameLane {
+    /// Tell the app the lane ended and hand back the frames it did not show.
+    fn end(mut self) {
+        let _ = self
+            .socket
+            .send_record(&lane::revoked(self.generation), &[]);
+        for (frame, _) in self.queue.drain(..) {
+            let _ = self
+                .socket
+                .send_record(&lane::refused(frame.frame, frame.buffer), &[]);
+        }
+    }
+}
+
+/// What became of a scene submitted for a lane frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Submitted {
+    Shown,
+    /// Not now: a grant, an import or an earlier read must come first.
+    Later,
+    Rejected,
 }
 pub(super) struct Stream {
     requests: SeqPacket,
@@ -311,6 +364,14 @@ pub(super) struct Stream {
     last_scene: u64,
     last_import: u64,
     configuration: wire::ConfigPublisher,
+    lanes: BTreeMap<u64, FrameLane>,
+    /// The layers last shown and the configure serial and size they were
+    /// committed under: a lane frame changes one layer of this scene.
+    last_layers: Vec<Layer>,
+    last_commit: Option<(u32, u32, u32)>,
+    last_lane_ticket: u64,
+    /// The lane frame a submitted scene carries: its layer and release.
+    lane_frame: Option<(u64, AppRelease)>,
 }
 
 #[derive(Clone, Copy)]
@@ -320,6 +381,8 @@ struct PendingCommit {
     width: u32,
     height: u32,
     count: u32,
+    /// A lane frame's scene: never parked, never acknowledged to SurfaceFlinger.
+    lane: bool,
 }
 
 /// Why the stream's scene waits, kept from the first park until the wait ends.
@@ -438,6 +501,11 @@ impl Stream {
         (self.connected && !self.imports.blocked())
             .then_some((self.requests.as_fd().as_raw_fd(), readiness::REQUESTS))
             .into_iter()
+            .chain(
+                self.lanes
+                    .values()
+                    .map(|l| (l.socket.as_fd().as_raw_fd(), readiness::REQUESTS)),
+            )
             .chain(self.reads.iter().flat_map(|read| {
                 let lane = self.buffers.get(&read.buffer).map(|b| &b.lanes[read.lane]);
                 let available = lane
@@ -515,6 +583,33 @@ impl Stream {
             );
             let source = self.buffers.get_mut(&buffer).expect("read owns source");
             let timeline = &mut source.lanes[lane].sync.timeline;
+            if let Some(app) = self.reads[index].app.clone() {
+                // A lane read goes back to the app as SurfaceFlinger would give
+                // it: in the app's release channel, with the compositor's fence.
+                if !fence_sent {
+                    if let Some(fence) = timeline.try_export_release_fence(point)? {
+                        let _ = app.channel.send_record(
+                            &lane::release(app.buffer, app.frame, true),
+                            &[fence.as_fd()],
+                        );
+                        self.reads[index].fence_sent = true;
+                    } else if timeline.signalled_point()? >= point {
+                        let _ = app
+                            .channel
+                            .send_record(&lane::release(app.buffer, app.frame, false), &[]);
+                        self.reads[index].fence_sent = true;
+                    }
+                }
+                if timeline.signalled_point()? < point {
+                    index += 1;
+                    continue;
+                }
+                if source.ticket == Some(ticket) {
+                    source.ticket = None;
+                }
+                self.reads.swap_remove(index);
+                continue;
+            }
             if self.connected && !fence_sent {
                 if let Some(fence) = timeline.try_export_release_fence(point)? {
                     // A point exports once. Relabelled reads share it, so this
@@ -551,7 +646,46 @@ impl Stream {
             }
             self.reads.swap_remove(index);
         }
+        self.retire_lane_imports();
         Ok(())
+    }
+
+    /// Destroy lane imports no lane owns any more once nothing reads or
+    /// shows them.
+    fn retire_lane_imports(&mut self) {
+        let orphans: Vec<u64> = self
+            .buffers
+            .keys()
+            .copied()
+            .filter(|id| {
+                id & LANE_BIT != 0
+                    && !self
+                        .lanes
+                        .values()
+                        .any(|l| l.buffers.contains(&(id & !LANE_BIT)))
+                    && !self.imports.contains(*id)
+                    && !self.reads.iter().any(|r| r.buffer == *id)
+                    && !self
+                        .views
+                        .values()
+                        .any(|v| v.source().is_some_and(|(b, _)| b == *id))
+            })
+            .collect();
+        for id in orphans {
+            if let Some(mut source) = self.buffers.remove(&id)
+                && let Some(b) = source.buffer.take()
+            {
+                b.destroy();
+            }
+        }
+    }
+
+    /// End every lane, as when SurfaceFlinger's stream goes away.
+    fn end_lanes(&mut self) {
+        for (_, lane) in std::mem::take(&mut self.lanes) {
+            lane.end();
+        }
+        self.retire_lane_imports();
     }
 }
 impl Drop for Stream {
@@ -718,6 +852,11 @@ impl App {
             last_scene: 0,
             last_import: 0,
             configuration: wire::ConfigPublisher::default(),
+            lanes: BTreeMap::new(),
+            last_layers: Vec::new(),
+            last_commit: None,
+            last_lane_ticket: 0,
+            lane_frame: None,
         });
         self.task_work.streams.insert(object);
         self.task_work
@@ -772,9 +911,11 @@ impl App {
                 stream.release()?;
                 let result = if let Some(commit) = stream.waiting.take() {
                     self.submit_layer_scene(qh, object, &mut stream, commit)
+                        .map(|_| ())
                 } else {
                     Ok(())
-                };
+                }
+                .and_then(|()| self.pump_lanes(qh, object, &mut stream));
                 stream.end_wait("retried");
                 self.task_work
                     .layer_fallback(object, stream.poll_fallback());
@@ -800,6 +941,7 @@ impl App {
                     Err(IpcError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
                     Err(IpcError::PeerClosed) => {
                         stream.connected = false;
+                        stream.end_lanes();
                         stream.waiting = None;
                         stream.end_wait("dropped at disconnect");
                         stream.staged.clear();
@@ -837,9 +979,14 @@ impl App {
                 self.tasks.get_mut(&object).unwrap().layers = Some(stream);
                 result?;
             }
-            if let Some(stream) = self.tasks.get(&object).and_then(|t| t.layers.as_ref()) {
+            if let Some(mut stream) = self.tasks.get_mut(&object).and_then(|t| t.layers.take()) {
+                let result = self
+                    .read_lanes(qh, &mut stream)
+                    .and_then(|()| self.pump_lanes(qh, object, &mut stream));
                 self.task_work
                     .layer_fallback(object, stream.poll_fallback());
+                self.tasks.get_mut(&object).unwrap().layers = Some(stream);
+                result?;
             }
         }
         // A barrier above may drain endpoint changes for any task. Publish
@@ -882,7 +1029,11 @@ impl App {
         if stream.waiting.is_some()
             && !matches!(
                 request,
-                Request::Config | Request::SubscribeConfig { .. } | Request::Abort
+                Request::Config
+                    | Request::SubscribeConfig { .. }
+                    | Request::Abort
+                    | Request::BindLane { .. }
+                    | Request::RevokeLane { .. }
             )
         {
             return Err(PresenterError::Configuration("layer scene already waiting"));
@@ -969,59 +1120,39 @@ impl App {
             | Request::RegisterAsync {
                 buffer: metadata, ..
             } => {
-                let supported = self.feedback.as_ref().is_some_and(|f| {
-                    f.tranches()
-                        .iter()
-                        .flat_map(|t| t.formats.iter())
-                        .filter_map(|i| f.format_table().get(*i as usize))
-                        .any(|f| f.format == metadata.fourcc && f.modifier == metadata.modifier)
-                });
-                if !supported
-                    || stream.buffers.len() >= wire::MAX_BUFFERS
-                    || stream.buffers.contains_key(&metadata.id)
-                    || stream.imports.full()
-                {
-                    if let Some(attempt) = import_attempt {
-                        stream
-                            .events
-                            .send_record(&wire::import_result(attempt, metadata.id, -95), &[])?;
-                        return Ok(());
-                    }
-                    return stream.ack(-95);
-                }
-                let params = self.dmabuf_state.create_params(qh)?;
-                for (i, (p, fd)) in metadata.planes.iter().zip(&fds).enumerate() {
-                    params.add(fd.as_fd(), i as u32, p.offset, p.stride, metadata.modifier);
-                }
-                let lane = new_lane(&self.syncobj, self.sync_manager.as_ref(), qh)?;
-                let id = metadata.id;
-                let params = params.create(
-                    metadata.width as i32,
-                    metadata.height as i32,
-                    metadata.fourcc,
-                    zwp_linux_buffer_params_v1::Flags::empty(),
-                );
-                stream.buffers.insert(
-                    id,
-                    Source {
-                        metadata,
-                        buffer: None,
-                        lanes: vec![lane],
-                        ticket: None,
-                        planes: if self.sync_manager.is_none() {
-                            fds
-                        } else {
-                            Vec::new()
-                        },
-                    },
-                );
-                assert!(stream.imports.insert(imports::Pending {
-                    buffer: id,
-                    attempt: import_attempt,
-                    params
-                }));
+                self.import_source(qh, stream, metadata, fds, import_attempt, false)?;
                 // Ack only after the compositor confirms import. Failure is a
                 // normal capability fallback, never a fatal Wayland error.
+            }
+            Request::BindLane { layer, generation } => {
+                let mut fds = fds.into_iter();
+                let socket = SeqPacket::from_owned_fd(fds.next().unwrap())?;
+                let releases = SeqPacket::from_owned_fd(fds.next().unwrap())?;
+                socket.set_nonblocking(true)?;
+                releases.set_nonblocking(true)?;
+                let lane = FrameLane {
+                    generation,
+                    socket,
+                    releases: Rc::new(releases),
+                    buffers: BTreeSet::new(),
+                    queue: VecDeque::new(),
+                    shown: None,
+                };
+                if let Some(old) = stream.lanes.insert(layer, lane) {
+                    old.end();
+                }
+                stream.retire_lane_imports();
+                self.task_work.mark(object, readiness::REQUESTS);
+            }
+            Request::RevokeLane { layer, generation } => {
+                if stream
+                    .lanes
+                    .get(&layer)
+                    .is_some_and(|l| l.generation == generation)
+                {
+                    stream.lanes.remove(&layer).unwrap().end();
+                    stream.retire_lane_imports();
+                }
             }
             Request::Unregister(id) => {
                 // Any read in flight keeps the allocation, not only the newest.
@@ -1080,11 +1211,266 @@ impl App {
                         width,
                         height,
                         count,
+                        lane: false,
                     },
                 )?;
             }
         }
         Ok(())
+    }
+
+    /// Start a compositor import. SurfaceFlinger's refusals are answered
+    /// here; a lane's are silent, and its frames naming the allocation are
+    /// refused. False when the import did not start.
+    fn import_source(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        stream: &mut Stream,
+        metadata: Buffer,
+        fds: Vec<OwnedFd>,
+        attempt: Option<u64>,
+        lane: bool,
+    ) -> Result<bool, PresenterError> {
+        let supported = self.feedback.as_ref().is_some_and(|f| {
+            f.tranches()
+                .iter()
+                .flat_map(|t| t.formats.iter())
+                .filter_map(|i| f.format_table().get(*i as usize))
+                .any(|f| f.format == metadata.fourcc && f.modifier == metadata.modifier)
+        });
+        if !supported
+            || stream.buffers.len() >= wire::MAX_BUFFERS
+            || stream.buffers.contains_key(&metadata.id)
+            || stream.imports.full()
+        {
+            if lane {
+                return Ok(false);
+            }
+            if let Some(attempt) = attempt {
+                stream
+                    .events
+                    .send_record(&wire::import_result(attempt, metadata.id, -95), &[])?;
+                return Ok(false);
+            }
+            stream.ack(-95)?;
+            return Ok(false);
+        }
+        let params = self.dmabuf_state.create_params(qh)?;
+        for (i, (p, fd)) in metadata.planes.iter().zip(&fds).enumerate() {
+            params.add(fd.as_fd(), i as u32, p.offset, p.stride, metadata.modifier);
+        }
+        let timeline = new_lane(&self.syncobj, self.sync_manager.as_ref(), qh)?;
+        let id = metadata.id;
+        let params = params.create(
+            metadata.width as i32,
+            metadata.height as i32,
+            metadata.fourcc,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+        );
+        stream.buffers.insert(
+            id,
+            Source {
+                metadata,
+                buffer: None,
+                lanes: vec![timeline],
+                ticket: None,
+                planes: if self.sync_manager.is_none() {
+                    fds
+                } else {
+                    Vec::new()
+                },
+            },
+        );
+        assert!(stream.imports.insert(imports::Pending {
+            buffer: id,
+            attempt,
+            lane,
+            params
+        }));
+        Ok(true)
+    }
+
+    /// Read what each lane's app sent: imports, frames and retirements. A
+    /// malformed record or a closed socket ends that lane.
+    fn read_lanes(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        stream: &mut Stream,
+    ) -> Result<(), PresenterError> {
+        let mut bytes = [0; lane::MAX_PACKET];
+        let layers: Vec<u64> = stream.lanes.keys().copied().collect();
+        for layer in layers {
+            let mut ended = false;
+            for _ in 0..64 {
+                let lane_ref = &stream.lanes[&layer];
+                let record = match lane_ref.socket.receive_record_into(&mut bytes) {
+                    Ok(r) => r,
+                    Err(IpcError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        ended = true;
+                        break;
+                    }
+                };
+                let descriptors = record.descriptors;
+                let Ok(message) = lane::decode(record.bytes, descriptors.len()) else {
+                    ended = true;
+                    break;
+                };
+                match message {
+                    lane::Message::Register(mut metadata) => {
+                        let app_id = metadata.id;
+                        let lane = stream.lanes.get_mut(&layer).unwrap();
+                        if app_id & LANE_BIT != 0
+                            || lane.buffers.contains(&app_id)
+                            || lane.buffers.len() >= lane::MAX_BUFFERS
+                        {
+                            ended = true;
+                            break;
+                        }
+                        metadata.id = app_id | LANE_BIT;
+                        if self.import_source(qh, stream, metadata, descriptors, None, true)? {
+                            stream.lanes.get_mut(&layer).unwrap().buffers.insert(app_id);
+                        }
+                    }
+                    lane::Message::Frame(frame) => {
+                        let lane = stream.lanes.get_mut(&layer).unwrap();
+                        if lane.queue.len() >= LANE_QUEUE
+                            || lane
+                                .queue
+                                .back()
+                                .is_some_and(|(f, _)| f.frame >= frame.frame)
+                        {
+                            ended = true;
+                            break;
+                        }
+                        if !lane.buffers.contains(&frame.buffer) {
+                            // Its import failed: SurfaceFlinger shows it.
+                            let _ = lane
+                                .socket
+                                .send_record(&lane::refused(frame.frame, frame.buffer), &[]);
+                            continue;
+                        }
+                        lane.queue
+                            .push_back((frame, descriptors.into_iter().next()));
+                    }
+                    lane::Message::Unregister(app_id) => {
+                        let lane = stream.lanes.get_mut(&layer).unwrap();
+                        if lane.queue.iter().any(|(f, _)| f.buffer == app_id) {
+                            ended = true;
+                            break;
+                        }
+                        lane.buffers.remove(&app_id);
+                    }
+                }
+            }
+            if ended && let Some(lane) = stream.lanes.remove(&layer) {
+                lane.end();
+            }
+        }
+        stream.retire_lane_imports();
+        Ok(())
+    }
+
+    /// Show queued lane frames, oldest first, one scene each: the last scene
+    /// with only that layer's buffer changed. They wait while SurfaceFlinger
+    /// stages or parks a scene of its own, and for grants as its scenes do.
+    fn pump_lanes(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        object: TaskObjectId,
+        stream: &mut Stream,
+    ) -> Result<(), PresenterError> {
+        loop {
+            if stream.lanes.values().all(|l| l.queue.is_empty()) {
+                return Ok(());
+            }
+            let Some((serial, width, height)) = stream.last_commit.filter(|_| {
+                stream.active && stream.waiting.is_none() && stream.staged.layers().is_empty()
+            }) else {
+                return Ok(());
+            };
+            let (layer, frame, fence) = {
+                let (layer, lane) = stream
+                    .lanes
+                    .iter()
+                    .find(|(_, l)| !l.queue.is_empty())
+                    .unwrap();
+                let (frame, fence) = lane.queue.front().unwrap();
+                let fence = fence.as_ref().map(OwnedFd::try_clone).transpose()?;
+                (*layer, *frame, fence)
+            };
+            let id = frame.buffer | LANE_BIT;
+            let refuse = |stream: &mut Stream| {
+                let lane = stream.lanes.get_mut(&layer).unwrap();
+                lane.queue.pop_front();
+                let _ = lane
+                    .socket
+                    .send_record(&lane::refused(frame.frame, frame.buffer), &[]);
+            };
+            if stream.imports.contains(id) {
+                // Its import's completion pumps again.
+                return Ok(());
+            }
+            let ticket = LANE_BIT | (stream.last_lane_ticket + 1);
+            let lane_state = &stream.lanes[&layer];
+            let base = lane_state
+                .shown
+                .filter(|(_, shown)| shown + 1 == frame.frame)
+                .map(|(t, _)| t);
+            let mut found = false;
+            for l in &stream.last_layers {
+                let mut l = l.clone();
+                if l.id == layer {
+                    found = true;
+                    l.buffer = id;
+                    l.ticket = ticket;
+                    l.damage = base.zip(frame.damage);
+                    stream
+                        .staged
+                        .push(l, fence.as_ref().map(OwnedFd::try_clone).transpose()?);
+                } else {
+                    stream.staged.push(l, None);
+                }
+            }
+            if !found || stream.buffers.get(&id).is_none_or(|b| b.buffer.is_none()) {
+                stream.staged.clear();
+                refuse(stream);
+                continue;
+            }
+            stream.lane_frame = Some((
+                layer,
+                AppRelease {
+                    channel: lane_state.releases.clone(),
+                    buffer: frame.buffer,
+                    frame: frame.frame,
+                },
+            ));
+            let count = stream.last_layers.len() as u32;
+            let submitted = self.submit_layer_scene(
+                qh,
+                object,
+                stream,
+                PendingCommit {
+                    scene: None,
+                    serial,
+                    width,
+                    height,
+                    count,
+                    lane: true,
+                },
+            )?;
+            stream.lane_frame = None;
+            match submitted {
+                Submitted::Shown => {
+                    stream.last_lane_ticket += 1;
+                    let lane = stream.lanes.get_mut(&layer).unwrap();
+                    lane.queue.pop_front();
+                    lane.shown = Some((ticket, frame.frame));
+                }
+                Submitted::Later => return Ok(()),
+                Submitted::Rejected => refuse(stream),
+            }
+        }
     }
 
     fn submit_layer_scene(
@@ -1093,14 +1479,30 @@ impl App {
         object: TaskObjectId,
         stream: &mut Stream,
         commit: PendingCommit,
-    ) -> Result<(), PresenterError> {
+    ) -> Result<Submitted, PresenterError> {
         let PendingCommit {
             scene,
             serial,
             width,
             height,
             count,
+            lane,
         } = commit;
+        // A kept layer shows what its view shows: SurfaceFlinger's last frame
+        // or one its app sent on the lane since.
+        let mut kept = true;
+        for (l, _) in stream.staged.layers_mut() {
+            if l.keep {
+                match stream.views.get(&l.id).and_then(View::source) {
+                    Some((buffer, ticket)) => {
+                        l.buffer = buffer;
+                        l.ticket = ticket;
+                        l.keep = false;
+                    }
+                    None => kept = false,
+                }
+            }
+        }
         let task = &self.tasks[&object];
         let exact_geometry = stream.staged.layers().iter().all(|(l, _)| {
             let Some((lw, lh)) = task.logical_size else {
@@ -1118,7 +1520,8 @@ impl App {
                 physical > 0 && edge * i64::from(logical) % i64::from(physical) == 0
             })
         });
-        let valid = !stream.staged.failed()
+        let valid = kept
+            && !stream.staged.failed()
             && self.layer_globals.alpha.is_some()
             && task.accepts_present()
             && !task.suspended
@@ -1153,6 +1556,16 @@ impl App {
         } else {
             wire::SceneStatus::Invalid
         };
+        if lane && status != wire::SceneStatus::Ready {
+            // A lane frame never holds SurfaceFlinger's admission: it waits
+            // for a release, or SurfaceFlinger shows it.
+            stream.staged.clear();
+            return Ok(if status == wire::SceneStatus::Busy {
+                Submitted::Later
+            } else {
+                Submitted::Rejected
+            });
+        }
         if status == wire::SceneStatus::Busy && scene.is_some() {
             // Keep the current scene visible and retain this scene's
             // metadata/acquire FDs. SF's one outstanding Commit bounds
@@ -1160,7 +1573,7 @@ impl App {
             // or explicit rejection. Real release eventfds retry it;
             // no wait, polling spin, or fallback render is introduced.
             stream.park(object, commit, "busy: a reused buffer is not released yet");
-            return Ok(());
+            return Ok(Submitted::Later);
         }
         if status != wire::SceneStatus::Ready {
             stream.staged.clear();
@@ -1175,9 +1588,10 @@ impl App {
                 stream
                     .events
                     .send_record(&wire::commit_result(scene, code), &[])?;
-                return Ok(());
+                return Ok(Submitted::Rejected);
             }
-            return stream.ack(code);
+            stream.ack(code)?;
+            return Ok(Submitted::Rejected);
         }
         let task = self.tasks.get_mut(&object).unwrap();
         // A newer accepted direct scene supersedes a composed frame which has
@@ -1189,13 +1603,21 @@ impl App {
                 .discard_frame(object, queued.frame.frame)?;
         }
         if task.timeline.exact && task.scene_feedback.len() >= MAX_SCENE_FEEDBACK {
+            if lane {
+                stream.staged.clear();
+                return Ok(Submitted::Later);
+            }
             stream.park(object, commit, "presentation feedback limit");
-            return Ok(());
+            return Ok(Submitted::Later);
         }
         let now = monotonic_timestamp_nanos()?;
         let Some(target) = task.timeline.reserve(now) else {
+            if lane {
+                stream.staged.clear();
+                return Ok(Submitted::Later);
+            }
             stream.park(object, commit, "no frame grant");
-            return Ok(());
+            return Ok(Submitted::Later);
         };
         self.android_frame(now, target.target.as_ref());
         self.commit_layers(
@@ -1206,14 +1628,15 @@ impl App {
             scene,
             target.target.as_ref(),
         )?;
-        if let Some(scene) = scene {
-            stream
+        stream.last_commit = Some((serial, width, height));
+        match (lane, scene) {
+            (true, _) => {}
+            (false, Some(scene)) => stream
                 .events
-                .send_record(&wire::commit_result(scene, 0), &[])?;
-        } else {
-            stream.ack(0)?;
+                .send_record(&wire::commit_result(scene, 0), &[])?,
+            (false, None) => stream.ack(0)?,
         }
-        Ok(())
+        Ok(Submitted::Shown)
     }
     fn commit_layers(
         &mut self,
@@ -1266,6 +1689,11 @@ impl App {
             Some((size, changed || !stream.active || task.composed_root))
         };
         let mut staged = stream.staged.take();
+        stream.last_layers.clear();
+        stream.last_layers.extend(staged.iter().map(|(l, _)| Layer {
+            damage: None,
+            ..l.clone()
+        }));
         // Observe one changed child in the synchronized scene. The carrier root
         // may be fully occluded, so asking for its feedback could be discarded
         // even while the game is displayed. Never force unchanged children to
@@ -1467,13 +1895,20 @@ impl App {
                             }
                             v.surface.attach(b.buffer.as_ref(), 0, 0);
                             b.ticket = Some(l.ticket);
-                            stream.last_ticket = stream.last_ticket.max(l.ticket);
+                            if l.ticket & LANE_BIT == 0 {
+                                stream.last_ticket = stream.last_ticket.max(l.ticket);
+                            }
                             stream.reads.push(Read {
                                 buffer: l.buffer,
                                 lane,
                                 ticket: l.ticket,
                                 point: release,
                                 fence_sent: false,
+                                app: stream
+                                    .lane_frame
+                                    .as_ref()
+                                    .filter(|(layer, _)| *layer == l.id)
+                                    .map(|(_, app)| app.clone()),
                             });
                         } else if let Some(held) = relabel {
                             // SurfaceFlinger forgets its attachments when it falls
@@ -1500,6 +1935,7 @@ impl App {
                                 ticket: l.ticket,
                                 point,
                                 fence_sent,
+                                app: None,
                             });
                         }
                     }
@@ -1603,6 +2039,11 @@ impl App {
                 s.buffers.remove(&id);
                 -95
             };
+            if pending.lane {
+                // Its frames wait in the lane's queue for this.
+                self.task_work.mark(*object, readiness::REQUESTS);
+                return true;
+            }
             if s.connected {
                 let result = if let Some(attempt) = pending.attempt {
                     s.events

@@ -427,6 +427,11 @@ impl<T> Staging<T> {
         &self.layers
     }
 
+    /// Change staged layers in place: a receiver fills kept layers.
+    pub fn layers_mut(&mut self) -> &mut [(Layer, Option<T>)] {
+        &mut self.layers
+    }
+
     /// Abort or reject a scene, closing owned resources and retaining capacity.
     pub fn clear(&mut self) {
         self.layers.clear();
@@ -756,8 +761,24 @@ mod tests {
             response(
                 7,
                 &[
-                    3, 0, buffer, 0, ticket, 0, 0, 0, 800, 600, 0, 0, 800 * 256, 600 * 256, 0,
-                    u32::MAX, flags, 0,
+                    3,
+                    0,
+                    buffer,
+                    0,
+                    ticket,
+                    0,
+                    0,
+                    0,
+                    800,
+                    600,
+                    0,
+                    0,
+                    800 * 256,
+                    600 * 256,
+                    0,
+                    u32::MAX,
+                    flags,
+                    0,
                 ],
             )
         };
@@ -765,7 +786,10 @@ mod tests {
             panic!()
         };
         assert!(keep.keep && keep.opaque);
-        assert!(!keep.validate(800, 600, None), "keep is replaced before validation");
+        assert!(
+            !keep.validate(800, 600, None),
+            "keep is replaced before validation"
+        );
         assert!(decode(&record(5, 0, 4), 0).is_err());
         assert!(decode(&record(0, 2, 4), 0).is_err());
         let mut fenced = record(0, 0, 4);

@@ -4,6 +4,8 @@ use droidloom_surface_bridge::layers::MAX_IMPORTS;
 pub struct Pending<P> {
     pub buffer: u64,
     pub attempt: Option<u64>,
+    /// A frame lane's import: nobody waits for a reply.
+    pub lane: bool,
     pub params: P,
 }
 
@@ -25,7 +27,7 @@ impl<P: PartialEq> Imports<P> {
     }
 
     pub fn blocked(&self) -> bool {
-        self.pending.iter().any(|p| p.attempt.is_none())
+        self.pending.iter().any(|p| p.attempt.is_none() && !p.lane)
     }
 
     pub fn contains(&self, buffer: u64) -> bool {
@@ -61,6 +63,7 @@ mod tests {
             assert!(imports.insert(Pending {
                 buffer: id,
                 attempt: Some(100 + id),
+                lane: false,
                 params: id
             }));
         }
@@ -69,6 +72,7 @@ mod tests {
         assert!(!imports.insert(Pending {
             buffer: 99,
             attempt: Some(199),
+            lane: false,
             params: 99
         }));
         let complete = imports.finish(&7).unwrap();
@@ -79,11 +83,13 @@ mod tests {
         assert!(imports.insert(Pending {
             buffer: 99,
             attempt: Some(199),
+            lane: false,
             params: 99
         }));
         assert!(!imports.insert(Pending {
             buffer: 99,
             attempt: Some(299),
+            lane: false,
             params: 100
         }));
         assert_eq!(imports.finish(&1).unwrap().attempt, Some(101));
@@ -96,17 +102,20 @@ mod tests {
         assert!(imports.insert(Pending {
             buffer: 1,
             attempt: Some(1),
+            lane: false,
             params: 10
         }));
         assert!(imports.insert(Pending {
             buffer: 2,
             attempt: None,
+            lane: false,
             params: 20
         }));
         assert!(imports.blocked());
         assert!(!imports.insert(Pending {
             buffer: 3,
             attempt: Some(3),
+            lane: false,
             params: 30
         }));
         imports.finish(&10).unwrap();
@@ -116,6 +125,7 @@ mod tests {
         assert!(imports.insert(Pending {
             buffer: 3,
             attempt: Some(3),
+            lane: false,
             params: 30
         }));
     }
@@ -136,6 +146,7 @@ mod tests {
             assert!(imports.insert(Pending {
                 buffer: id,
                 attempt: Some(id),
+                lane: false,
                 params: Resource(dropped.clone())
             }));
         }

@@ -214,7 +214,11 @@ mod tests {
         assert_eq!(decode(&bytes, 0).unwrap(), frame);
         let mut fenced = bytes.clone();
         fenced[12..16].copy_from_slice(&1_u32.to_le_bytes());
-        assert_eq!(decode(&fenced, 1).unwrap(), frame, "acquire fence is optional");
+        assert_eq!(
+            decode(&fenced, 1).unwrap(),
+            frame,
+            "acquire fence is optional"
+        );
         assert!(decode(&bytes, 1).is_err(), "the header counts descriptors");
         fenced[12..16].copy_from_slice(&2_u32.to_le_bytes());
         assert!(decode(&fenced, 2).is_err());
