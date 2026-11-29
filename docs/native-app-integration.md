@@ -596,13 +596,11 @@ provide the host drag-and-drop contract.
 
 ## Media, devices and permission presentation
 
-Connect Android MediaSession state to per-app MPRIS players, including supported
-transport actions and seeking. Host media keys then reach the active Android
-player, and Android lock-screen media UI becomes unnecessary for desktop use.
-Use notifications for notifications and media sessions for player state. The
-[MPRIS specification](https://specifications.freedesktop.org/mpris/latest/)
-defines the host-facing contract; apps exposing no useful session need a
-documented fallback.
+Android MediaSession state reaches per-app MPRIS players with transport
+actions and seeking ([desktop integration](desktop-integration.md#media-players)),
+so host media keys and panels reach Android players. Still open: apps exposing
+no useful session need a documented fallback, and the media notification is
+forwarded beside the player.
 
 Camera, location and screen capture should use backends in their owning Android
 services with narrowly granted host resources. Use portal/device capability

@@ -16,6 +16,7 @@ mod input_time;
 mod insets;
 mod keyboard_layout;
 mod layers;
+mod media;
 mod notifications;
 mod presentation_audit;
 mod readiness;
@@ -3656,8 +3657,10 @@ fn run() -> Result<(), PresenterError> {
         socket_path.with_file_name("notifications.sock"),
         host_grants.clone(),
     );
+    let media = media::Bridge::start(socket_path.with_file_name("media.sock"));
     droidloom_cpu_placement::current(droidloom_cpu_placement::Role::Graphics);
     let _notifications = notifications?;
+    let _media = media?;
 
     let render_file = OpenOptions::new()
         .read(true)

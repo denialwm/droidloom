@@ -16,6 +16,7 @@ import java.io.PrintWriter;
 public class SystemUIService extends Service {
     private StatusBarCallbacks callbacks;
     private com.android.systemui.notifications.NotificationBridge notifications;
+    private com.android.systemui.media.MediaBridge media;
     private com.android.systemui.clipboard.ClipboardBridge clipboard;
     private com.android.systemui.wifi.WifiProvisioning wifi;
     private com.android.systemui.levels.HostVolume volume;
@@ -34,6 +35,8 @@ public class SystemUIService extends Service {
         clipboard.start();
         notifications = new com.android.systemui.notifications.NotificationBridge(this);
         notifications.start();
+        media = new com.android.systemui.media.MediaBridge(this);
+        media.start();
         wifi = new com.android.systemui.wifi.WifiProvisioning(this);
         wifi.start();
         volume = new com.android.systemui.levels.HostVolume(this);
@@ -48,6 +51,7 @@ public class SystemUIService extends Service {
     @Override public void onDestroy() {
         if (clipboard != null) clipboard.close();
         if (notifications != null) notifications.close();
+        if (media != null) media.close();
         if (wifi != null) wifi.close();
         if (volume != null) volume.close();
         if (brightness != null) brightness.close();
@@ -60,6 +64,7 @@ public class SystemUIService extends Service {
         out.println("windows=0 timers=0 notificationRenderer=desktop-dbus");
         if (clipboard != null) clipboard.dump(out);
         if (notifications != null) notifications.dump(out);
+        if (media != null) media.dump(out);
         if (volume != null) volume.dump(out);
         if (brightness != null) brightness.dump(out);
     }

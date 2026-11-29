@@ -480,4 +480,9 @@ big-endian u64 generations; connection always emits an initial generation.
 Only the authorized cell owner receives a descriptor. Healthy subscriptions
 block on events; reconnects resnapshot. Framework ABI 1 binds services,
 InputFlinger, the daemon and catalog. Notification ABI 3 binds SystemUI and
-presenter and requires a snapshot before accepting versioned deltas.
+presenter and requires a snapshot before accepting versioned deltas. Media ABI 1
+binds SystemUI and presenter over host channel 6, `%t/droidloom/media.sock`
+bound at `/dev/socket/droidloom-framework-host/media`: big-endian u32-framed
+JSON, whole player records up to 1 MiB with artwork only when metadata
+changed, and removals by player ID. The presenter answers with commands by
+player ID and drops every player when the connection ends.

@@ -736,7 +736,7 @@ async fn serve(
         }
     }
 }
-fn authenticated_peer(s: &UnixStream, expected_uid: u32) -> io::Result<bool> {
+pub(crate) fn authenticated_peer(s: &UnixStream, expected_uid: u32) -> io::Result<bool> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: !0,

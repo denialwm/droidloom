@@ -48,6 +48,27 @@ encoding for unchanged entries. No extra persistent host daemon or
 compositor extension is needed. Inline replies and custom Android layouts are
 outside the current mapping.
 
+## Media players
+
+Each active Android media session is an MPRIS player on the session bus,
+`org.mpris.MediaPlayer2.droidloom_<package>` with the package's dots as
+underscores; a second session of one app adds `.instance<ID>`. A SystemUI
+listener sends the session's state and metadata to the presenter whenever
+they change: title, artist, album, length, playback status, position and
+the transport actions the app offers. Artwork goes to
+`$XDG_RUNTIME_DIR/droidloom/media/` as JPEG at most 512 px, named afresh
+for each change because clients cache artwork by URL. `DesktopEntry` names
+the app's Droidloom desktop entry, so panels show its icon.
+
+Play, pause, next, previous, seek, set position and raise run through the
+session's own transport controls; `Stop` pauses an app that offers no stop.
+`Position` moves on from the last reported one while playing, and a jump
+emits `Seeked`. A session that never played and has no title is not shown,
+and a player's name goes away with its session and whenever Android
+disconnects. Volume stays with the host output (`Volume` reads 1.0); loop,
+shuffle and track lists are not mapped. Android still forwards the app's
+media notification.
+
 ## Apps that check the hardware by name
 
 Some apps check the chip or the GPU driver by name before turning on a
