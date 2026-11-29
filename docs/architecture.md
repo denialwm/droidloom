@@ -270,7 +270,8 @@ targets under their existing GPU release rules. A pool for the current
 geometry stays for 10 s after SurfaceFlinger last composed into it, then goes
 too; a direct scene that kept the last composed frame under its layers gets
 the plain backing instead, so that frame's target goes with it. SurfaceFlinger
-asks for a new pool when it composes again. A scene whose source
+drops its own imports of the targets after the same 10 s, and asks for a new
+pool when it composes again. A scene whose source
 imports are pending waits for them instead of falling back. This removes
 unnecessary allocations and target borrowing, not producer buffers or GPU fences.
 
