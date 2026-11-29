@@ -8,17 +8,26 @@ SurfaceFlinger, so the host never shows an older SurfaceFlinger frame
 after a lane frame. A frame with other changes, a sync transaction or a
 merged transaction goes to SurfaceFlinger and ends the lane.
 
+A frame with a present time, auto-refresh, HDR metadata or a picture
+profile goes to SurfaceFlinger too, and a queue whose last such frame was
+one declines the next grant.
+
 Lane frames take no transaction callback and are not faked released by
 the stale-frame sweep: the host releases them through the release
-channel, without an acquired-buffer count. When the host ends the lane,
-the frame it last showed also goes to SurfaceFlinger, which composes from
-it; that buffer returns once both have released it, behind both fences.
-A per-process thread reads the lanes' host records. The lane state lives
+channel, marked shown or refused in place of an acquired-buffer count.
+When the host ends the lane, or refuses the newest lane frame, that frame
+also goes to SurfaceFlinger, which composes from it; that buffer returns
+once both have released it, behind both fences. When the host goes away
+without ending the lane, the queue takes its lane frames back.
+
+A per-process thread reads the lanes' host records, and each queue's
+release channel while a lane is open or the host holds its frames: no
+SurfaceFlinger callback wakes the queue for those releases. The lane state lives
 outside BLASTBufferQueue: platform code built against the unpatched header
 allocates the queue, so its layout stays as it was.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index 8000691..618f8b3 100644
+index 8000691..4ac4510 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
 @@ -32,6 +32,13 @@
@@ -47,21 +56,24 @@ index 8000691..618f8b3 100644
  
  #include <android-base/thread_annotations.h>
  
-@@ -238,6 +250,183 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+@@ -238,6 +250,193 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
      mName = name + "#" + std::to_string(mProducerId);
  }
  
 +// Frame lanes (Droidloom). While the compositor shows this queue's layer
 +// directly on the host, it may grant the layer a lane through the buffer
 +// release channel: a socket to the host. A plain frame (only the buffer
-+// changed, no sync, no merged transaction) then goes straight to the host,
-+// which shows it in the layer's place and releases it through the same
-+// release channel, without an acquired-buffer count. The first lane frame
-+// waits until no frame is on its way to the compositor, so the host never
-+// sees an older compositor frame after a lane frame. Any other frame goes to
-+// the compositor and ends the lane. When the host ends the lane, the frame it
-+// last showed also goes to the compositor, which composes from its own copy;
-+// that buffer comes back once both have released it.
++// changed, no sync, no merged transaction, no present time) then goes
++// straight to the host, which shows it in the layer's place and releases it
++// through the same release channel, marked shown or refused instead of an
++// acquired-buffer count. While a lane is open or the host holds its frames,
++// a watcher thread reads that channel, since no compositor callback wakes
++// this queue for them. The first lane frame waits until no frame is on its
++// way to the compositor, so the host never sees an older compositor frame
++// after a lane frame. Any other frame goes to the compositor and ends the
++// lane. When the host ends the lane, or refuses the newest lane frame, that
++// frame also goes to the compositor, which composes from its own copy; the
++// buffer comes back once both have released it.
 +// Who still reads a frame sent on the lane: the host, and the compositor when
 +// the frame went there too after the lane ended.
 +struct BBQLaneHold {
@@ -95,6 +107,11 @@ index 8000691..618f8b3 100644
 +    std::set<uint64_t> buffers;
 +    std::unordered_map<ReleaseCallbackId, BBQLaneHold, ReleaseBufferCallbackIdHash> holds;
 +    std::optional<ReleaseCallbackId> lastFrame;
++    // Whether the last frame sent through the compositor could have gone on
++    // a lane; a grant after any other is declined.
++    bool composerEligible = false;
++    // The watcher's token for the release channel, 0 when unwatched.
++    uint64_t releaseToken = 0;
 +};
 +
 +namespace {
@@ -124,7 +141,9 @@ index 8000691..618f8b3 100644
 +constexpr uint64_t kLaneBehind = 4;
 +// The first lane frame waits at most this long for the compositor's frames.
 +constexpr nsecs_t kLaneStartNs = 100'000'000;
-+constexpr uint32_t kLaneRefused = 0x8001, kLaneRevoked = 0x8002;
++constexpr uint32_t kLaneRevoked = 0x8002;
++// Acquired-buffer counts of the host's releases: a lane frame shown or refused.
++constexpr uint32_t kLaneShown = UINT32_MAX, kLaneRefused = UINT32_MAX - 1;
 +
 +// Exact ABI of the pinned minigbm mapper, as the compositor reads it.
 +struct LaneHandle : native_handle_t {
@@ -175,7 +194,7 @@ index 8000691..618f8b3 100644
 +        return *watcher;
 +    }
 +
-+    uint64_t add(int fd, std::function<void(uint64_t)> callback) {
++    uint64_t add(int fd, std::function<void(uint64_t, uint32_t)> callback) {
 +        std::lock_guard lock(mMutex);
 +        if (!mEpoll.ok()) return 0;
 +        const uint64_t token = mNext++;
@@ -209,13 +228,13 @@ index 8000691..618f8b3 100644
 +                return;
 +            }
 +            for (int i = 0; i < count; i++) {
-+                std::function<void(uint64_t)> callback;
++                std::function<void(uint64_t, uint32_t)> callback;
 +                {
 +                    std::lock_guard lock(mMutex);
 +                    auto it = mTargets.find(events[i].data.u64);
 +                    if (it != mTargets.end()) callback = it->second;
 +                }
-+                if (callback) callback(events[i].data.u64);
++                if (callback) callback(events[i].data.u64, events[i].events);
 +            }
 +        }
 +    }
@@ -223,7 +242,7 @@ index 8000691..618f8b3 100644
 +    std::mutex mMutex;
 +    android::base::unique_fd mEpoll;
 +    uint64_t mNext = 1;
-+    std::unordered_map<uint64_t, std::function<void(uint64_t)>> mTargets;
++    std::unordered_map<uint64_t, std::function<void(uint64_t, uint32_t)>> mTargets;
 +};
 +
 +} // namespace
@@ -231,16 +250,17 @@ index 8000691..618f8b3 100644
  BLASTBufferQueue::~BLASTBufferQueue() {
      TransactionCompletedListener::getInstance()->removeQueueStallListener(this);
  
-@@ -245,6 +434,8 @@ BLASTBufferQueue::~BLASTBufferQueue() {
+@@ -245,6 +444,9 @@ BLASTBufferQueue::~BLASTBufferQueue() {
      SurfaceComposerClient::Transaction* transaction;
      {
          std::lock_guard<std::mutex> lock(mMutex);
 +        closeLaneLocked(false);
++        unwatchReleasesLocked(true);
 +        forgetLane(this);
          callback = mTransactionReadyCallback;
          transaction = mSyncTransaction;
          mTransactionReadyCallback = nullptr;
-@@ -285,6 +476,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+@@ -285,6 +487,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
          BQA_LOGD("Updating SurfaceControl without recreating BBQ");
          mSetBufferBarrier = false;
      }
@@ -248,7 +268,7 @@ index 8000691..618f8b3 100644
  
      // Always update the native object even though they might have the same layer handle, so we can
      // get the updated transform hint from WM.
-@@ -324,6 +516,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+@@ -324,6 +527,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
      if (applyTransaction) {
          // All transactions on our apply token are one-way. See comment on mAppliedLastTransaction
          t.setApplyToken(mApplyToken).apply(false /* synchronous */, true /* oneWay */);
@@ -256,7 +276,7 @@ index 8000691..618f8b3 100644
      }
  }
  
-@@ -392,6 +585,7 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+@@ -392,6 +596,7 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
          std::lock_guard _lock{mMutex};
          BBQ_TRACE();
          BQA_LOGV("transactionCallback");
@@ -264,7 +284,7 @@ index 8000691..618f8b3 100644
  
          if (!mSurfaceControlsWithPendingCallback.empty()) {
              sp<SurfaceControl> pendingSC = mSurfaceControlsWithPendingCallback.front();
-@@ -434,6 +628,11 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+@@ -434,6 +639,11 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
                      if (currFrameNumber <= key.framenumber) {
                          continue; // not stale.
                      }
@@ -276,7 +296,7 @@ index 8000691..618f8b3 100644
                      releaseBufferCallbackLocked(key,
                                                  stat.previousReleaseFence
                                                          ? stat.previousReleaseFence
-@@ -448,6 +647,11 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+@@ -448,6 +658,11 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
              BQA_LOGE("No matching SurfaceControls found: mSurfaceControlsWithPendingCallback was "
                       "empty.");
          }
@@ -288,7 +308,7 @@ index 8000691..618f8b3 100644
      }
  }
  
-@@ -489,10 +693,17 @@ void BLASTBufferQueue::releaseBufferCallback(
+@@ -489,10 +704,18 @@ void BLASTBufferQueue::releaseBufferCallback(
  
  void BLASTBufferQueue::releaseBufferCallbackLocked(
          const ReleaseCallbackId& id, const sp<Fence>& releaseFence,
@@ -299,15 +319,16 @@ index 8000691..618f8b3 100644
  
 +    // The host's lane releases carry no acquired-buffer count.
 +    std::optional<uint32_t> currentMaxAcquiredBufferCount = maxAcquiredBufferCount;
-+    const bool fromLane = currentMaxAcquiredBufferCount == UINT32_MAX;
++    const bool refused = currentMaxAcquiredBufferCount == kLaneRefused;
++    const bool fromLane = refused || currentMaxAcquiredBufferCount == kLaneShown;
 +    if (fromLane) currentMaxAcquiredBufferCount.reset();
 +    sp<Fence> fence = releaseFence;
-+    if (!laneReleaseLocked(id, fence, fromLane)) return;
++    if (!laneReleaseLocked(id, fence, fromLane, refused)) return;
 +
      // Calculate how many buffers we need to hold before we release them back
      // to the buffer queue. This will prevent higher latency when we are running
      // on a lower refresh rate than the max supported. We only do that for EGL
-@@ -507,7 +718,7 @@ void BLASTBufferQueue::releaseBufferCallbackLocked(
+@@ -507,7 +730,7 @@ void BLASTBufferQueue::releaseBufferCallbackLocked(
      const uint32_t numPendingBuffersToHold =
              isEGL ? std::max(0, mMaxAcquiredBuffers - (int32_t)mCurrentMaxAcquiredBufferCount) : 0;
  
@@ -316,7 +337,7 @@ index 8000691..618f8b3 100644
      if (std::find(mPendingRelease.begin(), mPendingRelease.end(), rb) == mPendingRelease.end()) {
          mPendingRelease.emplace_back(rb);
          if (fakeRelease) {
-@@ -586,6 +797,10 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -586,6 +809,10 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
          return NAME_NOT_FOUND;
      }
  
@@ -327,16 +348,17 @@ index 8000691..618f8b3 100644
      SurfaceComposerClient::Transaction localTransaction;
      bool applyTransaction = true;
      SurfaceComposerClient::Transaction* t = &localTransaction;
-@@ -650,6 +865,29 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -650,6 +877,32 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
                             bufferItem.mGraphicBuffer->getHeight(), bufferItem.mTransform,
                             bufferItem.mScalingMode, crop);
  
 +    BBQLane& l = laneLocked();
 +    const BBQLaneShape shape = laneShape(bufferItem, crop, mSize);
-+    if (!transaction && l.fd.ok()) {
-+        if (!needsDisconnect && shape == l.shape && mPendingTransactions.empty() &&
-+            !bufferItem.mAutoRefresh && !bufferItem.mHdrMetadata.validTypes &&
-+            !bufferItem.mPictureProfileHandle.has_value() && sendOnLaneLocked(bufferItem)) {
++    const bool plain = !bufferItem.mAutoRefresh && !bufferItem.mHdrMetadata.validTypes &&
++            !bufferItem.mPictureProfileHandle.has_value() && bufferItem.mIsAutoTimestamp;
++    if (l.fd.ok()) {
++        if (!transaction && plain && !needsDisconnect && shape == l.shape &&
++            mPendingTransactions.empty() && sendOnLaneLocked(bufferItem)) {
 +            {
 +                std::lock_guard _lock{mTimestampMutex};
 +                mDequeueTimestamps.erase(buffer->getId());
@@ -347,17 +369,19 @@ index 8000691..618f8b3 100644
 +            }
 +            return OK;
 +        }
-+        // This frame goes to the compositor and is newer than anything the
-+        // lane showed: an open lane that showed frames has ended.
++        // This frame goes to the compositor, a sync's frame too, and is newer
++        // than anything the lane showed: an open lane that showed frames has
++        // ended.
 +        if (l.started) closeLaneLocked(false);
 +    }
 +    l.composerFrame = bufferItem.mFrameNumber;
 +    l.composerShape = shape;
++    l.composerEligible = plain && !needsDisconnect && laneHandle(bufferItem.mGraphicBuffer);
 +
      auto releaseBufferCallback = makeReleaseBufferCallbackThunk();
      sp<Fence> fence =
              bufferItem.mFence ? sp<Fence>::make(bufferItem.mFence->dup()) : Fence::NO_FENCE;
-@@ -738,6 +976,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -738,6 +991,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
          mAppliedLastTransaction = true;
          mLastAppliedFrameNumber = bufferItem.mFrameNumber;
          mSetBufferBarrier = true;
@@ -365,18 +389,22 @@ index 8000691..618f8b3 100644
      } else {
          if (mSetBufferBarrier) {
            t->setBufferHasBarrier(mSurfaceControl, mLastAppliedFrameNumber);
-@@ -1229,6 +1468,10 @@ public:
+@@ -1229,6 +1483,14 @@ public:
      void interruptBlockingRead();
      void clearInterrupts();
  
++    ~BufferReleaseReader() { (void)takeLaneGrant(); }
++
 +    std::optional<gui::droidloom::LaneGrant> takeLaneGrant() {
 +        return gui::droidloom::takeLaneGrant(*mConsumerEndpoint);
 +    }
 +
++    int fd() const { return mConsumerEndpoint->getFd().get(); }
++
  private:
      std::unique_ptr<gui::BufferReleaseChannel::ConsumerEndpoint> mConsumerEndpoint;
      android::base::unique_fd mEpollFd;
-@@ -1571,4 +1814,241 @@ void BufferReleaseReader::clearInterrupts() {
+@@ -1571,4 +1833,287 @@ void BufferReleaseReader::clearInterrupts() {
      }
  }
  
@@ -485,12 +513,16 @@ index 8000691..618f8b3 100644
 +    auto grant = mBufferReleaseReader->takeLaneGrant();
 +    // A grant for a frame this queue never sent through the compositor, or
 +    // one it has sent many newer frames since, is stale.
-+    if (!grant || grant->frame > l.composerFrame || l.composerFrame - grant->frame > kLaneBehind) {
++    // A queue whose frames cannot go on a lane declines: the host sees the
++    // lane close and ends it, and the compositor waits longer to offer again.
++    if (!grant || grant->frame > l.composerFrame || l.composerFrame - grant->frame > kLaneBehind ||
++        !l.composerEligible) {
 +        return;
 +    }
 +    closeLaneLocked(false);
 +    const uint64_t token = LaneWatcher::get().add(
-+            grant->lane.get(), [weak = wp<BLASTBufferQueue>::fromExisting(this)](uint64_t t) {
++            grant->lane.get(),
++            [weak = wp<BLASTBufferQueue>::fromExisting(this)](uint64_t t, uint32_t) {
 +                if (sp<BLASTBufferQueue> bbq = weak.promote()) bbq->readLane(t);
 +            });
 +    if (!token) return;
@@ -502,7 +534,35 @@ index 8000691..618f8b3 100644
 +    l.started = false;
 +    l.waitSince = systemTime(SYSTEM_TIME_MONOTONIC);
 +    l.buffers.clear();
++    watchReleasesLocked();
 +    BQA_LOGV("frame lane %u from frame %" PRIu64, grant->generation, grant->frame);
++}
++
++void BLASTBufferQueue::watchReleasesLocked() {
++    BBQLane& l = laneLocked();
++    if (l.releaseToken || !mBufferReleaseReader) return;
++    const int fd = mBufferReleaseReader->fd();
++    l.releaseToken = LaneWatcher::get().add(
++            fd, [weak = wp<BLASTBufferQueue>::fromExisting(this), fd](uint64_t t, uint32_t events) {
++                // The compositor closed the channel: nothing more comes.
++                if (events & (EPOLLHUP | EPOLLRDHUP | EPOLLERR)) {
++                    LaneWatcher::get().remove(fd, t);
++                    return;
++                }
++                if (sp<BLASTBufferQueue> bbq = weak.promote()) bbq->drainBufferReleaseConsumer();
++            });
++}
++
++void BLASTBufferQueue::unwatchReleasesLocked(bool force) {
++    BBQLane& l = laneLocked();
++    if (!l.releaseToken || !mBufferReleaseReader) return;
++    if (!force && (l.fd.ok() || std::any_of(l.holds.begin(), l.holds.end(), [](const auto& h) {
++            return h.second.lane;
++        }))) {
++        return;
++    }
++    LaneWatcher::get().remove(mBufferReleaseReader->fd(), l.releaseToken);
++    l.releaseToken = 0;
 +}
 +
 +void BLASTBufferQueue::pollReleaseChannelLocked() {
@@ -533,6 +593,7 @@ index 8000691..618f8b3 100644
 +    l.token = 0;
 +    l.started = false;
 +    l.buffers.clear();
++    unwatchReleasesLocked(false);
 +    const auto last = std::exchange(l.lastFrame, std::nullopt);
 +    if (!catchUp || !last || mSurfaceControl == nullptr || last->framenumber <= l.composerFrame) {
 +        return;
@@ -574,10 +635,16 @@ index 8000691..618f8b3 100644
 +}
 +
 +bool BLASTBufferQueue::laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>& fence,
-+                                         bool fromLane) {
++                                         bool fromLane, bool refused) {
 +    BBQLane& l = laneLocked();
 +    auto it = l.holds.find(id);
 +    if (it == l.holds.end()) return true;
++    if (refused && l.lastFrame == id) {
++        // The host never showed the newest lane frame: the lane is over, and
++        // the compositor shows that frame.
++        closeLaneLocked(true);
++        it = l.holds.find(id);
++    }
 +    BBQLaneHold& hold = it->second;
 +    (fromLane ? hold.lane : hold.compositor) = false;
 +    if (fence && fence->isValid()) {
@@ -588,6 +655,7 @@ index 8000691..618f8b3 100644
 +    if (hold.lane || hold.compositor) return false;
 +    fence = hold.fence ? hold.fence : Fence::NO_FENCE;
 +    l.holds.erase(it);
++    unwatchReleasesLocked(false);
 +    return true;
 +}
 +
@@ -602,16 +670,22 @@ index 8000691..618f8b3 100644
 +        if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
 +        uint32_t word[5] = {};
 +        if (n >= 20) memcpy(word, bytes, sizeof(word));
++        const bool revoked = n == 24 && memcmp(bytes, "DLN1", 4) == 0 && word[1] == kLaneRevoked;
 +        // A revoke of an earlier lane of this queue is stale.
-+        if (n == 24 && memcmp(bytes, "DLN1", 4) == 0 && word[1] == kLaneRevoked &&
-+            word[4] != l.generation) {
-+            continue;
-+        }
-+        // A revoke, a refused frame or the end: the host shows no more.
-+        if (n >= 16 && word[1] != kLaneRefused && word[1] != kLaneRevoked) {
-+            BQA_LOGE("frame lane: unexpected host record %u", word[1]);
-+        }
++        if (revoked && word[4] != l.generation) continue;
++        if (n > 0 && !revoked) BQA_LOGE("frame lane: unexpected host record");
 +        closeLaneLocked(true);
++        if (n <= 0) {
++            // The host is gone without ending the lane: nothing it held
++            // will come back through the release channel.
++            std::vector<ReleaseCallbackId> held;
++            for (const auto& [key, hold] : l.holds) {
++                if (hold.lane) held.push_back(key);
++            }
++            for (const auto& key : held) {
++                releaseBufferCallbackLocked(key, Fence::NO_FENCE, kLaneShown, false);
++            }
++        }
 +        if (mSyncedFrameNumbers.empty()) acquireNextBufferLocked(std::nullopt);
 +        return;
 +    }
@@ -619,7 +693,7 @@ index 8000691..618f8b3 100644
 +
  } // namespace android
 diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
-index 7149ee5..acb3173 100644
+index 7149ee5..7f0b40a 100644
 --- a/libs/gui/include/gui/BLASTBufferQueue.h
 +++ b/libs/gui/include/gui/BLASTBufferQueue.h
 @@ -45,6 +45,7 @@ constexpr size_t kDequeueTimestampsMapSizeHint = 32;
@@ -630,7 +704,7 @@ index 7149ee5..acb3173 100644
  
  class BLASTBufferItemConsumer : public BufferItemConsumer {
  public:
-@@ -361,6 +362,21 @@ private:
+@@ -361,6 +362,23 @@ private:
      void updateBufferReleaseProducer() REQUIRES(mMutex);
      void drainBufferReleaseConsumer();
  
@@ -645,8 +719,10 @@ index 7149ee5..acb3173 100644
 +    void pollReleaseChannelLocked() REQUIRES(mMutex);
 +    void acceptLaneGrantLocked() REQUIRES(mMutex);
 +    void closeLaneLocked(bool catchUp) REQUIRES(mMutex);
-+    bool laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>& fence, bool fromLane)
-+            REQUIRES(mMutex);
++    void watchReleasesLocked() REQUIRES(mMutex);
++    void unwatchReleasesLocked(bool force) REQUIRES(mMutex);
++    bool laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>& fence, bool fromLane,
++                           bool refused) REQUIRES(mMutex);
 +    void readLane(uint64_t token);
 +
      std::shared_ptr<BufferReleaseReader> mBufferReleaseReader;

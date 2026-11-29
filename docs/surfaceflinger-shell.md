@@ -97,7 +97,12 @@ It sends a frame on the lane when all of these hold, and through SF otherwise:
 - buffer size, crop, transform, transform-to-display-inverse, scaling mode,
   destination size and dataspace match the last frame sent through SF before
   the grant;
-- no producer disconnect, auto-refresh, HDR metadata or picture profile.
+- no producer disconnect, present time, auto-refresh, HDR metadata or
+  picture profile.
+
+BBQ declines a grant when the last frame it sent through SF could not have
+gone on a lane; SF then waits twice as long before offering that layer
+another, up to 16 s.
 
 The first lane frame waits, up to 100 ms, until no frame is on its way to SF,
 so the presenter never receives an older SF frame after a lane frame.
@@ -106,7 +111,9 @@ App to host, each record `DLN1`, opcode, payload size, descriptor count
 ([lane codec](../graphics/droidloom-surface-bridge/src/lane.rs)):
 
 - `Register` (1): an allocation, laid out as the layer stream's, one DMA-BUF
-  descriptor per plane, checked like every other import. Eight per lane.
+  descriptor per plane. It must match the layout SF registered for the layer
+  (size, format, modifier, planes), and each descriptor must hold its plane,
+  or the lane ends. Eight per lane, imported under the presenter's own IDs.
 - `Frame` (2): allocation, frame number, desired present time, damage, and the
   acquire `sync_file` when there is one.
 - `Unregister` (3).
@@ -114,14 +121,22 @@ App to host, each record `DLN1`, opcode, payload size, descriptor count
 Host to app:
 
 - Releases go through the app's release channel in Android's own format, with
-  the compositor's release fence as soon as it exists, and an acquired-buffer
-  count of `u32::MAX`, which BBQ reads as none.
-- `Refused` (0x8001): a frame the presenter will not show. Its buffer comes
-  back through the release channel behind its acquire fence.
-- `Revoked` (0x8002): the lane of this generation ended.
+  the compositor's release fence as soon as it exists. In place of an
+  acquired-buffer count they say shown (`u32::MAX`) or refused
+  (`u32::MAX - 1`): a frame the presenter will not show comes back behind its
+  acquire fence, and BBQ sends it through SF when it is its newest.
+- `Revoked` (0x8002): the lane of this generation ended. The presenter shuts
+  the socket for reading first and hands back every frame still in it, so a
+  frame the app sends later fails and goes through SF.
 
-The presenter shows a lane frame as the last scene with only that layer's
-buffer changed, paced by Denial's frame grants as SF's scenes are. A lane
+No SF callback wakes BBQ for lane releases, so while a lane is open or the
+host holds its frames, the per-process lane thread reads the release channel
+too.
+
+The presenter shows lane frames as the last scene with only those layers'
+buffers changed, the front frame of every lane in one scene, paced by
+Denial's frame grants as SF's scenes are. It tells SF when a lane shows its
+first frame (event 0x8008). A lane
 frame waits while an SF scene is staged or parked; it is never parked itself
 and never acknowledged to SF. Lane allocations and reads live under the top bit
 of the presenter's IDs, apart from SF's, and lanes take at most half of the
@@ -142,8 +157,11 @@ shown frames; frames it had not shown are refused.
 SF has not seen the lane's frames, so before it composes the layer it needs
 the current one. When a lane ends, BBQ sends the frame the lane last showed
 through SF as well, unless a newer one went there already; that buffer
-returns once both have released it, behind both fences. SF keeps the direct
-scene on screen until those frames arrive, at most 50 ms.
+returns once both have released it, behind both fences. For layers whose
+lanes showed frames, SF keeps the direct scene on screen until those frames
+arrive, at most 50 ms, and a direct scene in the meantime keeps the host's
+frame for them. When the presenter goes away without ending a lane, BBQ takes
+the lane's frames back.
 
 ### What stays with SF
 

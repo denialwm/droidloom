@@ -3,7 +3,8 @@
 //! it shows directly (`layers::Request::BindLane`) and closes it when anything
 //! but the buffer changes (`RevokeLane`). The host shows a lane frame in that
 //! layer's place and gives the buffer back through the app's own buffer release
-//! channel, as SurfaceFlinger would.
+//! channel, as SurfaceFlinger would. Every frame the host reads comes back
+//! there, shown or refused.
 //!
 //! Records are `DLN1`, opcode, payload size and descriptor count, all little
 //! endian, then the payload. The app may only change its own layer's pixels,
@@ -43,13 +44,15 @@ pub enum Message {
     Unregister(u64),
 }
 
-/// Host to app: the lane was revoked before this frame was shown. The app
-/// sends it through `SurfaceFlinger`, or drops it when it has a newer one.
-pub const REFUSED: u32 = 0x8001;
-/// Host to app: `SurfaceFlinger` revoked the lane. The app sends the last
-/// frame the lane showed through `SurfaceFlinger` unless a newer one is on its
-/// way.
+/// Host to app: the lane of this generation ended; the host read every frame
+/// the app sent on it. The app sends the last frame it sent on the lane
+/// through `SurfaceFlinger` unless a newer one went there.
 pub const REVOKED: u32 = 0x8002;
+/// Acquired-buffer count of a release for a frame the host showed.
+pub const SHOWN: u32 = u32::MAX;
+/// Acquired-buffer count of a release for a frame the host never showed: the
+/// app sends it through `SurfaceFlinger` when it is the newest it sent.
+pub const REFUSED: u32 = u32::MAX - 1;
 
 #[allow(clippy::cast_possible_truncation)] // Records are at most MAX_PACKET bytes.
 fn header(opcode: u32, payload: usize, descriptors: u32) -> Vec<u8> {
@@ -142,14 +145,6 @@ pub fn encode(message: &Message) -> Vec<u8> {
     bytes
 }
 
-/// A frame the host will not show.
-pub fn refused(frame: u64, buffer: u64) -> Vec<u8> {
-    let mut bytes = header(REFUSED, 16, 0);
-    bytes.extend_from_slice(&frame.to_le_bytes());
-    bytes.extend_from_slice(&buffer.to_le_bytes());
-    bytes
-}
-
 /// The lane of this generation ended.
 pub fn revoked(generation: u32) -> Vec<u8> {
     let mut bytes = header(REVOKED, 8, 0);
@@ -160,24 +155,67 @@ pub fn revoked(generation: u32) -> Vec<u8> {
 
 /// A buffer release in Android's buffer release channel format: the fence's
 /// descriptor count, then the buffer ID and frame number as low and high
-/// words, then the acquired-buffer count, whose `u32::MAX` tells the app's
-/// queue to keep its own. The fence, when there is one, rides as the record's
-/// single descriptor.
+/// words, then the acquired-buffer count, [`SHOWN`] or [`REFUSED`], which
+/// tells the app's queue to keep its own. The fence, when there is one, rides
+/// as the record's single descriptor.
 #[allow(clippy::cast_possible_truncation)] // IDs split into low and high words.
-pub fn release(buffer: u64, frame: u64, fenced: bool) -> [u8; 24] {
+pub fn release(buffer: u64, frame: u64, fenced: bool, shown: bool) -> [u8; 24] {
     let words = [
         u32::from(fenced),
         buffer as u32,
         (buffer >> 32) as u32,
         frame as u32,
         (frame >> 32) as u32,
-        u32::MAX,
+        if shown { SHOWN } else { REFUSED },
     ];
     let mut bytes = [0; 24];
     for (chunk, word) in bytes.chunks_exact_mut(4).zip(words) {
         chunk.copy_from_slice(&word.to_le_bytes());
     }
     bytes
+}
+
+/// Whether a lane allocation may be imported: the layout `SurfaceFlinger`
+/// registered for the layer, and descriptors as large as that layout needs
+/// (`sizes`, one per plane, `None` where the size is unknown). The compositor
+/// ends the host's connection for a plane outside its descriptor.
+pub fn fits(layout: &Buffer, buffer: &Buffer, sizes: &[Option<u64>]) -> bool {
+    if (
+        buffer.width,
+        buffer.height,
+        buffer.fourcc,
+        buffer.modifier,
+        &buffer.planes,
+    ) != (
+        layout.width,
+        layout.height,
+        layout.fourcc,
+        layout.modifier,
+        &layout.planes,
+    ) || sizes.len() != buffer.planes.len()
+        || i32::try_from(buffer.width).is_err()
+        || i32::try_from(buffer.height).is_err()
+    {
+        return false;
+    }
+    buffer
+        .planes
+        .iter()
+        .zip(sizes)
+        .enumerate()
+        .all(|(i, (plane, size))| {
+            let Some(end) = plane
+                .stride
+                .checked_mul(buffer.height)
+                .and_then(|e| e.checked_add(plane.offset))
+            else {
+                return false;
+            };
+            size.is_none_or(|size| {
+                u64::from(plane.offset) + u64::from(plane.stride) <= size
+                    && (i != 0 || u64::from(end) <= size)
+            })
+        })
 }
 
 #[cfg(test)]
@@ -249,22 +287,38 @@ mod tests {
 
     #[test]
     fn release_matches_androids_release_channel_layout() {
-        let bytes = release(0x0000_1234_0000_0007, 0x0000_0001_0000_0002, true);
+        let bytes = release(0x0000_1234_0000_0007, 0x0000_0001_0000_0002, true, true);
         let word = |i: usize| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!(
             [word(0), word(1), word(2), word(3), word(4), word(5)],
-            [1, 7, 0x1234, 2, 1, u32::MAX]
+            [1, 7, 0x1234, 2, 1, SHOWN]
         );
-        assert_eq!(release(1, 1, false)[0], 0);
+        assert_eq!(release(1, 1, false, true)[0], 0);
+        assert_eq!(read_u32(&release(1, 1, false, false), 20).unwrap(), REFUSED);
     }
 
     #[test]
-    fn host_records_name_frame_and_generation() {
-        let refused = refused(42, 7);
-        assert_eq!(&refused[..4], b"DLN1");
-        assert_eq!(read_u32(&refused, 4).unwrap(), REFUSED);
-        assert_eq!(read_u64(&refused, 16).unwrap(), 42);
-        assert_eq!(read_u64(&refused, 24).unwrap(), 7);
+    fn lane_allocations_match_the_layers_layout_and_fit_their_descriptors() {
+        let layout = buffer();
+        let size = Some(4352 * 2400);
+        assert!(fits(&layout, &buffer(), &[size]));
+        assert!(fits(&layout, &buffer(), &[None]));
+        assert!(!fits(&layout, &buffer(), &[Some(1)]), "a one-byte memfd");
+        assert!(!fits(&layout, &buffer(), &[]));
+        let mut wide = buffer();
+        wide.planes[0].stride = u32::MAX;
+        assert!(!fits(&layout, &wide, &[size]), "another layout");
+        assert!(
+            !fits(&wide.clone(), &wide, &[None]),
+            "stride times height overflows"
+        );
+        let mut other = buffer();
+        other.fourcc = 0x3432_5241;
+        assert!(!fits(&layout, &other, &[size]));
+    }
+
+    #[test]
+    fn host_records_name_the_generation() {
         let revoked = revoked(3);
         assert_eq!(read_u32(&revoked, 4).unwrap(), REVOKED);
         assert_eq!(read_u32(&revoked, 16).unwrap(), 3);

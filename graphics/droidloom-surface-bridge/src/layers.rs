@@ -706,6 +706,13 @@ pub const SCENE_UNPLACEABLE: i32 = -95;
 /// Scene rejection for this scene only (EAGAIN); the next one may be accepted.
 pub const SCENE_RETRY: i32 = -11;
 
+/// A frame lane of this generation showed its first frame: `SurfaceFlinger`
+/// waits for its app's catch-up before composing that layer.
+#[allow(clippy::cast_possible_truncation)] // Layer IDs split into low and high words.
+pub fn lane_shown(layer: u64, generation: u32) -> Vec<u8> {
+    response(0x8008, &[layer as u32, (layer >> 32) as u32, generation])
+}
+
 /// Scene acceptance is metadata, and must never imply producer buffer release.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Split ID and signed wire status.
 pub fn commit_result(scene: u64, code: i32) -> Vec<u8> {

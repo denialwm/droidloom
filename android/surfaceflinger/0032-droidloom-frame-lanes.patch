@@ -14,12 +14,14 @@ While the frame SurfaceFlinger last sent for a laned layer stays current,
 its records keep what the host shows (flag bit 2), with the geometry
 SurfaceFlinger computes. A newer frame of its own goes as usual. The lane
 ends (RevokeLane, opcode 15) with its layer, its format, after eight such
-frames, and before composition: then composition waits up to 50 ms for
-each app to send what its lane showed, so it never samples an older
-frame.
+frames, and before composition. The host reports a lane's first shown
+frame (event 0x8008); before composition, layers whose lanes showed frames
+keep the host's frame, and composition waits up to 50 ms for their apps to
+send what their lanes showed, so it never samples an older frame. A lane
+that ends unused doubles its layer's wait for the next, up to 16 s.
 
 diff --git a/libs/gui/BufferReleaseChannel.cpp b/libs/gui/BufferReleaseChannel.cpp
-index 4f495d0..577e6da 100644
+index 4f495d0..b5744db 100644
 --- a/libs/gui/BufferReleaseChannel.cpp
 +++ b/libs/gui/BufferReleaseChannel.cpp
 @@ -26,8 +26,12 @@
@@ -45,40 +47,137 @@ index 4f495d0..577e6da 100644
  } // namespace
  
  size_t BufferReleaseChannel::Message::getPodSize() const {
-@@ -154,7 +161,7 @@ status_t BufferReleaseChannel::ConsumerEndpoint::readReleaseFence(
+@@ -137,66 +144,116 @@ status_t BufferReleaseChannel::ConsumerEndpoint::readReleaseFence(
+         ReleaseCallbackId& outReleaseCallbackId, sp<Fence>& outReleaseFence,
+         uint32_t& outMaxAcquiredBufferCount) {
+     std::lock_guard lock{mMutex};
+-    Message message;
+-    mFlattenedBuffer.resize(message.getFlattenedSize());
+-    std::array<uint8_t, CMSG_SPACE(sizeof(int))> controlMessageBuffer{};
++    // Grants ride the channel between releases.
++    for (;;) {
++        Message message;
++        mFlattenedBuffer.resize(message.getFlattenedSize());
++        std::array<uint8_t, CMSG_SPACE(sizeof(int))> controlMessageBuffer{};
++
++        iovec iov{
++                .iov_base = mFlattenedBuffer.data(),
++                .iov_len = mFlattenedBuffer.size(),
++        };
++
++        msghdr msg{};
++        msg.msg_iov = &iov;
++        msg.msg_iovlen = 1;
++        msg.msg_control = controlMessageBuffer.data();
++        msg.msg_controllen = controlMessageBuffer.size();
  
-     ssize_t result;
-     do {
--        result = recvmsg(mFd, &msg, 0);
-+        result = recvmsg(mFd, &msg, MSG_CMSG_CLOEXEC);
-     } while (result == -1 && errno == EINTR);
-     if (result == -1) {
-         if (errno == EWOULDBLOCK || errno == EAGAIN) {
-@@ -188,6 +195,20 @@ status_t BufferReleaseChannel::ConsumerEndpoint::readReleaseFence(
-         fdCount = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-     }
- 
-+    uint32_t words[6] = {};
-+    if (static_cast<size_t>(result) >= sizeof(words)) memcpy(words, data, sizeof(words));
-+    if (words[0] == droidloom::kLaneGrantMagic) {
-+        android::base::unique_fd lane(fdCount == 1 ? fdData[0] : -1);
-+        if (static_cast<size_t>(result) != sizeof(words) || !lane.ok() || !words[1]) {
-+            ALOGE("Error reading frame lane grant: malformed");
+-    iovec iov{
+-            .iov_base = mFlattenedBuffer.data(),
+-            .iov_len = mFlattenedBuffer.size(),
+-    };
++        ssize_t result;
++        do {
++            result = recvmsg(mFd, &msg, MSG_CMSG_CLOEXEC);
++        } while (result == -1 && errno == EINTR);
++        if (result == -1) {
++            if (errno == EWOULDBLOCK || errno == EAGAIN) {
++                return WOULD_BLOCK;
++            }
++            ALOGE("Error reading release fence from socket: error %d (%s)", errno, strerror(errno));
 +            return UNKNOWN_ERROR;
 +        }
-+        std::lock_guard grantsLock{laneGrantsMutex};
-+        laneGrants[this] = droidloom::LaneGrant{std::move(lane), words[1],
-+                                                to64<uint64_t>(words[2], words[3]), words[4]};
-+        return WOULD_BLOCK;
-+    }
-+
-     if (status_t err = message.unflatten(data, dataLen, fdData, fdCount); err != OK) {
-         return err;
-     }
-@@ -199,6 +220,38 @@ status_t BufferReleaseChannel::ConsumerEndpoint::readReleaseFence(
-     return OK;
- }
  
+-    msghdr msg{};
+-    msg.msg_iov = &iov;
+-    msg.msg_iovlen = 1;
+-    msg.msg_control = controlMessageBuffer.data();
+-    msg.msg_controllen = controlMessageBuffer.size();
++        if (msg.msg_iovlen != 1) {
++            ALOGE("Error reading release fence from socket: bad data length");
++            return UNKNOWN_ERROR;
++        }
+ 
+-    ssize_t result;
+-    do {
+-        result = recvmsg(mFd, &msg, 0);
+-    } while (result == -1 && errno == EINTR);
+-    if (result == -1) {
+-        if (errno == EWOULDBLOCK || errno == EAGAIN) {
+-            return WOULD_BLOCK;
++        if (msg.msg_controllen % sizeof(int) != 0) {
++            ALOGE("Error reading release fence from socket: bad fd length");
++            return UNKNOWN_ERROR;
+         }
+-        ALOGE("Error reading release fence from socket: error %d (%s)", errno, strerror(errno));
+-        return UNKNOWN_ERROR;
+-    }
+ 
+-    if (msg.msg_iovlen != 1) {
+-        ALOGE("Error reading release fence from socket: bad data length");
+-        return UNKNOWN_ERROR;
+-    }
++        size_t dataLen = msg.msg_iov->iov_len;
++        const void* data = static_cast<const void*>(msg.msg_iov->iov_base);
++        if (!data) {
++            ALOGE("Error reading release fence from socket: no buffer data");
++            return UNKNOWN_ERROR;
++        }
+ 
+-    if (msg.msg_controllen % sizeof(int) != 0) {
+-        ALOGE("Error reading release fence from socket: bad fd length");
+-        return UNKNOWN_ERROR;
+-    }
++        size_t fdCount = 0;
++        const int* fdData = nullptr;
++        if (cmsghdr* cmsg = CMSG_FIRSTHDR(&msg)) {
++            fdData = reinterpret_cast<const int*>(CMSG_DATA(cmsg));
++            fdCount = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
++        }
+ 
+-    size_t dataLen = msg.msg_iov->iov_len;
+-    const void* data = static_cast<const void*>(msg.msg_iov->iov_base);
+-    if (!data) {
+-        ALOGE("Error reading release fence from socket: no buffer data");
+-        return UNKNOWN_ERROR;
+-    }
++        uint32_t words[6] = {};
++        if (static_cast<size_t>(result) >= sizeof(words)) memcpy(words, data, sizeof(words));
++        if (words[0] == droidloom::kLaneGrantMagic) {
++            android::base::unique_fd lane(fdCount == 1 ? fdData[0] : -1);
++            if (static_cast<size_t>(result) != sizeof(words) || !lane.ok() || !words[1]) {
++                ALOGE("Error reading frame lane grant: malformed");
++                return UNKNOWN_ERROR;
++            }
++            std::lock_guard grantsLock{laneGrantsMutex};
++            laneGrants[this] = droidloom::LaneGrant{std::move(lane), words[1],
++                                                    to64<uint64_t>(words[2], words[3]), words[4]};
++            // A grant is not a release: read the next record.
++            continue;
++        }
+ 
+-    size_t fdCount = 0;
+-    const int* fdData = nullptr;
+-    if (cmsghdr* cmsg = CMSG_FIRSTHDR(&msg)) {
+-        fdData = reinterpret_cast<const int*>(CMSG_DATA(cmsg));
+-        fdCount = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+-    }
++        if (status_t err = message.unflatten(data, dataLen, fdData, fdCount); err != OK) {
++            return err;
++        }
+ 
+-    if (status_t err = message.unflatten(data, dataLen, fdData, fdCount); err != OK) {
+-        return err;
++        outReleaseCallbackId = message.releaseCallbackId;
++        outReleaseFence = std::move(message.releaseFence);
++        outMaxAcquiredBufferCount = message.maxAcquiredBufferCount;
++
++        return OK;
+     }
++}
+ 
+-    outReleaseCallbackId = message.releaseCallbackId;
+-    outReleaseFence = std::move(message.releaseFence);
+-    outMaxAcquiredBufferCount = message.maxAcquiredBufferCount;
 +std::optional<droidloom::LaneGrant> droidloom::takeLaneGrant(
 +        const BufferReleaseChannel::ConsumerEndpoint& channel) {
 +    std::lock_guard lock{laneGrantsMutex};
@@ -88,7 +187,8 @@ index 4f495d0..577e6da 100644
 +    laneGrants.erase(it);
 +    return grant;
 +}
-+
+ 
+-    return OK;
 +status_t droidloom::writeLaneGrant(const BufferReleaseChannel::ProducerEndpoint& channel, int lane,
 +                                   uint32_t generation, uint64_t frame, uint32_t flags) {
 +    uint32_t words[6] = {kLaneGrantMagic, generation, low32(frame), high32(frame), flags, 0};
@@ -109,14 +209,12 @@ index 4f495d0..577e6da 100644
 +        result = sendmsg(channel.getFd().get(), &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
 +    } while (result == -1 && errno == EINTR);
 +    return result == -1 ? -errno : OK;
-+}
-+
+ }
+ 
  status_t BufferReleaseChannel::ProducerEndpoint::writeReleaseFence(
-         const ReleaseCallbackId& callbackId, const sp<Fence>& fence,
-         uint32_t maxAcquiredBufferCount) {
 diff --git a/libs/gui/include/private/gui/DroidloomFrameLane.h b/libs/gui/include/private/gui/DroidloomFrameLane.h
 new file mode 100644
-index 0000000..819b90b
+index 0000000..0b1699c
 --- /dev/null
 +++ b/libs/gui/include/private/gui/DroidloomFrameLane.h
 @@ -0,0 +1,34 @@
@@ -149,13 +247,13 @@ index 0000000..819b90b
 +status_t writeLaneGrant(const BufferReleaseChannel::ProducerEndpoint& channel, int lane,
 +                        uint32_t generation, uint64_t frame, uint32_t flags);
 +
-+// A grant the channel read in place of a release (readReleaseFence returned
-+// WOULD_BLOCK for it). A newer grant replaces an unread one.
++// A grant the channel read between releases. A newer grant replaces an
++// unread one.
 +std::optional<LaneGrant> takeLaneGrant(const BufferReleaseChannel::ConsumerEndpoint& channel);
 +
 +} // namespace android::gui::droidloom
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index 5a2f55f..2bd9510 100644
+index 5a2f55f..095f6fd 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -3,6 +3,8 @@
@@ -200,7 +298,7 @@ index 5a2f55f..2bd9510 100644
               .buffer = s.externalTexture ? s.externalTexture->getBuffer() : nullptr,
               .frame = s.frameNumber,
               .acquire = s.acquireFence,
-@@ -498,7 +505,30 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+@@ -498,7 +505,32 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
          e.damage = Rect::INVALID_RECT;
      return e;
  }
@@ -209,8 +307,10 @@ index 5a2f55f..2bd9510 100644
 +constexpr uint32_t kBindLane = 14, kRevokeLane = 15;
 +// A lane ends when its app sends this many frames through this process.
 +constexpr uint32_t kLaneLatched = 8;
-+// After a lane ends, its layer waits this long for another.
++// After a lane ends, its layer waits this long for another, doubled up to
++// kLaneRetryMaxNs while its lanes end unused.
 +constexpr nsecs_t kLaneRetryNs = 1'000'000'000;
++constexpr nsecs_t kLaneRetryMaxNs = 16'000'000'000;
 +// Composition waits this long for apps to send their lanes' last frames.
 +constexpr nsecs_t kLaneHoldNs = 50'000'000;
 +std::mutex channelsMutex;
@@ -231,7 +331,16 @@ index 5a2f55f..2bd9510 100644
  struct DroidloomLayers::Batch : SceneBatch {};
  struct DroidloomLayers::Settle : ShapeSettle {};
  struct DroidloomLayers::State {
-@@ -542,8 +572,8 @@ sp<Fence> mergeDroidloomReleaseFence(const ReleaseCallbackId& id, sp<Fence> fenc
+@@ -510,6 +542,8 @@ struct DroidloomLayers::State {
+     std::map<uint64_t, std::shared_ptr<Read>> pending;
+     bool live = true;
+     bool retryOnRelease = false;
++    // Layers whose lane of this generation showed a frame (event 0x8008).
++    std::unordered_map<uint32_t, uint32_t> lanesShown;
+     std::atomic<uint64_t> workRevision{1};
+ };
+ bool droidloomAsyncReleasesEnabled() {
+@@ -542,8 +576,8 @@ sp<Fence> mergeDroidloomReleaseFence(const ReleaseCallbackId& id, sp<Fence> fenc
      return fence;
  }
  DroidloomLayers::DroidloomLayers(base::unique_fd requests, base::unique_fd events, std::function<void()> repaint)
@@ -242,7 +351,20 @@ index 5a2f55f..2bd9510 100644
      std::thread([state = mState, events = std::move(events), repaint = std::move(repaint)] {
          const auto wakeWork = [&] {
              state->workRevision.fetch_add(1, std::memory_order_release);
-@@ -622,11 +652,47 @@ DroidloomLayers::~DroidloomLayers() = default;
+@@ -568,6 +602,12 @@ DroidloomLayers::DroidloomLayers(base::unique_fd requests, base::unique_fd event
+                 if (wake) wakeWork();
+                 continue;
+             }
++            if (op == 0x8008) {
++                if (words.size() != 3 || words[1] != 0) break;
++                std::lock_guard lock(state->mutex);
++                state->lanesShown[words[0]] = words[2];
++                continue;
++            }
+             if (op == 0x8006) {
+                 bool wake = false;
+                 std::vector<uint64_t> rejected;
+@@ -622,11 +662,65 @@ DroidloomLayers::~DroidloomLayers() = default;
  void DroidloomLayers::invalidate() {
      // Normal direct frames never wait. Only a transition to the other socket
      // needs a barrier, otherwise its fallback can overtake an older direct scene.
@@ -252,24 +374,42 @@ index 5a2f55f..2bd9510 100644
      mScene.clear();
      mLayers.clear();
  }
-+void DroidloomLayers::revokeLane(uint32_t id, uint32_t generation, nsecs_t now) {
++bool DroidloomLayers::revokeLane(uint32_t id, uint32_t generation, nsecs_t now) {
 +    std::vector<uint8_t> p;
 +    put64(p, id);
 +    put32(p, generation);
 +    put32(p, 0);
 +    send(mRequests.get(), kRevokeLane, p);
-+    if (mLaneRetry.size() > 256) std::erase_if(mLaneRetry, [&](auto& r) { return r.second < now; });
-+    mLaneRetry[id] = now + kLaneRetryNs;
++    bool shown = false;
++    {
++        std::lock_guard lock(mState->mutex);
++        auto it = mState->lanesShown.find(id);
++        if (it != mState->lanesShown.end()) {
++            shown = it->second == generation;
++            mState->lanesShown.erase(it);
++        }
++    }
++    if (mLaneRetry.size() > 256)
++        std::erase_if(mLaneRetry, [&](auto& r) { return r.second.at + kLaneRetryMaxNs < now; });
++    auto [retry, fresh] = mLaneRetry.try_emplace(id, LaneRetry{0, kLaneRetryNs});
++    retry->second.wait = shown || fresh ? kLaneRetryNs
++                                        : std::min(retry->second.wait * 2, kLaneRetryMaxNs);
++    retry->second.at = now + retry->second.wait;
++    return shown;
 +}
 +void DroidloomLayers::revokeLanes(bool hold) {
 +    if (mLanes.empty()) return;
 +    const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
++    bool held = false;
 +    for (const auto& [id, lane] : mLanes) {
-+        revokeLane(id, lane.generation, now);
-+        if (hold) mHeld[id] = lane.frame;
++        // Only a lane that showed frames has a frame newer than this process's.
++        if (revokeLane(id, lane.generation, now) && hold) {
++            mHeld[id] = lane.frame;
++            held = true;
++        }
 +    }
 +    mLanes.clear();
-+    if (!hold) return;
++    if (!held) return;
 +    // The revoke makes each app send what its lane showed; compose once
 +    // those arrive, or once the wait ends.
 +    mHoldUntil = now + kLaneHoldNs;
@@ -290,22 +430,21 @@ index 5a2f55f..2bd9510 100644
  bool DroidloomLayers::transact(uint32_t opcode, const std::vector<uint8_t>& payload,
                                 const std::vector<int>& fds) {
      std::vector<uint32_t> reply;
-@@ -649,7 +715,21 @@ bool DroidloomLayers::present(compositionengine::Output& output, uint32_t width,
+@@ -649,7 +743,20 @@ bool DroidloomLayers::present(compositionengine::Output& output, uint32_t width,
          // leave a newer work revision rather than lose the retry wakeup.
          mState->retryOnRelease = true;
      }
 -    const bool accepted = presentFrame(output, width, height);
 +    bool accepted = presentFrame(output, width, height);
-+    if (accepted) {
-+        mHeld.clear();
-+    } else {
++    if (!accepted) {
 +        // Composition samples what this process latched; a lane's app may
 +        // have shown newer frames since. Keep the direct scene a moment
-+        // while the apps send those here.
++        // while the apps send those here; a direct scene may then go again.
 +        revokeLanes(true);
 +        if (!mHeld.empty() && systemTime(SYSTEM_TIME_MONOTONIC) < mHoldUntil &&
 +            !caughtUp(output)) {
 +            accepted = true;
++            mScene.clear();
 +        } else {
 +            mHeld.clear();
 +        }
@@ -313,7 +452,7 @@ index 5a2f55f..2bd9510 100644
      {
          std::lock_guard lock(mState->mutex);
          mState->retryOnRelease = !accepted || mRetireOnRelease;
-@@ -689,6 +769,57 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -689,6 +796,63 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
      if (exports.empty() || mNextTicket > UINT64_MAX - exports.size()) return false;
      std::array<uint32_t, 4> config;
      if (!configuration(mRequests.get(), mState->config, mSubscribed, width, height, &config)) return false;
@@ -332,6 +471,12 @@ index 5a2f55f..2bd9510 100644
 +            revokeLane(it->first, it->second.generation, now);
 +            it = mLanes.erase(it);
 +        }
++        // A held layer keeps the host's frame until its app's catch-up lands.
++        std::erase_if(mHeld, [&](const auto& h) {
++            const auto e = std::find_if(exports.begin(), exports.end(),
++                                        [&](const Export& x) { return x.id == h.first; });
++            return e == exports.end() || !e->buffer || e->frame > h.second;
++        });
 +    }
 +    // Offer each settled direct layer with a release channel a lane: the
 +    // host learns it first, then the app through its own release channel.
@@ -340,9 +485,9 @@ index 5a2f55f..2bd9510 100644
 +        for (const auto& e : exports) {
 +            if (!e.buffer || mLanes.contains(e.id) || e.id != static_cast<uint32_t>(e.sequence))
 +                continue;
-+            if (auto retry = mLaneRetry.find(e.id); retry != mLaneRetry.end()) {
-+                if (now < retry->second) continue;
-+                mLaneRetry.erase(retry);
++            if (auto retry = mLaneRetry.find(e.id);
++                retry != mLaneRetry.end() && now < retry->second.at) {
++                continue;
 +            }
 +            const auto* h = handle(e.buffer);
 +            const auto channel = releaseChannel(e.sequence);
@@ -371,7 +516,7 @@ index 5a2f55f..2bd9510 100644
      // A desktop frame does not imply new content in every Android task.
      // Preserve unchanged attachments and reads; do not invalidate Flutter's
      // scene or resend buffers merely because another application is animating.
-@@ -833,6 +964,41 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -833,6 +997,43 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
      std::vector<int> layerFds;
      layerFds.reserve(1);
      for (const auto& e : exports) {
@@ -379,7 +524,9 @@ index 5a2f55f..2bd9510 100644
 +        // a newer one its app sent the host since. A frame newer than the one
 +        // last sent here is the app's own return and goes as usual.
 +        auto lane = mLanes.find(e.id);
-+        if (lane != mLanes.end() && lane->second.frame == e.frame) {
++        const auto held = mHeld.find(e.id);
++        if ((lane != mLanes.end() && lane->second.frame == e.frame) ||
++            (held != mHeld.end() && e.frame <= held->second)) {
 +            auto old = mLayers.find(e.id);
 +            if (old != mLayers.end()) next.emplace(e.id, old->second);
 +            auto& p = layerPacket;
@@ -413,7 +560,7 @@ index 5a2f55f..2bd9510 100644
          const uint64_t buffer = e.buffer ? e.buffer->getId() : 0;
          uint64_t ticket = 0;
          // The read this frame's damage is relative to: the producer's previous
-@@ -908,6 +1074,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -908,6 +1109,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
          if (id == 1 && batched) ALOGI("Droidloom scene batches enabled (16 layers / 4 fences per packet)");
          mLayers = std::move(next);
          mScene = std::move(scene);
@@ -421,7 +568,7 @@ index 5a2f55f..2bd9510 100644
          return true;
      }
      // Distinguish an explicit rejection from a lost commit acknowledgement:
-@@ -925,6 +1092,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -925,6 +1127,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
      }
      mLayers = std::move(next);
      mScene = std::move(scene);
@@ -430,7 +577,7 @@ index 5a2f55f..2bd9510 100644
  }
  }  // namespace android
 diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
-index 6503bd9..d6833f3 100644
+index 6503bd9..bbabe25 100644
 --- a/services/surfaceflinger/DroidloomLayers.h
 +++ b/services/surfaceflinger/DroidloomLayers.h
 @@ -2,9 +2,11 @@
@@ -456,7 +603,7 @@ index 6503bd9..d6833f3 100644
  class DroidloomLayers {
     public:
      DroidloomLayers(base::unique_fd requests, base::unique_fd events, std::function<void()> repaint);
-@@ -39,6 +45,29 @@ class DroidloomLayers {
+@@ -39,6 +45,37 @@ class DroidloomLayers {
  
     private:
      bool presentFrame(compositionengine::Output& output, uint32_t width, uint32_t height);
@@ -473,14 +620,22 @@ index 6503bd9..d6833f3 100644
 +        uint32_t latched;
 +    };
 +    std::unordered_map<uint32_t, Lane> mLanes;
-+    std::unordered_map<uint32_t, nsecs_t> mLaneRetry;
++    // When a layer may have a lane again. A lane that ended without showing
++    // a frame doubles its layer's wait.
++    struct LaneRetry {
++        nsecs_t at;
++        nsecs_t wait;
++    };
++    std::unordered_map<uint32_t, LaneRetry> mLaneRetry;
 +    uint32_t mLaneGeneration = 0;
-+    // After a revoke for composition: each layer's frame then. Composition
-+    // waits until mHoldUntil for their apps to send what their lanes showed.
++    // After a revoke for composition: the frame then of each layer whose lane
++    // showed frames. Composition waits until mHoldUntil for their apps to
++    // send what their lanes showed; direct scenes keep the host's frame.
 +    std::unordered_map<uint32_t, uint64_t> mHeld;
 +    nsecs_t mHoldUntil = 0;
 +    std::function<void()> mRepaint;
-+    void revokeLane(uint32_t id, uint32_t generation, nsecs_t now);
++    // Revoke a lane; true when it showed a frame.
++    bool revokeLane(uint32_t id, uint32_t generation, nsecs_t now);
 +    void revokeLanes(bool hold);
 +    bool caughtUp(compositionengine::Output& output) const;
      std::vector<uint64_t> mScene;

@@ -295,7 +295,8 @@ struct Read {
 }
 
 /// Frame-lane allocations and reads sit beside SurfaceFlinger's under this
-/// bit. Android buffer IDs and SurfaceFlinger's tickets never set it.
+/// bit. Android buffer IDs and SurfaceFlinger's tickets never set it; a scene
+/// or allocation from SurfaceFlinger that does is refused.
 const LANE_BIT: u64 = 1 << 63;
 /// Frames one lane may queue while earlier ones wait for a grant.
 const LANE_QUEUE: usize = 8;
@@ -313,37 +314,58 @@ struct FrameLane {
     generation: u32,
     socket: SeqPacket,
     releases: Rc<SeqPacket>,
-    /// App allocation IDs this lane imported, without `LANE_BIT`.
-    buffers: BTreeSet<u64>,
+    /// The allocation layout SurfaceFlinger registered for the layer.
+    layout: Buffer,
+    /// App allocation IDs and the IDs this stream imported them under.
+    buffers: BTreeMap<u64, u64>,
     queue: VecDeque<(lane::Frame, Option<OwnedFd>)>,
     /// Ticket and frame number of the last frame shown.
     shown: Option<(u64, u64)>,
 }
 
 impl FrameLane {
-    /// Tell the app the lane ended and hand back the frames it did not show.
+    /// Hand back every frame the lane will not show, those still in its
+    /// socket too, and tell the app the lane ended. Once the socket is shut
+    /// for reading, the app's sends fail and its frames go to SurfaceFlinger.
     fn end(mut self) {
-        let _ = self
-            .socket
-            .send_record(&lane::revoked(self.generation), &[]);
+        // SAFETY: shutdown on a socket this lane owns.
+        unsafe { libc::shutdown(self.socket.as_fd().as_raw_fd(), libc::SHUT_RD) };
+        let mut bytes = [0; lane::MAX_PACKET];
+        while let Ok(record) = self.socket.receive_record_into(&mut bytes) {
+            if let Ok(lane::Message::Frame(frame)) =
+                lane::decode(record.bytes, record.descriptors.len())
+            {
+                self.queue
+                    .push_back((frame, record.descriptors.into_iter().next()));
+            }
+        }
         while let Some((frame, fence)) = self.queue.pop_front() {
             self.give_back(frame, fence);
         }
+        let _ = self
+            .socket
+            .send_record(&lane::revoked(self.generation), &[]);
     }
 
     /// A frame this lane will not show: its buffer goes back through the
-    /// release channel, behind its own acquire fence, and the app learns it
-    /// was refused, so it shows it through SurfaceFlinger instead.
+    /// release channel, behind its own acquire fence, marked refused, so the
+    /// app shows it through SurfaceFlinger when it is its newest.
     fn give_back(&self, frame: lane::Frame, fence: Option<OwnedFd>) {
         let fences: Vec<_> = fence.iter().map(AsFd::as_fd).collect();
         let _ = self.releases.send_record(
-            &lane::release(frame.buffer, frame.frame, fence.is_some()),
+            &lane::release(frame.buffer, frame.frame, fence.is_some(), false),
             &fences,
         );
-        let _ = self
-            .socket
-            .send_record(&lane::refused(frame.frame, frame.buffer), &[]);
     }
+}
+
+/// A descriptor's size, as the compositor checks planes against it.
+fn descriptor_size(fd: &OwnedFd) -> Option<u64> {
+    // SAFETY: lseek on a descriptor this function borrows.
+    let end = unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_END) };
+    // SAFETY: as above; the compositor reads from the start.
+    unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_SET) };
+    u64::try_from(end).ok()
 }
 
 /// What became of a scene submitted for a lane frame.
@@ -382,8 +404,10 @@ pub(super) struct Stream {
     last_layers: Vec<Layer>,
     last_commit: Option<(u32, u32, u32)>,
     last_lane_ticket: u64,
-    /// The lane frame a submitted scene carries: its layer and release.
-    lane_frame: Option<(u64, AppRelease)>,
+    /// The last ID a lane allocation was imported under, without `LANE_BIT`.
+    last_lane_buffer: u64,
+    /// The lane frames a submitted scene carries: their layers and releases.
+    lane_frames: Vec<(u64, AppRelease)>,
 }
 
 #[derive(Clone, Copy)]
@@ -601,14 +625,14 @@ impl Stream {
                 if !fence_sent {
                     if let Some(fence) = timeline.try_export_release_fence(point)? {
                         let _ = app.channel.send_record(
-                            &lane::release(app.buffer, app.frame, true),
+                            &lane::release(app.buffer, app.frame, true, true),
                             &[fence.as_fd()],
                         );
                         self.reads[index].fence_sent = true;
                     } else if timeline.signalled_point()? >= point {
                         let _ = app
                             .channel
-                            .send_record(&lane::release(app.buffer, app.frame, false), &[]);
+                            .send_record(&lane::release(app.buffer, app.frame, false, true), &[]);
                         self.reads[index].fence_sent = true;
                     }
                 }
@@ -674,7 +698,7 @@ impl Stream {
                     && !self
                         .lanes
                         .values()
-                        .any(|l| l.buffers.contains(&(id & !LANE_BIT)))
+                        .any(|l| l.buffers.values().any(|b| b == id))
                     && !self.imports.contains(*id)
                     && !self.reads.iter().any(|r| r.buffer == *id)
                     && !self
@@ -868,7 +892,8 @@ impl App {
             last_layers: Vec::new(),
             last_commit: None,
             last_lane_ticket: 0,
-            lane_frame: None,
+            last_lane_buffer: 0,
+            lane_frames: Vec::new(),
         });
         self.task_work.streams.insert(object);
         self.task_work
@@ -1142,15 +1167,34 @@ impl App {
                 let releases = SeqPacket::from_owned_fd(fds.next().unwrap())?;
                 socket.set_nonblocking(true)?;
                 releases.set_nonblocking(true)?;
+                // Lane allocations match what SurfaceFlinger sent for the layer.
+                let layout = stream
+                    .last_layers
+                    .iter()
+                    .find(|l| l.id == layer && l.buffer != 0)
+                    .and_then(|l| stream.buffers.get(&l.buffer))
+                    .map(|b| b.metadata.clone());
+                let full =
+                    stream.lanes.len() >= wire::MAX_LAYERS && !stream.lanes.contains_key(&layer);
                 let lane = FrameLane {
                     generation,
                     socket,
                     releases: Rc::new(releases),
-                    buffers: BTreeSet::new(),
+                    layout: layout.clone().unwrap_or(Buffer {
+                        id: 0,
+                        width: 0,
+                        height: 0,
+                        fourcc: 0,
+                        modifier: 0,
+                        planes: Vec::new(),
+                    }),
+                    buffers: BTreeMap::new(),
                     queue: VecDeque::new(),
                     shown: None,
                 };
-                if let Some(old) = stream.lanes.insert(layer, lane) {
+                if layout.is_none() || full {
+                    lane.end();
+                } else if let Some(old) = stream.lanes.insert(layer, lane) {
                     old.end();
                 }
                 stream.retire_lane_imports();
@@ -1253,6 +1297,7 @@ impl App {
         if !supported
             // Lanes have their own allocation bound and leave SurfaceFlinger
             // half of the import queue: its imports never fail for theirs.
+            || (!lane && metadata.id & LANE_BIT != 0)
             || (!lane && stream.buffers.range(..LANE_BIT).count() >= wire::MAX_BUFFERS)
             || stream.buffers.contains_key(&metadata.id)
             || stream.imports.full()
@@ -1306,7 +1351,8 @@ impl App {
     }
 
     /// Read what each lane's app sent: imports, frames and retirements. A
-    /// malformed record or a closed socket ends that lane.
+    /// malformed record or a closed socket ends that lane. Every frame read
+    /// is shown or handed back.
     fn read_lanes(
         &mut self,
         qh: &QueueHandle<Self>,
@@ -1335,38 +1381,47 @@ impl App {
                     lane::Message::Register(mut metadata) => {
                         let app_id = metadata.id;
                         let lane = stream.lanes.get_mut(&layer).unwrap();
-                        if app_id & LANE_BIT != 0
-                            || lane.buffers.contains(&app_id)
+                        let sizes: Vec<Option<u64>> =
+                            descriptors.iter().map(descriptor_size).collect();
+                        if lane.buffers.contains_key(&app_id)
                             || lane.buffers.len() >= lane::MAX_BUFFERS
+                            || !lane::fits(&lane.layout, &metadata, &sizes)
                         {
                             ended = true;
                             break;
                         }
-                        metadata.id = app_id | LANE_BIT;
+                        stream.last_lane_buffer += 1;
+                        let id = LANE_BIT | stream.last_lane_buffer;
+                        metadata.id = id;
                         if self.import_source(qh, stream, metadata, descriptors, None, true)? {
-                            stream.lanes.get_mut(&layer).unwrap().buffers.insert(app_id);
+                            stream
+                                .lanes
+                                .get_mut(&layer)
+                                .unwrap()
+                                .buffers
+                                .insert(app_id, id);
                         }
                     }
                     lane::Message::Frame(frame) => {
+                        let fence = descriptors.into_iter().next();
                         let lane = stream.lanes.get_mut(&layer).unwrap();
-                        if lane.queue.len() >= LANE_QUEUE
-                            || lane
-                                .queue
-                                .back()
-                                .is_some_and(|(f, _)| f.frame >= frame.frame)
+                        let last = lane
+                            .queue
+                            .back()
+                            .map(|(f, _)| f.frame)
+                            .or(lane.shown.map(|(_, f)| f));
+                        if lane.queue.len() >= LANE_QUEUE || last.is_some_and(|l| l >= frame.frame)
                         {
+                            lane.give_back(frame, fence);
                             ended = true;
                             break;
                         }
-                        if !lane.buffers.contains(&frame.buffer) {
+                        if lane.buffers.contains_key(&frame.buffer) {
+                            lane.queue.push_back((frame, fence));
+                        } else {
                             // Its import failed: SurfaceFlinger shows it.
-                            let _ = lane
-                                .socket
-                                .send_record(&lane::refused(frame.frame, frame.buffer), &[]);
-                            continue;
+                            lane.give_back(frame, fence);
                         }
-                        lane.queue
-                            .push_back((frame, descriptors.into_iter().next()));
                     }
                     lane::Message::Unregister(app_id) => {
                         let lane = stream.lanes.get_mut(&layer).unwrap();
@@ -1386,9 +1441,10 @@ impl App {
         Ok(())
     }
 
-    /// Show queued lane frames, oldest first, one scene each: the last scene
-    /// with only that layer's buffer changed. They wait while SurfaceFlinger
-    /// stages or parks a scene of its own, and for grants as its scenes do.
+    /// Show queued lane frames, oldest first: one scene carries the front
+    /// frame of every lane, in the last scene with only those layers' buffers
+    /// changed. They wait while SurfaceFlinger stages or parks a scene of its
+    /// own, and for grants as its scenes do.
     fn pump_lanes(
         &mut self,
         qh: &QueueHandle<Self>,
@@ -1396,69 +1452,77 @@ impl App {
         stream: &mut Stream,
     ) -> Result<(), PresenterError> {
         loop {
-            if stream.lanes.values().all(|l| l.queue.is_empty()) {
-                return Ok(());
-            }
             let Some((serial, width, height)) = stream.last_commit.filter(|_| {
                 stream.active && stream.waiting.is_none() && stream.staged.layers().is_empty()
             }) else {
                 return Ok(());
             };
-            let (layer, frame, fence) = {
-                let (layer, lane) = stream
-                    .lanes
-                    .iter()
-                    .find(|(_, l)| !l.queue.is_empty())
-                    .unwrap();
-                let (frame, fence) = lane.queue.front().unwrap();
-                let fence = fence.as_ref().map(OwnedFd::try_clone).transpose()?;
-                (*layer, *frame, fence)
-            };
-            let id = frame.buffer | LANE_BIT;
-            let refuse = |stream: &mut Stream| {
-                let lane = stream.lanes.get_mut(&layer).unwrap();
-                if let Some((frame, fence)) = lane.queue.pop_front() {
-                    lane.give_back(frame, fence);
+            // Each lane's front frame: shown in this scene, waiting for its
+            // import, or handed back when its allocation or layer is gone.
+            let mut frames = Vec::new();
+            let mut refused = false;
+            for (&layer, lane) in &mut stream.lanes {
+                let Some(&(frame, _)) = lane.queue.front() else {
+                    continue;
+                };
+                let id = lane.buffers.get(&frame.buffer).copied();
+                if id.is_some_and(|id| stream.imports.contains(id)) {
+                    continue;
                 }
-            };
-            if stream.imports.contains(id) {
-                // Its import's completion pumps again.
+                let shown = id.filter(|id| {
+                    stream.buffers.get(id).is_some_and(|b| b.buffer.is_some())
+                        && stream.last_layers.iter().any(|l| l.id == layer)
+                });
+                let (frame, fence) = lane.queue.front_mut().unwrap();
+                match shown {
+                    Some(id) => {
+                        let fence = fence.as_ref().map(OwnedFd::try_clone).transpose()?;
+                        frames.push((layer, id, *frame, fence));
+                    }
+                    None => {
+                        let (frame, fence) = lane.queue.pop_front().unwrap();
+                        lane.give_back(frame, fence);
+                        refused = true;
+                    }
+                }
+            }
+            if frames.is_empty() {
+                if refused {
+                    continue;
+                }
                 return Ok(());
             }
-            let ticket = LANE_BIT | (stream.last_lane_ticket + 1);
-            let lane_state = &stream.lanes[&layer];
-            let base = lane_state
-                .shown
-                .filter(|(_, shown)| shown + 1 == frame.frame)
-                .map(|(t, _)| t);
-            let mut found = false;
+            let first_ticket = stream.last_lane_ticket + 1;
+            let ticket = |i: usize| LANE_BIT | (first_ticket + i as u64);
             for l in &stream.last_layers {
                 let mut l = l.clone();
-                if l.id == layer {
-                    found = true;
-                    l.buffer = id;
-                    l.ticket = ticket;
+                let mut acquire = None;
+                if let Some(i) = frames.iter().position(|f| f.0 == l.id) {
+                    let (layer, id, frame, fence) = &mut frames[i];
+                    let base = stream.lanes[layer]
+                        .shown
+                        .filter(|(_, shown)| shown.checked_add(1) == Some(frame.frame))
+                        .map(|(t, _)| t);
+                    l.buffer = *id;
+                    l.ticket = ticket(i);
                     l.damage = base.zip(frame.damage);
-                    stream
-                        .staged
-                        .push(l, fence.as_ref().map(OwnedFd::try_clone).transpose()?);
-                } else {
-                    stream.staged.push(l, None);
+                    acquire = fence.take();
                 }
+                stream.staged.push(l, acquire);
             }
-            if !found || stream.buffers.get(&id).is_none_or(|b| b.buffer.is_none()) {
-                stream.staged.clear();
-                refuse(stream);
-                continue;
-            }
-            stream.lane_frame = Some((
-                layer,
-                AppRelease {
-                    channel: lane_state.releases.clone(),
-                    buffer: frame.buffer,
-                    frame: frame.frame,
-                },
-            ));
+            stream.lane_frames = frames
+                .iter()
+                .map(|(layer, _, frame, _)| {
+                    (
+                        *layer,
+                        AppRelease {
+                            channel: stream.lanes[layer].releases.clone(),
+                            buffer: frame.buffer,
+                            frame: frame.frame,
+                        },
+                    )
+                })
+                .collect();
             let count = stream.last_layers.len() as u32;
             let submitted = self.submit_layer_scene(
                 qh,
@@ -1473,16 +1537,30 @@ impl App {
                     lane: true,
                 },
             )?;
-            stream.lane_frame = None;
+            stream.lane_frames.clear();
             match submitted {
                 Submitted::Shown => {
-                    stream.last_lane_ticket += 1;
-                    let lane = stream.lanes.get_mut(&layer).unwrap();
-                    lane.queue.pop_front();
-                    lane.shown = Some((ticket, frame.frame));
+                    for (i, (layer, _, frame, _)) in frames.iter().enumerate() {
+                        let lane = stream.lanes.get_mut(layer).unwrap();
+                        lane.queue.pop_front();
+                        if lane.shown.is_none() {
+                            stream
+                                .events
+                                .send_record(&wire::lane_shown(*layer, lane.generation), &[])?;
+                        }
+                        lane.shown = Some((ticket(i), frame.frame));
+                    }
+                    stream.last_lane_ticket += frames.len() as u64;
                 }
                 Submitted::Later => return Ok(()),
-                Submitted::Rejected => refuse(stream),
+                Submitted::Rejected => {
+                    for (layer, ..) in &frames {
+                        let lane = stream.lanes.get_mut(layer).unwrap();
+                        if let Some((frame, fence)) = lane.queue.pop_front() {
+                            lane.give_back(frame, fence);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1503,9 +1581,13 @@ impl App {
             lane,
         } = commit;
         // A kept layer shows what its view shows: SurfaceFlinger's last frame
-        // or one its app sent on the lane since.
+        // or one its app sent on the lane since. SurfaceFlinger never names a
+        // lane's allocations or tickets itself.
         let mut kept = true;
         for (l, _) in stream.staged.layers_mut() {
+            if !lane && (l.buffer & LANE_BIT != 0 || l.ticket & LANE_BIT != 0) {
+                kept = false;
+            }
             if l.keep {
                 match stream.views.get(&l.id).and_then(View::source) {
                     Some((buffer, ticket)) => {
@@ -1608,6 +1690,12 @@ impl App {
             return Ok(Submitted::Rejected);
         }
         let task = self.tasks.get_mut(&object).unwrap();
+        if lane && task.timeline.queued.is_some() {
+            // A composed frame waits for a grant: SurfaceFlinger is composing,
+            // and revokes the lane.
+            stream.staged.clear();
+            return Ok(Submitted::Later);
+        }
         // A newer accepted direct scene supersedes a composed frame which has
         // not yet consumed a grant; never display that old fallback afterward.
         if let Some(queued) = task.timeline.queued.take() {
@@ -1932,9 +2020,9 @@ impl App {
                                 point: release,
                                 fence_sent: false,
                                 app: stream
-                                    .lane_frame
-                                    .as_ref()
-                                    .filter(|(layer, _)| *layer == l.id)
+                                    .lane_frames
+                                    .iter()
+                                    .find(|(layer, _)| *layer == l.id)
                                     .map(|(_, app)| app.clone()),
                             });
                         } else if let Some(held) = relabel {
