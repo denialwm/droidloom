@@ -230,6 +230,16 @@ impl Timeline {
             self.schedule.finish(identity, terminal);
         }
     }
+    /// When the frame shown with the offered grant would be presented, and
+    /// the refresh period; `None` while frames are shown untargeted.
+    pub fn next_present(&self) -> Option<(u64, u64)> {
+        if !self.exact || !self.subscription.as_ref()?.armed {
+            return None;
+        }
+        self.schedule
+            .offered
+            .map(|g| (g.presentation_target_ns, g.refresh_period_ns))
+    }
     pub fn reserve(&mut self, now: u64) -> Option<Reservation> {
         if !self.exact {
             return Some(Reservation { target: None });

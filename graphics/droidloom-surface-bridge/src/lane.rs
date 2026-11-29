@@ -14,7 +14,7 @@ use crate::layers::{Buffer, decode_buffer};
 use crate::{WireError, read_u32, read_u64};
 
 /// Allocations one lane may hold imported.
-pub const MAX_BUFFERS: usize = 8;
+pub const MAX_BUFFERS: usize = 16;
 /// Largest record: a four-plane registration.
 pub const MAX_PACKET: usize = 16 + 40 + 4 * 8;
 

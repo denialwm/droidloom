@@ -97,7 +97,7 @@ It sends a frame on the lane when all of these hold, and through SF otherwise:
 - buffer size, crop, transform, transform-to-display-inverse, scaling mode,
   destination size and dataspace match the last frame sent through SF before
   the grant;
-- no producer disconnect, present time, auto-refresh, HDR metadata or
+- no producer disconnect, auto-refresh, HDR metadata or
   picture profile.
 
 BBQ declines a grant when the last frame it sent through SF could not have
@@ -113,7 +113,8 @@ App to host, each record `DLN1`, opcode, payload size, descriptor count
 - `Register` (1): an allocation, laid out as the layer stream's, one DMA-BUF
   descriptor per plane. It must match the layout SF registered for the layer
   (size, format, modifier, planes), and each descriptor must hold its plane,
-  or the lane ends. Eight per lane, imported under the presenter's own IDs.
+  or the lane ends. Sixteen per lane, a video decoder's pool included,
+  imported under the presenter's own IDs.
 - `Frame` (2): allocation, frame number, desired present time, damage, and the
   acquire `sync_file` when there is one.
 - `Unregister` (3).
@@ -142,7 +143,10 @@ and never acknowledged to SF. Lane allocations and reads live under the top bit
 of the presenter's IDs, apart from SF's, and lanes take at most half of the
 import queue.
 
-A desired present time is carried but not yet acted on.
+A frame with a desired present time waits for the grant that presents it:
+it is due when wanted by the middle of that grant's refresh, or more than a
+second after it, which SF treats as no time at all. Of several due frames the
+newest shows and the older ones go back unshown, as SF drops them.
 
 ### End
 
@@ -220,7 +224,9 @@ RGB565 buffers go direct with it. `YCBCR` is offered when the compositor also
 takes the BT.601, BT.709 and BT.2020 limited-range matrices
 (`wp_color_representation_v1`); NV12, P010 and YV12 buffers then go direct with the
 matrix and range of their dataspace. HDR10+ dynamic metadata is dropped.
-Frame lanes stay with 8-bit RGB layers.
+Frame lanes take 8-bit RGB layers and NV12, P010 and YV12 video (patch 0038):
+the layer keeps the description SF gave it, and a dataspace change ends the
+lane. Other formats stay with SF.
 
 **What apps need that the host does not take yet.** Each goes to Denial, which
 owns colour and HDR, through its own protocols; another compositor gets what
@@ -233,7 +239,7 @@ it supports and the rest stays composed until a renderer is needed there.
 | Video and camera frames, NV12 and P010 | `MediaCodec` to a `SurfaceView`, camera previews | presenter done; Denial advertises the BT.601, BT.709 and BT.2020 matrices and honours them when sampling YCbCr |
 | HDR output from apps | Android's display HDR capabilities | the composer HAL reports the host display's HDR types, so apps choose HDR |
 | Layer edges off the host's pixel grid | fractional scale | done: Denial places subsurfaces on the task's pixels (`denial-exact-placement-v1`); the presenter then sends SF no grid |
-| A desired present time | Choreographer, Swappy, `eglPresentationTimeANDROID` | the presenter targets the matching grant, on lanes too |
+| A desired present time | `MediaCodec` rendering, Swappy, `eglPresentationTimeANDROID` | lanes: done, the presenter holds a frame for its grant; SF's own scenes are latched by SF on time |
 | LUTs | `SurfaceControl.Transaction.setLuts` (API 36) | Denial, when an app is found using them |
 | Front-buffered rendering | androidx low-latency stylus drawing | shown as an ordinary buffer, when an app is found using it |
 | Unpremultiplied alpha | `PixelFormat` with coverage blending | when an app is found using it |

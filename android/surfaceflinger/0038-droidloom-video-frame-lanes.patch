@@ -1,0 +1,104 @@
+Subject: [PATCH] Droidloom: frame lanes for video
+
+Video went through SurfaceFlinger every frame: lanes were granted only to
+8-bit RGB layers, a frame with a desired present time never went on one,
+and a lane took eight buffers while a decoder rotates about a dozen.
+Lanes now carry NV12, P010 and YV12 frames, registered as SurfaceFlinger
+registers them (Android's YV12 as DRM's YV12 with explicit strides), and
+frames with a desired present time, which the host holds until then. A
+lane takes sixteen buffers. The layer keeps the colour description
+SurfaceFlinger gave it; a dataspace change still ends the lane.
+
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 868e759..ed8fbee 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -253,7 +253,7 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+ // Frame lanes (Droidloom). While the compositor shows this queue's layer
+ // directly on the host, it may grant the layer a lane through the buffer
+ // release channel: a socket to the host. A plain frame (only the buffer
+-// changed, no sync, no merged transaction, no present time) then goes
++// changed, no sync, no merged transaction) then goes
+ // straight to the host, which shows it in the layer's place and releases it
+ // through the same release channel, marked shown or refused instead of an
+ // acquired-buffer count. While a lane is open or the host holds its frames,
+@@ -328,7 +328,8 @@ BBQLaneShape laneShape(const BufferItem& item, const Rect& crop, ui::Size size)
+                         static_cast<int32_t>(item.mDataSpace)};
+ }
+ 
+-constexpr size_t kLaneBuffers = 8;
++// A video decoder rotates about a dozen buffers.
++constexpr size_t kLaneBuffers = 16;
+ 
+ // Why a frame cannot go on the lane: the first field that differs.
+ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
+@@ -377,8 +378,15 @@ const LaneHandle* laneHandle(const sp<GraphicBuffer>& buffer) {
+         c->height != buffer->getHeight() || c->modifier == UINT64_MAX || (c->usage & kProtected)) {
+         return nullptr;
+     }
++    // 8-bit RGB, and the YCbCr video formats the compositor registers
++    // (NV12, P010, YV12, and minigbm's code for Android's YV12).
+     constexpr uint32_t ar = 0x34325241, xr = 0x34325258, ab = 0x34324241, xb = 0x34324258;
+-    if (c->format != ar && c->format != xr && c->format != ab && c->format != xb) return nullptr;
++    constexpr uint32_t nv12 = 0x3231564e, p010 = 0x30313050, yv12 = 0x32315659,
++                       yv12Android = 0x37393939;
++    if (c->format != ar && c->format != xr && c->format != ab && c->format != xb &&
++        c->format != nv12 && c->format != p010 && c->format != yv12 && c->format != yv12Android) {
++        return nullptr;
++    }
+     return c;
+ }
+ 
+@@ -894,11 +902,12 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+ 
+     BBQLane& l = laneLocked();
+     const BBQLaneShape shape = laneShape(bufferItem, crop, mSize);
++    // A desired present time goes with the frame: the host holds it until then.
+     const bool plain = !bufferItem.mAutoRefresh && !bufferItem.mHdrMetadata.validTypes &&
+-            !bufferItem.mPictureProfileHandle.has_value() && bufferItem.mIsAutoTimestamp;
++            !bufferItem.mPictureProfileHandle.has_value();
+     if (l.fd.ok()) {
+         const char* why = transaction        ? "sync transaction"
+-                : !plain                     ? "present time, auto-refresh or HDR metadata"
++                : !plain                     ? "auto-refresh, HDR metadata or picture profile"
+                 : needsDisconnect            ? "producer disconnect"
+                 : shape != l.shape           ? laneShapeChange(shape, l.shape)
+                 : !mPendingTransactions.empty() ? "merged transaction"
+@@ -1908,7 +1917,9 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
+     if (!l.buffers.contains(id)) {
+         const LaneHandle* c = laneHandle(buffer);
+         if (!c || l.buffers.size() >= kLaneBuffers) return false;
+-        uint32_t format = c->format;
++        // Registered as the compositor registers them: Android's YV12 is
++        // DRM's YV12 with explicit strides.
++        uint32_t format = c->format == 0x37393939 ? 0x32315659 : c->format;
+         if (l.flags & 1) {
+             // Shown without its alpha channel, as the compositor shows it.
+             if (format == 0x34325241) format = 0x34325258;
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index c72c5b8..754273d 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -972,9 +972,11 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             const auto* h = handle(e.buffer);
+             const auto channel = releaseChannel(e.sequence);
+             if (!h || !channel) continue;
+-            // Apps send 8-bit RGB frames on lanes; other formats stay here.
++            // Apps send 8-bit RGB and YCbCr video frames on lanes; other
++            // formats stay here.
+             const uint32_t plain = opaqueFormat(h->format);
+-            if (plain != fourcc("XR24") && plain != fourcc("XB24")) continue;
++            const bool ycbcr = isYcbcr(h->format);
++            if (plain != fourcc("XR24") && plain != fourcc("XB24") && !ycbcr) continue;
+             int pair[2];
+             if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return;
+             base::unique_fd host(pair[0]), app(pair[1]);
+@@ -985,7 +987,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             put32(p, 0);
+             if (!send(mRequests.get(), kBindLane, p, {host.get(), channel->getFd().get()})) return;
+             // Bit 0: the host shows this buffer without its alpha channel.
+-            const uint32_t flags = e.format != h->format ? 1 : 0;
++            const uint32_t flags = !ycbcr && e.format != h->format ? 1 : 0;
+             if (gui::droidloom::writeLaneGrant(*channel, app.get(), mLaneGeneration, e.frame, flags) !=
+                 OK) {
+                 revokeLane(e.id, mLaneGeneration, now, "grant not delivered");

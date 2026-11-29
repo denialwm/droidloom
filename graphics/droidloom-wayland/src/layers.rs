@@ -315,6 +315,19 @@ const LANE_BIT: u64 = 1 << 63;
 /// Frames one lane may queue while earlier ones wait for a grant.
 const LANE_QUEUE: usize = 8;
 
+/// Whether a lane frame is due with a grant presenting at `target`: one with
+/// no desired present time is, as is one wanted before the middle of that
+/// refresh, or more than a second after it, which SurfaceFlinger treats as
+/// no time at all. Untargeted frames show at once.
+fn lane_frame_due(present_at: Option<u64>, target: Option<(u64, u64)>) -> bool {
+    match (present_at, target) {
+        (Some(at), Some((present, period))) => {
+            at <= present.saturating_add(period / 2) || at > present.saturating_add(1_000_000_000)
+        }
+        _ => true,
+    }
+}
+
 /// Where a lane frame's buffer goes back: the app's own release channel.
 #[derive(Clone)]
 struct AppRelease {
@@ -1536,10 +1549,28 @@ impl App {
             // import, or handed back when its allocation or layer is gone.
             let mut frames = Vec::new();
             let mut refused = false;
+            let target = self
+                .tasks
+                .get(&object)
+                .and_then(|t| t.timeline.next_present());
             for (&layer, lane) in &mut stream.lanes {
+                // A frame shows from its desired present time on. Of several
+                // due, the newest shows and the older ones go back unshown,
+                // as SurfaceFlinger drops them.
+                while lane
+                    .queue
+                    .get(1)
+                    .is_some_and(|(next, _)| lane_frame_due(next.present_at, target))
+                {
+                    let (frame, fence) = lane.queue.pop_front().unwrap();
+                    lane.give_back(frame, fence);
+                }
                 let Some(&(frame, _)) = lane.queue.front() else {
                     continue;
                 };
+                if !lane_frame_due(frame.present_at, target) {
+                    continue;
+                }
                 let id = lane.buffers.get(&frame.buffer).copied();
                 if id.is_some_and(|id| stream.imports.contains(id)) {
                     continue;
@@ -2319,7 +2350,7 @@ mod update_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Geometry, Layer, carrier_size, covered_by_opaque_layer};
+    use super::{Geometry, Layer, carrier_size, covered_by_opaque_layer, lane_frame_due};
 
     fn fixture() -> Layer {
         Layer {
@@ -2415,6 +2446,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lane_frames_wait_for_their_desired_present_time() {
+        let period = 6_944_444; // 144 Hz
+        let target = Some((1_000_000_000, period));
+        // No desired time, or nothing to target: show now.
+        assert!(lane_frame_due(None, target));
+        assert!(lane_frame_due(Some(5_000_000_000), None));
+        // Wanted by the middle of the targeted refresh: due.
+        assert!(lane_frame_due(Some(1_000_000_000 + period / 2), target));
+        assert!(lane_frame_due(Some(900_000_000), target));
+        // Wanted a refresh later: waits.
+        assert!(!lane_frame_due(Some(1_000_000_000 + period), target));
+        // More than a second ahead is no time at all.
+        assert!(lane_frame_due(Some(2_000_000_001), target));
+    }
     #[test]
     fn solid_buffer_transitions_restore_the_correct_viewport_source() {
         let mut layer = fixture();
