@@ -1983,7 +1983,10 @@ impl App {
         // Partial/transparent scenes still require the backing, and an initial direct
         // scene needs a carrier to map its XDG root. No target is copied or
         // released here: normal compositor release fences retain ownership.
+        // Once the composition targets were released, the kept frame's target
+        // waits only for this root to let it go.
         let preserve_composed = task.composed_root
+            && task.targets_used.is_some()
             && covered_by_opaque_layer(
                 stream.staged.layers().iter().map(|(layer, _)| layer),
                 width,
