@@ -741,6 +741,12 @@ impl Stream {
                 if source.ticket == Some(ticket) {
                     source.ticket = None;
                 }
+                if LANE_TRACE.with(|t| t.borrow().contains_key(&(app.buffer, app.frame))) {
+                    eprintln!(
+                        "probe: lane read of frame {} removed unreleased (fence_sent {fence_sent}, point {point})",
+                        app.frame
+                    );
+                }
                 self.reads.swap_remove(index);
                 continue;
             }
@@ -772,6 +778,9 @@ impl Stream {
             if timeline.signalled_point()? < point {
                 index += 1;
                 continue;
+            }
+            if self.reads[index].app.is_some() {
+                eprintln!("probe: lane read reached the SurfaceFlinger branch");
             }
             // Completion comes from the actual Wayland buffer read. Neither
             // presentation timing nor socket acknowledgements release sources.
