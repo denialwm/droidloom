@@ -1,0 +1,139 @@
+Subject: [PATCH] Droidloom: keep each producer's buffer pool imported
+
+Idle imports were kept up to three per layer, twelve in all and 96 MiB.
+A video decoder rotates about a dozen buffers and an app four full-window
+ones, so playback evicted a buffer every frame. Each frame then waited on
+a new import, SurfaceFlinger composed it meanwhile, and the direct scene
+followed a frame later: every video frame was drawn twice.
+
+An idle import now stays while its layer shows a compatible allocation
+and something besides the import cache holds the buffer, normally the
+client cache of its producer. A buffer the producer freed, an old size
+and a removed layer leave as soon as the host has stopped reading them.
+
+diff --git a/services/surfaceflinger/DroidloomImportRetention.h b/services/surfaceflinger/DroidloomImportRetention.h
+index a4d9031..7e2b7dd 100644
+--- a/services/surfaceflinger/DroidloomImportRetention.h
++++ b/services/surfaceflinger/DroidloomImportRetention.h
+@@ -1,15 +1,12 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ #pragma once
+-#include <algorithm>
+ #include <cstdint>
+-#include <cstddef>
+ #include <map>
+ #include <vector>
+ 
+ namespace android {
+ struct DroidloomImportUse {
+     uint32_t layer, width, height, format;
+-    uint64_t bytes, serial;
+ 
+     bool compatible(const DroidloomImportUse& other) const {
+         return layer == other.layer && width == other.width && height == other.height &&
+@@ -17,16 +14,17 @@ struct DroidloomImportUse {
+     }
+ };
+ 
+-// Keep rotating producer pools warm, not every allocation seen during a resize.
+-// These bounds apply to reusable spares. Current and GPU-busy allocations must
+-// survive even above budget; the existing protocol cap still bounds admission.
++// Keep each producer's pool imported: an idle allocation stays while its layer
++// still shows a compatible one and its producer still holds it (`shared()`).
++// A video decoder rotates a dozen buffers, an app four full-window ones; each
++// one imported again would compose that frame while the import travels.
++// Allocations of a resize or a dropped pool leave as soon as they are idle.
++// Current and GPU-busy allocations survive; the protocol cap bounds admission.
+ // Only the host's successful unregister reply permits erasing an owning entry.
+ template <typename Cache, typename Retire>
+ bool trimDroidloomImports(Cache& cache,
+                          const std::map<uint64_t, DroidloomImportUse>& current,
+                          Retire retire) {
+-    constexpr std::size_t kSpareCount = 12, kSparesPerLayer = 3;
+-    constexpr uint64_t kSpareBytes = 96ull * 1024 * 1024;
+     std::map<uint32_t, DroidloomImportUse> layers;
+     for (const auto& [id, use] : current) {
+         layers.insert_or_assign(use.layer, use);
+@@ -34,29 +32,16 @@ bool trimDroidloomImports(Cache& cache,
+         if (it != cache.end()) it->second.use = use;
+     }
+     std::vector<uint64_t> idle;
+-    idle.reserve(cache.size());
+     for (const auto& [id, entry] : cache) {
+-        if (!current.contains(id)) idle.push_back(id);
++        if (current.contains(id)) continue;
++        const auto layer = layers.find(entry.use.layer);
++        if (layer != layers.end() && entry.use.compatible(layer->second) && entry.shared()) {
++            continue;
++        }
++        idle.push_back(id);
+     }
+-    std::sort(idle.begin(), idle.end(), [&](uint64_t a, uint64_t b) {
+-        const auto sa = cache.at(a).use.serial, sb = cache.at(b).use.serial;
+-        return sa != sb ? sa > sb : a > b;
+-    });
+-    uint64_t retainedBytes = 0;
+-    std::size_t retainedCount = 0;
+-    std::map<uint32_t, std::size_t> perLayer;
+     bool retry = false;
+     for (uint64_t id : idle) {
+-        const auto& use = cache.at(id).use;
+-        auto layer = layers.find(use.layer);
+-        if (layer != layers.end() && use.compatible(layer->second) &&
+-            retainedCount < kSpareCount && perLayer[use.layer] < kSparesPerLayer &&
+-            use.bytes != 0 && use.bytes <= kSpareBytes - retainedBytes) {
+-            ++retainedCount;
+-            ++perLayer[use.layer];
+-            retainedBytes += use.bytes;
+-            continue;
+-        }
+         if (retire(id)) cache.erase(id);
+         else retry = true;
+     }
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index 2ef7920..dcaa82b 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -1017,18 +1017,12 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         return mState->imports.forget(buffer);
+     };
+     std::map<uint64_t, DroidloomImportUse> currentImports;
+-    // Count allocations using the mapper's actual size (including alignment),
+-    // not width*height. Zero/unknown sizes are never retained as spare imports.
+-    if (++mCacheSerial == 0) {
+-        for (auto& [id, cached] : mBuffers) cached.use.serial = 0;
+-        ++mCacheSerial;
+-    }
+     for (const auto& e : exports) {
+         if (!e.buffer) continue;
+         const auto* h = handle(e.buffer);
+         if (!h) return false;
+-        currentImports.emplace(e.buffer->getId(), DroidloomImportUse{
+-                e.id, h->width, h->height, e.format, h->totalSize, mCacheSerial});
++        currentImports.emplace(e.buffer->getId(),
++                               DroidloomImportUse{e.id, h->width, h->height, e.format});
+     }
+     mRetireOnRelease = trimDroidloomImports(mBuffers, currentImports, retire);
+     // Composed frames count toward settling too.
+diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
+index fe40d2b..16e088e 100644
+--- a/services/surfaceflinger/DroidloomLayers.h
++++ b/services/surfaceflinger/DroidloomLayers.h
+@@ -93,6 +93,9 @@ class DroidloomLayers {
+         sp<GraphicBuffer> buffer;
+         uint32_t format;
+         DroidloomImportUse use;
++        // Its producer, or SurfaceFlinger's cache of the producer's buffers,
++        // still holds this allocation besides this entry.
++        bool shared() const { return buffer->getStrongCount() > 1; }
+     };
+     struct Last {
+         uint64_t buffer;
+@@ -102,7 +105,6 @@ class DroidloomLayers {
+     std::unordered_map<uint64_t, Cached> mBuffers;
+     std::unordered_map<uint32_t, Last> mLayers;
+     uint64_t mNextTicket = 0;
+-    uint64_t mCacheSerial = 0;
+     bool mRetireOnRelease = false;
+     bool mSubscribed = false;
+     bool transact(uint32_t opcode, const std::vector<uint8_t>& payload,

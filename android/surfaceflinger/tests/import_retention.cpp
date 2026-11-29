@@ -10,27 +10,29 @@
 
 using android::DroidloomImportUse;
 using android::trimDroidloomImports;
-constexpr uint64_t MiB = 1024 * 1024;
 struct Entry {
     DroidloomImportUse use;
+    // Whether the producer still holds the allocation.
+    bool owned = true;
     int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     explicit Entry(DroidloomImportUse u) : use(u) { assert(fd >= 0); }
-    Entry(Entry&& e) noexcept : use(e.use), fd(std::exchange(e.fd, -1)) {}
+    Entry(Entry&& e) noexcept : use(e.use), owned(e.owned), fd(std::exchange(e.fd, -1)) {}
     ~Entry() { if (fd >= 0) close(fd); }
+    bool shared() const { return owned; }
 };
 using Cache = std::unordered_map<uint64_t, Entry>;
 using Scene = std::map<uint64_t, DroidloomImportUse>;
-DroidloomImportUse use(uint32_t layer = 1, uint32_t width = 1920,
-                      uint64_t bytes = 8 * MiB, uint64_t serial = 1) {
-    return {layer, width, 1080, 1, bytes, serial};
+DroidloomImportUse use(uint32_t layer = 1, uint32_t width = 1920, uint32_t height = 1080) {
+    return {layer, width, height, 1};
 }
+const auto retireAll = [](uint64_t) { return true; };
 
 void resizeAndRelease() {
     Cache cache;
     std::set<uint64_t> busy;
     auto retire = [&](uint64_t id) { return !busy.contains(id); };
     for (uint64_t frame = 1; frame <= 2000; ++frame) {
-        auto u = use(1, 800 + frame, 12 * MiB, frame);
+        auto u = use(1, 800 + frame);
         cache.try_emplace(frame, u);
         Scene scene{{frame, u}};
         // The preceding frame is still read by the GPU during this resize.
@@ -50,71 +52,51 @@ void resizeAndRelease() {
     }
 }
 
-void rotatingPoolStaysImported() {
+// A decoder's dozen 720p buffers beside an app's four full-window ones: every
+// allocation stays imported while both pools rotate.
+void rotatingPoolsStayImported() {
     Cache cache;
     size_t retirements = 0;
     auto retire = [&](uint64_t) { ++retirements; return true; };
     for (uint64_t frame = 1; frame <= 2000; ++frame) {
-        const uint64_t id = frame % 4 + 1;
-        auto u = use(1, 3392, 32 * MiB, frame);
-        cache.try_emplace(id, u);
-        assert(!trimDroidloomImports(cache, Scene{{id, u}}, retire));
+        const uint64_t app = frame % 4 + 1, video = frame % 12 + 100;
+        const auto a = use(1, 3392, 2400), v = use(2, 1280, 720);
+        cache.try_emplace(app, a);
+        cache.try_emplace(video, v);
+        assert(!trimDroidloomImports(cache, Scene{{app, a}, {video, v}}, retire));
     }
-    assert(cache.size() == 4 && retirements == 0);
+    assert(cache.size() == 16 && retirements == 0);
 }
 
-void pressureAndOwnership() {
+// A buffer its producer freed leaves; the current one stays even then.
+void producerReleases() {
     Cache cache;
-    Scene current;
-    for (uint64_t layer = 1; layer <= 8; ++layer) {
-        for (uint64_t slot = 0; slot <= 4; ++slot) {
-            const uint64_t id = layer * 10 + slot;
-            auto u = use(layer, 1920, 16 * MiB, slot);
-            cache.try_emplace(id, u);
-            if (!slot) current.emplace(id, u);
-        }
-    }
-    assert(!trimDroidloomImports(cache, current, [](uint64_t) { return true; }));
-    assert(cache.size() == current.size() + 6); // 96 MiB spare budget, across layers.
-    for (const auto& [id, u] : current) assert(cache.contains(id));
+    for (uint64_t id = 1; id <= 4; ++id) cache.try_emplace(id, use());
+    cache.at(3).owned = false;
+    cache.at(1).owned = false;
+    assert(!trimDroidloomImports(cache, Scene{{1, use()}}, retireAll));
+    assert(cache.size() == 3 && cache.contains(1) && !cache.contains(3));
+}
 
-    cache.clear(); current.clear();
-    for (uint64_t layer = 1; layer <= 8; ++layer) {
-        for (uint64_t slot = 0; slot <= 4; ++slot) {
-            const uint64_t id = layer * 10 + slot;
-            auto u = use(layer, 16, 4096, slot);
-            cache.try_emplace(id, u);
-            if (!slot) current.emplace(id, u);
-        }
-    }
-    assert(!trimDroidloomImports(cache, current, [](uint64_t) { return true; }));
-    assert(cache.size() == current.size() + 12); // Count bound independently of bytes.
-    // Removed layers and unknown/oversized allocation sizes never stay warm.
-    cache.clear(); current.clear();
-    for (uint64_t id = 1; id <= 5; ++id) cache.try_emplace(id, use(1, 1920, UINT64_MAX));
-    current.emplace(1, use(1, 1920, UINT64_MAX));
-    assert(!trimDroidloomImports(cache, current, [](uint64_t) { return true; }));
-    assert(cache.size() == 1); // Never evict the current allocation, however large.
-    assert(!trimDroidloomImports(cache, {}, [](uint64_t) { return true; }));
+void compatibleSpares() {
+    Cache cache;
+    for (uint64_t id = 1; id <= 8; ++id) cache.try_emplace(id, use());
+    cache.try_emplace(9, use(1, 800)); // Obsolete dimensions.
+    cache.try_emplace(10, use(2)); // Removed layer.
+    auto wrongFormat = use();
+    wrongFormat.format = 2;
+    cache.try_emplace(11, wrongFormat);
+    assert(!trimDroidloomImports(cache, Scene{{1, use()}}, retireAll));
+    assert(cache.size() == 8);
+    for (uint64_t id = 1; id <= 8; ++id) assert(cache.contains(id));
+    // A task without layers keeps nothing.
+    assert(!trimDroidloomImports(cache, {}, retireAll));
     assert(cache.empty());
-}
-
-void newestCompatibleSpares() {
-    Cache cache;
-    for (uint64_t id = 1; id <= 8; ++id) cache.try_emplace(id, use(1, 1920, MiB, id));
-    cache.try_emplace(9, use(1, 800, MiB, 9)); // Obsolete dimensions, though most recent.
-    cache.try_emplace(10, use(2, 1920, MiB, 10)); // Removed layer.
-    cache.try_emplace(11, use(1, 1920, 0, 11)); // Unknown size.
-    auto wrongFormat = use(1, 1920, MiB, 12); wrongFormat.format = 2;
-    cache.try_emplace(12, wrongFormat);
-    assert(!trimDroidloomImports(cache, Scene{{1, use()}}, [](uint64_t) { return true; }));
-    assert(cache.size() == 4);
-    for (uint64_t id : {1, 6, 7, 8}) assert(cache.contains(id));
 }
 
 int main() {
     resizeAndRelease();
-    rotatingPoolStaysImported();
-    pressureAndOwnership();
-    newestCompatibleSpares();
+    rotatingPoolsStayImported();
+    producerReleases();
+    compatibleSpares();
 }

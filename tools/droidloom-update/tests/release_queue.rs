@@ -160,27 +160,40 @@ fn host_fences_do_not_block_other_surfaces_or_commit_callbacks() {
 #[test]
 fn resize_imports_retire_after_release_without_churning_rotating_pools() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let patch = fs::read_to_string(
-        repo.join("android/surfaceflinger/0018-droidloom-import-retention.patch"),
-    )
-    .unwrap();
-    let section = patch
-        .split("diff --git ")
-        .find(|section| {
-            section.starts_with("a/services/surfaceflinger/DroidloomImportRetention.h ")
-        })
-        .expect("retention policy is part of the Android patch");
-    let header: String = section
-        .lines()
-        .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
-        .map(|line| format!("{}\n", &line[1..]))
-        .collect();
+    // The policy header as the SurfaceFlinger patches leave it, in order.
     let temp = tempfile::tempdir().unwrap();
-    fs::write(temp.path().join("DroidloomImportRetention.h"), header).unwrap();
+    let mut patches: Vec<_> = fs::read_dir(repo.join("android/surfaceflinger"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "patch"))
+        .collect();
+    patches.sort();
+    let mut applied = 0;
+    for path in patches {
+        let patch = fs::read_to_string(&path).unwrap();
+        let Some(section) = patch.split("diff --git ").find(|section| {
+            section.starts_with("a/services/surfaceflinger/DroidloomImportRetention.h ")
+        }) else {
+            continue;
+        };
+        let section_file = temp.path().join("section.patch");
+        fs::write(&section_file, format!("diff --git {section}")).unwrap();
+        let status = Command::new("patch")
+            .args(["-p1", "-s", "-d"])
+            .arg(temp.path())
+            .arg("-i")
+            .arg(&section_file)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{} does not apply", path.display());
+        applied += 1;
+    }
+    assert!(applied > 0, "retention policy is part of the Android patches");
+    let include = temp.path().join("services/surfaceflinger");
     let binary = temp.path().join("import-retention-test");
     let output = Command::new("c++")
         .args(["-std=c++20", "-Wall", "-Wextra", "-Werror", "-I"])
-        .arg(temp.path())
+        .arg(&include)
         .arg(repo.join("android/surfaceflinger/tests/import_retention.cpp"))
         .arg("-o")
         .arg(&binary)

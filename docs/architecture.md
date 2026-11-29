@@ -508,16 +508,17 @@ Acquire/release dependencies and per-buffer attachment rules remain unchanged.
 
 SurfaceFlinger retires imports from removed layers or obsolete allocation sizes
 on the next scene, instead of keeping every resize allocation until the 128-entry
-protocol cap. Compatible producer pools retain up to three recent spare imports
-per layer, with a task-wide spare budget of 12 imports and 96 MiB of mapper-reported
-allocation storage. Current and host-busy allocations are exempt from eviction;
+protocol cap. An idle import of a layer's current size and format stays while
+its producer still holds the buffer, so a video decoder's dozen buffers and an
+app's four full-window ones stay imported: a buffer imported again composes that
+frame while the import travels. A buffer the producer freed leaves as soon as the
+host stops reading it. Current and host-busy allocations are exempt from eviction;
 only a successful host unregister permits dropping the owning GraphicBuffer.
 Busy or pending imports retry after completion, including when the visible scene
 is otherwise unchanged. The existing protocol cap still bounds total admission.
-These limits bound spare retention per task, not all GPU memory or all clients'
-descriptor usage. Focused regressions cover repeated resizing, delayed releases,
-removed layers, count/byte pressure, actual descriptor closure and stable rotating
-producer pools; they do not substitute for device resize validation.
+Focused regressions cover repeated resizing, delayed releases, removed layers,
+freed buffers, actual descriptor closure and rotating video and app pools; they
+do not substitute for device resize validation.
 
 
 The timeline bridge now retains one private binary transfer syncobj per timeline,
