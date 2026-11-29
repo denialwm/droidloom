@@ -26,6 +26,10 @@ impl<P: PartialEq> Imports<P> {
         self.pending.len() >= MAX_IMPORTS
     }
 
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
     pub fn blocked(&self) -> bool {
         self.pending.iter().any(|p| p.attempt.is_none() && !p.lane)
     }

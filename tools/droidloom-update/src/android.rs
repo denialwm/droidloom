@@ -338,6 +338,14 @@ const PATCHES: &[(&str, &str)] = &[
     ),
     (
         "frameworks/native",
+        "android/surfaceflinger/0032-droidloom-frame-lanes.patch",
+    ),
+    (
+        "frameworks/native",
+        "android/surfaceflinger/0033-droidloom-blast-frame-lanes.patch",
+    ),
+    (
+        "frameworks/native",
         "android/inputflinger/0001-application-token-targeted-injection.patch",
     ),
     (

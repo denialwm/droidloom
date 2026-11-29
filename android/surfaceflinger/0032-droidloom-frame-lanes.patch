@@ -1,0 +1,508 @@
+Subject: [PATCH] Droidloom: frame lanes for directly shown layers
+
+A game shown directly still sent every frame through SurfaceFlinger: a
+transaction, a latch, a scene for the host and a release back. With
+FRAME_LANES (capability bit 9) a layer shown directly whose scene has
+settled gets a lane: a socket pair whose host end goes to the host with
+BindLane (opcode 14) and a copy of the layer's buffer release channel,
+and whose app end goes to the app through that release channel, in a
+grant record its queue tells from a release by its first word. The app
+then sends plain frames to the host itself, and the host releases them
+through the same channel.
+
+While the frame SurfaceFlinger last sent for a laned layer stays current,
+its records keep what the host shows (flag bit 2), with the geometry
+SurfaceFlinger computes. A newer frame of its own goes as usual. The lane
+ends (RevokeLane, opcode 15) with its layer, its format, after eight such
+frames, and before composition: then composition waits up to 50 ms for
+each app to send what its lane showed, so it never samples an older
+frame.
+
+diff --git a/libs/gui/BufferReleaseChannel.cpp b/libs/gui/BufferReleaseChannel.cpp
+index 4f495d0..577e6da 100644
+--- a/libs/gui/BufferReleaseChannel.cpp
++++ b/libs/gui/BufferReleaseChannel.cpp
+@@ -26,8 +26,12 @@
+ #include <utils/Flattenable.h>
+ 
+ #include <gui/BufferReleaseChannel.h>
++#include <private/gui/DroidloomFrameLane.h>
+ #include <private/gui/ParcelUtils.h>
+ 
++#include <mutex>
++#include <unordered_map>
++
+ using android::base::Result;
+ 
+ namespace android::gui {
+@@ -67,6 +71,9 @@ inline constexpr T to64(const uint32_t lo, const uint32_t hi) {
+     return static_cast<T>(static_cast<uint64_t>(hi) << 32 | lo);
+ }
+ 
++std::mutex laneGrantsMutex;
++std::unordered_map<const void*, droidloom::LaneGrant> laneGrants;
++
+ } // namespace
+ 
+ size_t BufferReleaseChannel::Message::getPodSize() const {
+@@ -154,7 +161,7 @@ status_t BufferReleaseChannel::ConsumerEndpoint::readReleaseFence(
+ 
+     ssize_t result;
+     do {
+-        result = recvmsg(mFd, &msg, 0);
++        result = recvmsg(mFd, &msg, MSG_CMSG_CLOEXEC);
+     } while (result == -1 && errno == EINTR);
+     if (result == -1) {
+         if (errno == EWOULDBLOCK || errno == EAGAIN) {
+@@ -188,6 +195,20 @@ status_t BufferReleaseChannel::ConsumerEndpoint::readReleaseFence(
+         fdCount = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+     }
+ 
++    uint32_t words[6] = {};
++    if (static_cast<size_t>(result) >= sizeof(words)) memcpy(words, data, sizeof(words));
++    if (words[0] == droidloom::kLaneGrantMagic) {
++        android::base::unique_fd lane(fdCount == 1 ? fdData[0] : -1);
++        if (static_cast<size_t>(result) != sizeof(words) || !lane.ok() || !words[1]) {
++            ALOGE("Error reading frame lane grant: malformed");
++            return UNKNOWN_ERROR;
++        }
++        std::lock_guard grantsLock{laneGrantsMutex};
++        laneGrants[this] = droidloom::LaneGrant{std::move(lane), words[1],
++                                                to64<uint64_t>(words[2], words[3]), words[4]};
++        return WOULD_BLOCK;
++    }
++
+     if (status_t err = message.unflatten(data, dataLen, fdData, fdCount); err != OK) {
+         return err;
+     }
+@@ -199,6 +220,38 @@ status_t BufferReleaseChannel::ConsumerEndpoint::readReleaseFence(
+     return OK;
+ }
+ 
++std::optional<droidloom::LaneGrant> droidloom::takeLaneGrant(
++        const BufferReleaseChannel::ConsumerEndpoint& channel) {
++    std::lock_guard lock{laneGrantsMutex};
++    auto it = laneGrants.find(&channel);
++    if (it == laneGrants.end()) return std::nullopt;
++    LaneGrant grant = std::move(it->second);
++    laneGrants.erase(it);
++    return grant;
++}
++
++status_t droidloom::writeLaneGrant(const BufferReleaseChannel::ProducerEndpoint& channel, int lane,
++                                   uint32_t generation, uint64_t frame, uint32_t flags) {
++    uint32_t words[6] = {kLaneGrantMagic, generation, low32(frame), high32(frame), flags, 0};
++    iovec iov{.iov_base = words, .iov_len = sizeof(words)};
++    msghdr msg{};
++    msg.msg_iov = &iov;
++    msg.msg_iovlen = 1;
++    std::array<uint8_t, CMSG_SPACE(sizeof(int))> control{};
++    msg.msg_control = control.data();
++    msg.msg_controllen = control.size();
++    cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
++    cmsg->cmsg_level = SOL_SOCKET;
++    cmsg->cmsg_type = SCM_RIGHTS;
++    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++    memcpy(CMSG_DATA(cmsg), &lane, sizeof(int));
++    ssize_t result;
++    do {
++        result = sendmsg(channel.getFd().get(), &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
++    } while (result == -1 && errno == EINTR);
++    return result == -1 ? -errno : OK;
++}
++
+ status_t BufferReleaseChannel::ProducerEndpoint::writeReleaseFence(
+         const ReleaseCallbackId& callbackId, const sp<Fence>& fence,
+         uint32_t maxAcquiredBufferCount) {
+diff --git a/libs/gui/include/private/gui/DroidloomFrameLane.h b/libs/gui/include/private/gui/DroidloomFrameLane.h
+new file mode 100644
+index 0000000..819b90b
+--- /dev/null
++++ b/libs/gui/include/private/gui/DroidloomFrameLane.h
+@@ -0,0 +1,34 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#pragma once
++
++#include <android-base/unique_fd.h>
++#include <gui/BufferReleaseChannel.h>
++
++#include <cstdint>
++#include <optional>
++
++// Droidloom frame lanes: the compositor offers a layer's producer a socket to
++// the host through the layer's buffer release channel.
++namespace android::gui::droidloom {
++
++// First word of a grant. A release message starts with its fence's
++// descriptor count, 0 or 1, so the two never mix.
++constexpr uint32_t kLaneGrantMagic = 0x314e4c44; // "DLN1"
++
++struct LaneGrant {
++    android::base::unique_fd lane;
++    uint32_t generation = 0;
++    // The frame the compositor shows.
++    uint64_t frame = 0;
++    // Bit 0: the host shows the buffer without its alpha channel.
++    uint32_t flags = 0;
++};
++
++status_t writeLaneGrant(const BufferReleaseChannel::ProducerEndpoint& channel, int lane,
++                        uint32_t generation, uint64_t frame, uint32_t flags);
++
++// A grant the channel read in place of a release (readReleaseFence returned
++// WOULD_BLOCK for it). A newer grant replaces an unread one.
++std::optional<LaneGrant> takeLaneGrant(const BufferReleaseChannel::ConsumerEndpoint& channel);
++
++} // namespace android::gui::droidloom
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index 5a2f55f..2bd9510 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -3,6 +3,8 @@
+ #include "BackgroundExecutor.h"
+ #include "DroidloomTiming.h"
+ 
++#include <private/gui/DroidloomFrameLane.h>
++
+ #include <android-base/properties.h>
+ #include <common/FlagManager.h>
+ #include <compositionengine/Output.h>
+@@ -19,13 +21,16 @@
+ #include <array>
+ #include <atomic>
+ #include <bit>
++#include <cinttypes>
+ #include <cmath>
+ #include <condition_variable>
+ #include <cstring>
+ #include <map>
+ #include <mutex>
+ #include <set>
++#include <sys/socket.h>
+ #include <thread>
++#include <unordered_map>
+ #include <utility>
+ #include <vector>
+ 
+@@ -413,6 +418,7 @@ const CrosHandle* handle(const sp<GraphicBuffer>& buffer) {
+ }
+ struct Export {
+     uint32_t id;
++    int32_t sequence;
+     sp<GraphicBuffer> buffer;
+     uint64_t frame;
+     sp<Fence> acquire;
+@@ -447,6 +453,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+         r.bottom > static_cast<int32_t>(height))
+         return {};
+     Export e{.id = s.uniqueSequence,
++             .sequence = s.sequence,
+              .buffer = s.externalTexture ? s.externalTexture->getBuffer() : nullptr,
+              .frame = s.frameNumber,
+              .acquire = s.acquireFence,
+@@ -498,7 +505,30 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+         e.damage = Rect::INVALID_RECT;
+     return e;
+ }
++// FRAME_LANES capability (bit 9) and its requests.
++constexpr uint32_t kFrameLanes = 512;
++constexpr uint32_t kBindLane = 14, kRevokeLane = 15;
++// A lane ends when its app sends this many frames through this process.
++constexpr uint32_t kLaneLatched = 8;
++// After a lane ends, its layer waits this long for another.
++constexpr nsecs_t kLaneRetryNs = 1'000'000'000;
++// Composition waits this long for apps to send their lanes' last frames.
++constexpr nsecs_t kLaneHoldNs = 50'000'000;
++std::mutex channelsMutex;
++std::unordered_map<int32_t, std::weak_ptr<gui::BufferReleaseChannel::ProducerEndpoint>> channels;
++std::shared_ptr<gui::BufferReleaseChannel::ProducerEndpoint> releaseChannel(int32_t sequence) {
++    std::lock_guard lock(channelsMutex);
++    auto it = channels.find(sequence);
++    return it == channels.end() ? nullptr : it->second.lock();
++}
+ }  // namespace
++void droidloomSetReleaseChannel(
++        int32_t sequence, std::shared_ptr<gui::BufferReleaseChannel::ProducerEndpoint> channel) {
++    std::lock_guard lock(channelsMutex);
++    if (channels.size() > 512) std::erase_if(channels, [](auto& c) { return c.second.expired(); });
++    if (channel) channels[sequence] = channel;
++    else channels.erase(sequence);
++}
+ struct DroidloomLayers::Batch : SceneBatch {};
+ struct DroidloomLayers::Settle : ShapeSettle {};
+ struct DroidloomLayers::State {
+@@ -542,8 +572,8 @@ sp<Fence> mergeDroidloomReleaseFence(const ReleaseCallbackId& id, sp<Fence> fenc
+     return fence;
+ }
+ DroidloomLayers::DroidloomLayers(base::unique_fd requests, base::unique_fd events, std::function<void()> repaint)
+-    : mState(std::make_shared<State>()), mRequests(std::move(requests)), mBatch(std::make_unique<Batch>()),
+-      mSettle(std::make_unique<Settle>()) {
++    : mRepaint(repaint), mState(std::make_shared<State>()), mRequests(std::move(requests)),
++      mBatch(std::make_unique<Batch>()), mSettle(std::make_unique<Settle>()) {
+     std::thread([state = mState, events = std::move(events), repaint = std::move(repaint)] {
+         const auto wakeWork = [&] {
+             state->workRevision.fetch_add(1, std::memory_order_release);
+@@ -622,11 +652,47 @@ DroidloomLayers::~DroidloomLayers() = default;
+ void DroidloomLayers::invalidate() {
+     // Normal direct frames never wait. Only a transition to the other socket
+     // needs a barrier, otherwise its fallback can overtake an older direct scene.
++    revokeLanes(false);
+     std::unique_lock lock(mState->mutex);
+     mState->completed.wait(lock, [&] { return !mState->live || !mState->commits.busy(); });
+     mScene.clear();
+     mLayers.clear();
+ }
++void DroidloomLayers::revokeLane(uint32_t id, uint32_t generation, nsecs_t now) {
++    std::vector<uint8_t> p;
++    put64(p, id);
++    put32(p, generation);
++    put32(p, 0);
++    send(mRequests.get(), kRevokeLane, p);
++    if (mLaneRetry.size() > 256) std::erase_if(mLaneRetry, [&](auto& r) { return r.second < now; });
++    mLaneRetry[id] = now + kLaneRetryNs;
++}
++void DroidloomLayers::revokeLanes(bool hold) {
++    if (mLanes.empty()) return;
++    const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
++    for (const auto& [id, lane] : mLanes) {
++        revokeLane(id, lane.generation, now);
++        if (hold) mHeld[id] = lane.frame;
++    }
++    mLanes.clear();
++    if (!hold) return;
++    // The revoke makes each app send what its lane showed; compose once
++    // those arrive, or once the wait ends.
++    mHoldUntil = now + kLaneHoldNs;
++    std::thread([repaint = mRepaint] {
++        std::this_thread::sleep_for(std::chrono::nanoseconds(kLaneHoldNs));
++        if (repaint) repaint();
++    }).detach();
++}
++bool DroidloomLayers::caughtUp(compositionengine::Output& output) const {
++    for (auto* layer : output.getOutputLayersOrderedByZ()) {
++        const auto& s = static_cast<const surfaceflinger::frontend::LayerSnapshot&>(
++            *layer->getLayerFE().getCompositionState());
++        auto it = mHeld.find(s.uniqueSequence);
++        if (it != mHeld.end() && s.frameNumber <= it->second) return false;
++    }
++    return true;
++}
+ bool DroidloomLayers::transact(uint32_t opcode, const std::vector<uint8_t>& payload,
+                                const std::vector<int>& fds) {
+     std::vector<uint32_t> reply;
+@@ -649,7 +715,21 @@ bool DroidloomLayers::present(compositionengine::Output& output, uint32_t width,
+         // leave a newer work revision rather than lose the retry wakeup.
+         mState->retryOnRelease = true;
+     }
+-    const bool accepted = presentFrame(output, width, height);
++    bool accepted = presentFrame(output, width, height);
++    if (accepted) {
++        mHeld.clear();
++    } else {
++        // Composition samples what this process latched; a lane's app may
++        // have shown newer frames since. Keep the direct scene a moment
++        // while the apps send those here.
++        revokeLanes(true);
++        if (!mHeld.empty() && systemTime(SYSTEM_TIME_MONOTONIC) < mHoldUntil &&
++            !caughtUp(output)) {
++            accepted = true;
++        } else {
++            mHeld.clear();
++        }
++    }
+     {
+         std::lock_guard lock(mState->mutex);
+         mState->retryOnRelease = !accepted || mRetireOnRelease;
+@@ -689,6 +769,57 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     if (exports.empty() || mNextTicket > UINT64_MAX - exports.size()) return false;
+     std::array<uint32_t, 4> config;
+     if (!configuration(mRequests.get(), mState->config, mSubscribed, width, height, &config)) return false;
++    const bool frameLanes = (config[0] & kFrameLanes) != 0;
++    {
++        // A lane ends with its layer, its format, or its app's return here.
++        const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
++        for (auto it = mLanes.begin(); it != mLanes.end();) {
++            const auto e = std::find_if(exports.begin(), exports.end(),
++                                        [&](const Export& x) { return x.id == it->first; });
++            if (frameLanes && e != exports.end() && e->buffer && e->format == it->second.format &&
++                it->second.latched < kLaneLatched) {
++                ++it;
++                continue;
++            }
++            revokeLane(it->first, it->second.generation, now);
++            it = mLanes.erase(it);
++        }
++    }
++    // Offer each settled direct layer with a release channel a lane: the
++    // host learns it first, then the app through its own release channel.
++    const auto grantLanes = [&] {
++        const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
++        for (const auto& e : exports) {
++            if (!e.buffer || mLanes.contains(e.id) || e.id != static_cast<uint32_t>(e.sequence))
++                continue;
++            if (auto retry = mLaneRetry.find(e.id); retry != mLaneRetry.end()) {
++                if (now < retry->second) continue;
++                mLaneRetry.erase(retry);
++            }
++            const auto* h = handle(e.buffer);
++            const auto channel = releaseChannel(e.sequence);
++            if (!h || !channel) continue;
++            int pair[2];
++            if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return;
++            base::unique_fd host(pair[0]), app(pair[1]);
++            if (++mLaneGeneration == 0) ++mLaneGeneration;
++            std::vector<uint8_t> p;
++            put64(p, e.id);
++            put32(p, mLaneGeneration);
++            put32(p, 0);
++            if (!send(mRequests.get(), kBindLane, p, {host.get(), channel->getFd().get()})) return;
++            // Bit 0: the host shows this buffer without its alpha channel.
++            const uint32_t flags = e.format != h->format ? 1 : 0;
++            if (gui::droidloom::writeLaneGrant(*channel, app.get(), mLaneGeneration, e.frame, flags) !=
++                OK) {
++                revokeLane(e.id, mLaneGeneration, now);
++                continue;
++            }
++            mLanes.emplace(e.id, Lane{mLaneGeneration, e.frame, e.format, 0});
++            ALOGI("Droidloom frame lane %u for layer %u from frame %" PRIu64, mLaneGeneration,
++                  e.id, e.frame);
++        }
++    };
+     // A desktop frame does not imply new content in every Android task.
+     // Preserve unchanged attachments and reads; do not invalidate Flutter's
+     // scene or resend buffers merely because another application is animating.
+@@ -833,6 +964,41 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     std::vector<int> layerFds;
+     layerFds.reserve(1);
+     for (const auto& e : exports) {
++        // A lane keeps what the host shows: the frame last sent from here or
++        // a newer one its app sent the host since. A frame newer than the one
++        // last sent here is the app's own return and goes as usual.
++        auto lane = mLanes.find(e.id);
++        if (lane != mLanes.end() && lane->second.frame == e.frame) {
++            auto old = mLayers.find(e.id);
++            if (old != mLayers.end()) next.emplace(e.id, old->second);
++            auto& p = layerPacket;
++            p.clear();
++            put64(p, e.id);
++            put64(p, 0);
++            put64(p, 0);
++            for (int32_t v : {e.destination.left, e.destination.top, e.destination.getWidth(),
++                              e.destination.getHeight()})
++                put32(p, static_cast<uint32_t>(v));
++            for (float v : {e.source.left, e.source.top, e.source.getWidth(), e.source.getHeight()})
++                put32(p, static_cast<uint32_t>(std::round(v * 256)));
++            put32(p, e.transform);
++            put32(p, e.alpha);
++            put32(p, (e.opaque ? 1 : 0) | 4);
++            put32(p, e.color);
++            if (layerDamage) {
++                put64(p, 0);
++                for (int i = 0; i < 4; i++) put32(p, 0);
++            }
++            layerFds.clear();
++            if (!(batched ? mBatch->add(mRequests.get(), p, layerFds)
++                          : stage(mRequests.get(), (config[0] & 4) != 0, p, layerFds)))
++                return reject();
++            continue;
++        }
++        if (lane != mLanes.end()) {
++            lane->second.frame = e.frame;
++            lane->second.latched++;
++        }
+         const uint64_t buffer = e.buffer ? e.buffer->getId() : 0;
+         uint64_t ticket = 0;
+         // The read this frame's damage is relative to: the producer's previous
+@@ -908,6 +1074,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         if (id == 1 && batched) ALOGI("Droidloom scene batches enabled (16 layers / 4 fences per packet)");
+         mLayers = std::move(next);
+         mScene = std::move(scene);
++        if (frameLanes && settled) grantLanes();
+         return true;
+     }
+     // Distinguish an explicit rejection from a lost commit acknowledgement:
+@@ -925,6 +1092,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     }
+     mLayers = std::move(next);
+     mScene = std::move(scene);
++    if (frameLanes && settled) grantLanes();
+     return true;
+ }
+ }  // namespace android
+diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
+index 6503bd9..d6833f3 100644
+--- a/services/surfaceflinger/DroidloomLayers.h
++++ b/services/surfaceflinger/DroidloomLayers.h
+@@ -2,9 +2,11 @@
+ #pragma once
+ #include "DroidloomImportRetention.h"
+ #include <android-base/unique_fd.h>
++#include <gui/BufferReleaseChannel.h>
+ #include <gui/ITransactionCompletedListener.h>
+ #include <ui/GraphicBuffer.h>
+ #include <ui/Size.h>
++#include <utils/Timers.h>
+ #include "DroidloomReleaseQueue.h"
+ 
+ #include <memory>
+@@ -28,6 +30,10 @@ void enqueueDroidloomCallback(const std::vector<ReleaseCallbackId>& ids, std::ve
+ sp<Fence> mergeDroidloomReleaseFence(const ReleaseCallbackId& id, sp<Fence> fence,
+                                     const DroidloomReadFences& reads);
+ 
++// Frame lanes reach an app through its layer's buffer release channel.
++void droidloomSetReleaseChannel(
++        int32_t sequence, std::shared_ptr<gui::BufferReleaseChannel::ProducerEndpoint> channel);
++
+ class DroidloomLayers {
+    public:
+     DroidloomLayers(base::unique_fd requests, base::unique_fd events, std::function<void()> repaint);
+@@ -39,6 +45,29 @@ class DroidloomLayers {
+ 
+    private:
+     bool presentFrame(compositionengine::Output& output, uint32_t width, uint32_t height);
++    // FRAME_LANES: a layer shown directly whose app sends plain frames to the
++    // host itself. Its records keep what the host shows until this process
++    // latches a newer frame of its own.
++    struct Lane {
++        uint32_t generation;
++        // The frame last sent for the layer.
++        uint64_t frame;
++        uint32_t format;
++        // Frames latched here since the grant; an app that keeps sending
++        // through this process has left its lane.
++        uint32_t latched;
++    };
++    std::unordered_map<uint32_t, Lane> mLanes;
++    std::unordered_map<uint32_t, nsecs_t> mLaneRetry;
++    uint32_t mLaneGeneration = 0;
++    // After a revoke for composition: each layer's frame then. Composition
++    // waits until mHoldUntil for their apps to send what their lanes showed.
++    std::unordered_map<uint32_t, uint64_t> mHeld;
++    nsecs_t mHoldUntil = 0;
++    std::function<void()> mRepaint;
++    void revokeLane(uint32_t id, uint32_t generation, nsecs_t now);
++    void revokeLanes(bool hold);
++    bool caughtUp(compositionengine::Output& output) const;
+     std::vector<uint64_t> mScene;
+     // Shape of the last scene the host could not place, composed until it changes.
+     std::vector<uint64_t> mUnplaceable;
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 12cfa73..d12dc33 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -138,6 +138,7 @@
+ #include "Display/DisplayIdentification.h"
+ #include "Display/PhysicalDisplay.h"
+ #include "DisplayDevice.h"
++#include "DroidloomLayers.h"
+ #include "DroidloomNativeWindow.h"
+ #include "DroidloomTaskWork.h"
+ #include "DroidloomTiming.h"
+@@ -6562,6 +6563,7 @@ uint32_t SurfaceFlinger::updateLayerCallbacksAndStats(const FrameTimelineInfo& f
+ 
+     if (what & layer_state_t::eBufferReleaseChannelChanged) {
+         layer->setBufferReleaseChannel(s.bufferReleaseChannel);
++        droidloomSetReleaseChannel(layer->getSequence(), s.bufferReleaseChannel);
+     }
+ 
+     if (what & layer_state_t::eLutsChanged) {

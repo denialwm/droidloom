@@ -326,11 +326,23 @@ impl FrameLane {
         let _ = self
             .socket
             .send_record(&lane::revoked(self.generation), &[]);
-        for (frame, _) in self.queue.drain(..) {
-            let _ = self
-                .socket
-                .send_record(&lane::refused(frame.frame, frame.buffer), &[]);
+        while let Some((frame, fence)) = self.queue.pop_front() {
+            self.give_back(frame, fence);
         }
+    }
+
+    /// A frame this lane will not show: its buffer goes back through the
+    /// release channel, behind its own acquire fence, and the app learns it
+    /// was refused, so it shows it through SurfaceFlinger instead.
+    fn give_back(&self, frame: lane::Frame, fence: Option<OwnedFd>) {
+        let fences: Vec<_> = fence.iter().map(AsFd::as_fd).collect();
+        let _ = self.releases.send_record(
+            &lane::release(frame.buffer, frame.frame, fence.is_some()),
+            &fences,
+        );
+        let _ = self
+            .socket
+            .send_record(&lane::refused(frame.frame, frame.buffer), &[]);
     }
 }
 
@@ -1239,9 +1251,12 @@ impl App {
                 .any(|f| f.format == metadata.fourcc && f.modifier == metadata.modifier)
         });
         if !supported
-            || stream.buffers.len() >= wire::MAX_BUFFERS
+            // Lanes have their own allocation bound and leave SurfaceFlinger
+            // half of the import queue: its imports never fail for theirs.
+            || (!lane && stream.buffers.range(..LANE_BIT).count() >= wire::MAX_BUFFERS)
             || stream.buffers.contains_key(&metadata.id)
             || stream.imports.full()
+            || (lane && stream.imports.len() >= wire::MAX_IMPORTS / 2)
         {
             if lane {
                 return Ok(false);
@@ -1402,10 +1417,9 @@ impl App {
             let id = frame.buffer | LANE_BIT;
             let refuse = |stream: &mut Stream| {
                 let lane = stream.lanes.get_mut(&layer).unwrap();
-                lane.queue.pop_front();
-                let _ = lane
-                    .socket
-                    .send_record(&lane::refused(frame.frame, frame.buffer), &[]);
+                if let Some((frame, fence)) = lane.queue.pop_front() {
+                    lane.give_back(frame, fence);
+                }
             };
             if stream.imports.contains(id) {
                 // Its import's completion pumps again.
@@ -1620,6 +1634,19 @@ impl App {
             return Ok(Submitted::Later);
         };
         self.android_frame(now, target.target.as_ref());
+        if !lane {
+            // A new SurfaceFlinger buffer for a layer whose lane showed frames:
+            // its app went back to SurfaceFlinger, whose frame is newer.
+            for (l, _) in stream.staged.layers() {
+                if l.ticket & LANE_BIT == 0
+                    && l.buffer != 0
+                    && stream.lanes.get(&l.id).is_some_and(|f| f.shown.is_some())
+                    && let Some(ended) = stream.lanes.remove(&l.id)
+                {
+                    ended.end();
+                }
+            }
+        }
         self.commit_layers(
             qh,
             object,

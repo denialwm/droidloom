@@ -1,7 +1,8 @@
 # SurfaceFlinger as a shell
 
-Status: design, accepted 2026-11-29. Nothing here is built yet; the
-[architecture](architecture.md) describes what runs today.
+Status: accepted 2026-11-29. Stage 1 is built and not yet measured; the
+later stages are design. The [architecture](architecture.md) describes what
+runs today.
 
 Droidloom already shows most Android frames without SurfaceFlinger drawing
 them: SF resolves a task's layers and hands the original app buffers to the
@@ -57,81 +58,92 @@ passes twice through general composition code that draws nothing.
 
 A *lane* is a direct channel from one BBQ to the presenter for one layer. On a
 lane, a frame whose only change is its buffer goes from the app to the
-presenter, and its release comes back the same way. SF is not woken.
+presenter, and its release comes back through the app's own
+`BufferReleaseChannel`. SF is not woken.
 
 ### Grant
 
-SF grants a lane for a layer that it currently exports directly and whose
-scene shape has settled (the existing 100 ms `ShapeSettle` of patch 0027).
-SF creates a `SOCK_SEQPACKET` pair. It sends one end to the presenter on the
-task's layer stream, `BindLane(layer id, generation)`, and the other to the
-app's transaction listener, `onLaneGranted(surface, fd, generation, shape)`.
-`shape` is the layer state the lane may not change: buffer size, crop,
-transform, transform-to-display-inverse, scaling mode, dataspace, HDR metadata
-and picture profile. The presenter binds the lane to that task, layer and
-generation; the lane can reach nothing else.
+The presenter offers `FRAME_LANES`, layer-stream capability bit 9. SF grants a
+lane for a layer it exports directly once the scene shape has settled (the
+100 ms `ShapeSettle` of patch 0027), and only for a layer with a buffer
+release channel; SF keeps those channels by layer sequence
+([patch 0032](../android/surfaceflinger/0032-droidloom-frame-lanes.patch)).
 
-In later scenes SF marks a laned layer as *lane content*: the presenter keeps
-whatever the lane last attached to that subsurface and applies SF's geometry
-as before.
+SF creates a `SOCK_SEQPACKET` pair and, after the scene's commit, sends
+`BindLane` (opcode 14: layer, generation) to the presenter with two
+descriptors: its end of the pair and a copy of the layer's release channel.
+It then sends the app's end to the app through that release channel, in a
+24-byte grant whose first word, `DLN1`, can never start a release (a release
+starts with its fence count, 0 or 1). The grant names the generation, the
+frame SF shows and whether the host shows the buffer without its alpha
+channel. The presenter binds the lane to that task and layer; the lane can
+reach nothing else.
+
+A layer with a lane is sent as a *keep* record (flag bit 2) while the frame
+SF last sent for it is still SF's latest: no buffer, ticket, fence or damage.
+The presenter puts what that layer's view shows in its place, SF's last frame
+or a newer lane frame, and applies SF's geometry as before. A newer frame SF
+latches for the layer goes as an ordinary record.
 
 ### Frames
 
-BBQ sends a frame on the lane when all of these hold, and through SF otherwise:
+BBQ reads grants from its release channel after each frame it sends through
+SF, and takes a grant only when SF's frame is at most four frames behind its
+own ([patch 0033](../android/surfaceflinger/0033-droidloom-blast-frame-lanes.patch)).
+It sends a frame on the lane when all of these hold, and through SF otherwise:
 
-- it holds a lane for its surface control;
 - no sync transaction is set and no pending transactions wait to be merged
   (window-manager syncs, SurfaceView position syncs, relayouts);
-- the buffer's state matches the granted shape;
-- no producer disconnect, auto-refresh or shared-buffer mode.
+- buffer size, crop, transform, transform-to-display-inverse, scaling mode,
+  destination size and dataspace match the last frame sent through SF before
+  the grant;
+- no producer disconnect, auto-refresh, HDR metadata or picture profile.
 
-A lane carries:
+The first lane frame waits, up to 100 ms, until no frame is on its way to SF,
+so the presenter never receives an older SF frame after a lane frame.
 
-- `Register(buffer id, size, fourcc, modifier, planes)`: once per buffer, with
-  one DMA-BUF descriptor per plane, checked like every other import (single
-  allocation, valid strides, non-overlapping planes). At most eight buffers
-  per lane; registering a ninth unregisters the oldest idle one.
-- `Frame(buffer id, frame number, desired present time, damage)`: with the
-  acquire `sync_file`. The presenter attaches it to the layer's subsurface
-  with the fence as the Wayland acquire point and commits.
-- `Unregister(buffer id)`.
+App to host, each record `DLN1`, opcode, payload size, descriptor count
+([lane codec](../graphics/droidloom-surface-bridge/src/lane.rs)):
+
+- `Register` (1): an allocation, laid out as the layer stream's, one DMA-BUF
+  descriptor per plane, checked like every other import. Eight per lane.
+- `Frame` (2): allocation, frame number, desired present time, damage, and the
+  acquire `sync_file` when there is one.
+- `Unregister` (3).
 
 Host to app:
 
-- `Release(frame number, buffer id)`: with the compositor's release
-  `sync_file`, sent as soon as the fence exists, as the layer stream does
-  today. BBQ's release reader polls the lane beside its
-  `BufferReleaseChannel` and runs the same `releaseBufferCallback`.
-- `Presented(frame number, time, refresh period)`: from presentation feedback.
-  BBQ fills the frame's timestamps from it, so
-  `EGL_ANDROID_get_frame_timestamps`, `VK_GOOGLE_display_timing` and
-  frame-pacing libraries keep working.
-- `Refused(frame number)`: the lane's generation was revoked. BBQ sends that
-  frame through SF instead.
+- Releases go through the app's release channel in Android's own format, with
+  the compositor's release fence as soon as it exists, and an acquired-buffer
+  count of `u32::MAX`, which BBQ reads as none.
+- `Refused` (0x8001): a frame the presenter will not show. Its buffer comes
+  back through the release channel behind its acquire fence.
+- `Revoked` (0x8002): the lane of this generation ended.
 
-A desired present time holds the frame in the presenter until the grant whose
-predicted presentation reaches it, or uses the commit-timing protocol on other
-compositors, matching SF's rule.
+The presenter shows a lane frame as the last scene with only that layer's
+buffer changed, paced by Denial's frame grants as SF's scenes are. A lane
+frame waits while an SF scene is staged or parked; it is never parked itself
+and never acknowledged to SF. Lane allocations and reads live under the top bit
+of the presenter's IDs, apart from SF's, and lanes take at most half of the
+import queue.
 
-### Ordering
+A desired present time is carried but not yet acted on.
 
-The presenter shows, per layer, the highest frame number it has from either
-path, the lane or an SF scene; an older frame from either is released
-without being shown. Frame numbers rise per producer, so a frame BBQ had to
-send through SF and the lane frames around it cannot overtake each other.
+### End
 
-### Revoke
-
-SF revokes a lane when the layer's own state changes, when the layer stops
-being direct, or when its task must be composed. It sends
-`RevokeLane(layer id, generation)` to the presenter and `onLaneRevoked` to the
-app. From then on the presenter refuses that generation's frames.
+SF revokes a lane (`RevokeLane`, opcode 15) when the layer leaves the scene,
+changes format, or SF has latched eight frames of its own for it since the
+grant, and before it composes. BBQ ends its lane when it sends a frame through
+SF after lane frames, and when its surface control changes or resizes. The
+presenter ends a lane on `RevokeLane`, on a malformed record or a closed
+socket, and when an SF scene brings a new buffer for a layer whose lane has
+shown frames; frames it had not shown are refused.
 
 SF has not seen the lane's frames, so before it composes the layer it needs
-the current one. On revoke, BBQ re-sends through SF the last frame the lane
-showed, unless a newer one is already on its way; its release counts once.
-Until it arrives, SF keeps the previous direct scene on screen, waiting at
-most one refresh. A lane whose socket closes is revoked the same way.
+the current one. When a lane ends, BBQ sends the frame the lane last showed
+through SF as well, unless a newer one went there already; that buffer
+returns once both have released it, behind both fences. SF keeps the direct
+scene on screen until those frames arrive, at most 50 ms.
 
 ### What stays with SF
 
@@ -141,22 +153,9 @@ still comes from SF's `EventThread`, one small wakeup per frame for apps that
 use it. Delivering Denial's grants to the app on the lane as well would remove
 it; that is decided after stage 1 is measured.
 
-Android's frame timeline, jank statistics and `dumpsys` frame data go blind
-for laned layers.
-
-### Where the code goes
-
-- `libgui` (`BLASTBufferQueue`, `ITransactionCompletedListener`): new patches
-  in the `frameworks/native` series beside the SF patches.
-- SurfaceFlinger (`DroidloomLayers.cpp`): grant, lane-content scene records,
-  revoke and catch-up.
-- Presenter (`graphics/droidloom-wayland`): lane sockets, imports, ordering,
-  release and presentation events. The layer-stream codec
-  (`graphics/droidloom-surface-bridge/src/layers.rs`) gains `BindLane`,
-  `RevokeLane` and the lane-content record behind a new capability bit; peers
-  without it keep today's path.
-- Lane codec: a new module beside the layer stream, with the same header,
-  bounds and fail-closed rules.
+Lane frames take no transaction callback, so Android's frame timeline, jank
+statistics, frame timestamps and `dumpsys` frame data go blind for laned
+layers. While a layer has a lane, SF keeps its last latched buffer.
 
 ## Stage 2: composition leaves SF
 
