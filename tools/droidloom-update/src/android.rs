@@ -378,6 +378,9 @@ const PATCHES: &[(&str, &str)] = &[
     (
         "frameworks/native",
         "android/surfaceflinger/0041-droidloom-render-engine-on-demand.patch",
+    ),
+    (
+        "frameworks/native",
         "android/surfaceflinger/0042-droidloom-idle-composition-targets.patch",
     ),
     (
