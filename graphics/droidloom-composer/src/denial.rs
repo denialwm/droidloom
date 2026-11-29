@@ -41,6 +41,14 @@ impl RenderTargetDemand {
             .filter(|serial| enabled && !has_pool && self.requested != Some(*serial))
     }
 
+    /// The host released the current generation's pool: the next composition
+    /// asks for a new one.
+    pub fn pool_released(&mut self, serial: u32) {
+        if self.requested == Some(serial) {
+            self.requested = None;
+        }
+    }
+
     /// Record only a successfully sent request; transport failure is retryable.
     pub fn sent(&mut self, serial: u32) {
         if self.serial == Some(serial) {
@@ -617,6 +625,10 @@ mod tests {
         assert_eq!(demand.request(true, true), None); // Even if every target is busy.
         demand.sent(4);
         assert_eq!(demand.request(true, false), None);
+        demand.pool_released(3); // An older generation's pool changes nothing.
+        assert_eq!(demand.request(true, false), None);
+        demand.pool_released(4); // The host released the idle pool.
+        assert_eq!(demand.request(true, false), Some(4));
     }
     use crate::{
         ClientTarget, Composition, LayerId, LayerState, PowerMode, ReservedTaskWindowSpec,

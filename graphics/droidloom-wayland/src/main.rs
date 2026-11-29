@@ -118,6 +118,9 @@ const RELEASE_POLL_FALLBACK: Duration = Duration::from_millis(4);
 /// The longest a suspended task keeps running while SurfaceFlinger composes
 /// the frame that takes its buffers off the window.
 const HIDE_GRACE: Duration = Duration::from_millis(250);
+/// How long a task keeps its composition targets after `SurfaceFlinger` last
+/// composed it: the time `SurfaceFlinger` keeps its `RenderEngine` after a draw.
+const IDLE_TARGETS: Duration = Duration::from_secs(10);
 const LEFT_BUTTON: u32 = 0x110;
 const FRACTIONAL_SCALE_DENOMINATOR: u32 = 120;
 const MAX_BUFFER_DIMENSION: u32 = 16_384;
@@ -284,6 +287,9 @@ struct TaskWindow {
     /// The density last sent for the task; None before the first.
     density_dpi: Option<u32>,
     targets: BTreeMap<BufferId, RenderTarget>,
+    /// When `SurfaceFlinger` last composed into, or was given, this task's
+    /// composition targets; None without a pool.
+    targets_used: Option<Instant>,
     pending: VecDeque<PendingFrame>,
     presentation_feedback: Vec<FrameFeedback>,
     scene_feedback: Vec<SceneFeedback>,
@@ -990,6 +996,7 @@ impl App {
                 focused: false,
                 suspended: false,
                 hide_due: None,
+                targets_used: None,
                 idle_inhibitor: None,
                 fullscreen: false,
                 keyboard_inset,
@@ -1186,11 +1193,13 @@ impl App {
                 return Err(error.into());
             }
         }
-        self.tasks.get_mut(&object).unwrap().targets.extend(
+        let task = self.tasks.get_mut(&object).unwrap();
+        task.targets.extend(
             targets
                 .into_iter()
                 .map(|target| (target.metadata.id, target)),
         );
+        task.targets_used = Some(Instant::now());
         eprintln!(
             "Droidloom composition targets: object={} configure={serial} size={width}x{height} buffers={TARGET_POOL_LENGTH}",
             object.0
@@ -1406,6 +1415,14 @@ impl App {
             return Ok(());
         }
 
+        if let Some(task) = self.tasks.get_mut(&object)
+            && task
+                .targets
+                .get(&frame.buffer)
+                .is_some_and(|target| target.host_owned)
+        {
+            task.targets_used = Some(Instant::now());
+        }
         // Import only buffers that will actually be attached to a visible
         // surface. Android's hidden bootstrap frames and superseded resize
         // targets must not fill the compositor's pending DMA-BUF import queue.
@@ -2405,6 +2422,60 @@ impl App {
             self.text_input.disconnect();
         }
         self.update_text_input();
+    }
+
+    /// Only a peer that asks for targets when it composes gets them back
+    /// after its pool is released.
+    fn idle_targets_deadline(&self) -> Option<Instant> {
+        if !self
+            .endpoint
+            .as_ref()
+            .is_some_and(DenialEndpoint::lazy_render_targets)
+        {
+            return None;
+        }
+        self.tasks
+            .values()
+            .filter_map(|task| task.targets_used)
+            .min()
+            .map(|used| used + IDLE_TARGETS)
+    }
+
+    /// Release the composition targets of tasks `SurfaceFlinger` stopped
+    /// composing; it asks for a new pool when it composes again.
+    fn release_idle_targets(&mut self, now: Instant) -> Result<(), PresenterError> {
+        if self.idle_targets_deadline().is_none_or(|due| now < due) {
+            return Ok(());
+        }
+        let idle = self
+            .tasks
+            .iter_mut()
+            .filter(|(_, task)| {
+                task.targets_used
+                    .is_some_and(|used| now >= used + IDLE_TARGETS)
+            })
+            .map(|(object, task)| {
+                task.targets_used = None;
+                *object
+            })
+            .collect::<Vec<_>>();
+        for object in idle {
+            let live = self.tasks.get(&object).is_some_and(|task| {
+                task.targets
+                    .values()
+                    .any(|target| target.host_owned && !target.retired)
+            });
+            if live {
+                eprintln!(
+                    "Droidloom composition targets: object={} released after {} s without \
+                     composition",
+                    object.0,
+                    IDLE_TARGETS.as_secs()
+                );
+                self.retire_host_targets(object)?;
+            }
+        }
+        Ok(())
     }
 
     fn hide_deadline(&self) -> Option<Instant> {
@@ -3887,9 +3958,11 @@ fn poll_sources(
     let now = Instant::now();
     app.report_stalled_scenes(now);
     app.hide_overdue(now)?;
+    app.release_idle_targets(now)?;
     let fallback_deadline = app.task_work.deadline(now, RELEASE_POLL_FALLBACK);
     let stall_deadline = app.stalled_scene_deadline();
     let hide_deadline = app.hide_deadline();
+    let idle_targets_deadline = app.idle_targets_deadline();
     // Pending Wayland events must be dispatched before sleeping. The previous
     // fixed timeout masked a missed wakeup here when the socket was drained
     // by another reader but our event queue still contained callbacks.
@@ -3990,6 +4063,7 @@ fn poll_sources(
         .chain(fallback_deadline)
         .chain(stall_deadline)
         .chain(hide_deadline)
+        .chain(idle_targets_deadline)
         .min();
     let timeout = if app.task_work.pending() {
         0 // Flush Wayland first, then service work queued during this turn.
