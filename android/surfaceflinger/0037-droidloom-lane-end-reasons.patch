@@ -1,0 +1,246 @@
+Subject: [PATCH] Droidloom: say why each frame lane ends
+
+A lane that ends a moment after its grant costs SurfaceFlinger a frame
+per app frame until the next grant, and nothing said why it ended. Each
+end is now logged once: by the app with the frames the lane carried and
+the first reason a frame bypassed it, by SurfaceFlinger with the reason
+it revoked the lane.
+
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 4ac4510..868e759 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -300,6 +300,9 @@ struct BBQLane {
+     // Whether the last frame sent through the compositor could have gone on
+     // a lane; a grant after any other is declined.
+     bool composerEligible = false;
++    // Frames this lane carried, and why the first frame bypassed it.
++    uint32_t sent = 0;
++    const char* bypass = nullptr;
+     // The watcher's token for the release channel, 0 when unwatched.
+     uint64_t releaseToken = 0;
+ };
+@@ -326,6 +329,18 @@ BBQLaneShape laneShape(const BufferItem& item, const Rect& crop, ui::Size size)
+ }
+ 
+ constexpr size_t kLaneBuffers = 8;
++
++// Why a frame cannot go on the lane: the first field that differs.
++const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
++    if (a.width != b.width || a.height != b.height) return "buffer size";
++    if (a.transform != b.transform || a.transformToDisplayInverse != b.transformToDisplayInverse)
++        return "transform";
++    if (a.scalingMode != b.scalingMode) return "scaling mode";
++    if (a.crop != b.crop) return "crop";
++    if (a.size != b.size) return "size";
++    if (a.dataspace != b.dataspace) return "dataspace";
++    return nullptr;
++}
+ // A grant names the compositor's frame; this many newer ones may still be on
+ // their way there.
+ constexpr uint64_t kLaneBehind = 4;
+@@ -487,7 +502,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+         BQA_LOGD("Updating SurfaceControl without recreating BBQ");
+         mSetBufferBarrier = false;
+     }
+-    if (surfaceControlChanged) closeLaneLocked(false);
++    if (surfaceControlChanged) closeLaneLocked(false, "surface control changed");
+ 
+     // Always update the native object even though they might have the same layer handle, so we can
+     // get the updated transform hint from WM.
+@@ -527,7 +542,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+     if (applyTransaction) {
+         // All transactions on our apply token are one-way. See comment on mAppliedLastTransaction
+         t.setApplyToken(mApplyToken).apply(false /* synchronous */, true /* oneWay */);
+-        if (!surfaceControlChanged) closeLaneLocked(true);
++        if (!surfaceControlChanged) closeLaneLocked(true, "surface updated");
+     }
+ }
+ 
+@@ -882,8 +897,14 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+     const bool plain = !bufferItem.mAutoRefresh && !bufferItem.mHdrMetadata.validTypes &&
+             !bufferItem.mPictureProfileHandle.has_value() && bufferItem.mIsAutoTimestamp;
+     if (l.fd.ok()) {
+-        if (!transaction && plain && !needsDisconnect && shape == l.shape &&
+-            mPendingTransactions.empty() && sendOnLaneLocked(bufferItem)) {
++        const char* why = transaction        ? "sync transaction"
++                : !plain                     ? "present time, auto-refresh or HDR metadata"
++                : needsDisconnect            ? "producer disconnect"
++                : shape != l.shape           ? laneShapeChange(shape, l.shape)
++                : !mPendingTransactions.empty() ? "merged transaction"
++                : !sendOnLaneLocked(bufferItem) ? "lane send failed"
++                                             : nullptr;
++        if (!why) {
+             {
+                 std::lock_guard _lock{mTimestampMutex};
+                 mDequeueTimestamps.erase(buffer->getId());
+@@ -897,7 +918,8 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+         // This frame goes to the compositor, a sync's frame too, and is newer
+         // than anything the lane showed: an open lane that showed frames has
+         // ended.
+-        if (l.started) closeLaneLocked(false);
++        if (!l.bypass) l.bypass = why;
++        if (l.started) closeLaneLocked(false, why);
+     }
+     l.composerFrame = bufferItem.mFrameNumber;
+     l.composerShape = shape;
+@@ -1845,7 +1867,7 @@ bool BLASTBufferQueue::laneWaitsLocked() {
+     BBQLane& l = laneLocked();
+     if (!l.fd.ok() || l.started || mSurfaceControlsWithPendingCallback.empty()) return false;
+     if (systemTime(SYSTEM_TIME_MONOTONIC) - l.waitSince < kLaneStartNs) return true;
+-    closeLaneLocked(false);
++    closeLaneLocked(false, "compositor frame still on its way");
+     return false;
+ }
+ 
+@@ -1927,6 +1949,7 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
+     if (item.mFence && item.mFence->isValid()) fds.push_back(item.mFence->get());
+     if (!sendLaneRecordLocked(2, p, fds)) return false;
+     l.started = true;
++    l.sent++;
+     const ReleaseCallbackId key(id, item.mFrameNumber);
+     l.holds[key] = BBQLaneHold{.lane = true};
+     l.lastFrame = key;
+@@ -1944,7 +1967,7 @@ void BLASTBufferQueue::acceptLaneGrantLocked() {
+         !l.composerEligible) {
+         return;
+     }
+-    closeLaneLocked(false);
++    closeLaneLocked(false, "replaced by a new grant");
+     const uint64_t token = LaneWatcher::get().add(
+             grant->lane.get(),
+             [weak = wp<BLASTBufferQueue>::fromExisting(this)](uint64_t t, uint32_t) {
+@@ -2010,9 +2033,16 @@ void BLASTBufferQueue::pollReleaseChannelLocked() {
+     }
+ }
+ 
+-void BLASTBufferQueue::closeLaneLocked(bool catchUp) {
++void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+     BBQLane& l = laneLocked();
+     if (!l.fd.ok()) return;
++    if (why) {
++        ALOGI("[%s] Droidloom frame lane %u ended after %u frames: %s%s%s", mName.c_str(),
++              l.generation, l.sent, why, l.bypass && l.bypass != why ? "; first bypass: " : "",
++              l.bypass && l.bypass != why ? l.bypass : "");
++    }
++    l.sent = 0;
++    l.bypass = nullptr;
+     LaneWatcher::get().remove(l.fd.get(), l.token);
+     l.fd.reset();
+     l.token = 0;
+@@ -2067,7 +2097,7 @@ bool BLASTBufferQueue::laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>&
+     if (refused && l.lastFrame == id) {
+         // The host never showed the newest lane frame: the lane is over, and
+         // the compositor shows that frame.
+-        closeLaneLocked(true);
++        closeLaneLocked(true, "host refused the newest frame");
+         it = l.holds.find(id);
+     }
+     BBQLaneHold& hold = it->second;
+@@ -2099,7 +2129,7 @@ void BLASTBufferQueue::readLane(uint64_t token) {
+         // A revoke of an earlier lane of this queue is stale.
+         if (revoked && word[4] != l.generation) continue;
+         if (n > 0 && !revoked) BQA_LOGE("frame lane: unexpected host record");
+-        closeLaneLocked(true);
++        closeLaneLocked(true, revoked ? "revoked" : n <= 0 ? "host gone" : "unexpected record");
+         if (n <= 0) {
+             // The host is gone without ending the lane: nothing it held
+             // will come back through the release channel.
+diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
+index 7f0b40a..5cba1b2 100644
+--- a/libs/gui/include/gui/BLASTBufferQueue.h
++++ b/libs/gui/include/gui/BLASTBufferQueue.h
+@@ -372,7 +372,7 @@ private:
+                               const std::vector<int>& fds) REQUIRES(mMutex);
+     void pollReleaseChannelLocked() REQUIRES(mMutex);
+     void acceptLaneGrantLocked() REQUIRES(mMutex);
+-    void closeLaneLocked(bool catchUp) REQUIRES(mMutex);
++    void closeLaneLocked(bool catchUp, const char* why = nullptr) REQUIRES(mMutex);
+     void watchReleasesLocked() REQUIRES(mMutex);
+     void unwatchReleasesLocked(bool force) REQUIRES(mMutex);
+     bool laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>& fence, bool fromLane,
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index dcaa82b..78ec65b 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -775,13 +775,15 @@ DroidloomLayers::~DroidloomLayers() = default;
+ void DroidloomLayers::invalidate() {
+     // Normal direct frames never wait. Only a transition to the other socket
+     // needs a barrier, otherwise its fallback can overtake an older direct scene.
+-    revokeLanes(false);
++    revokeLanes(false, "stream invalidated");
+     std::unique_lock lock(mState->mutex);
+     mState->completed.wait(lock, [&] { return !mState->live || !mState->commits.busy(); });
+     mScene.clear();
+     mLayers.clear();
+ }
+-bool DroidloomLayers::revokeLane(uint32_t id, uint32_t generation, nsecs_t now) {
++bool DroidloomLayers::revokeLane(uint32_t id, uint32_t generation, nsecs_t now,
++                                 const char* why) {
++    ALOGI("Droidloom frame lane %u for layer %u revoked: %s", generation, id, why);
+     std::vector<uint8_t> p;
+     put64(p, id);
+     put32(p, generation);
+@@ -804,13 +806,13 @@ bool DroidloomLayers::revokeLane(uint32_t id, uint32_t generation, nsecs_t now)
+     retry->second.at = now + retry->second.wait;
+     return shown;
+ }
+-void DroidloomLayers::revokeLanes(bool hold) {
++void DroidloomLayers::revokeLanes(bool hold, const char* why) {
+     if (mLanes.empty()) return;
+     const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
+     bool held = false;
+     for (const auto& [id, lane] : mLanes) {
+         // Only a lane that showed frames has a frame newer than this process's.
+-        if (revokeLane(id, lane.generation, now) && hold) {
++        if (revokeLane(id, lane.generation, now, why) && hold) {
+             mHeld[id] = lane.frame;
+             held = true;
+         }
+@@ -861,7 +863,7 @@ bool DroidloomLayers::present(compositionengine::Output& output, uint32_t width,
+         // Composition samples what this process latched; a lane's app may
+         // have shown newer frames since. Keep the direct scene a moment
+         // while the apps send those here; a direct scene may then go again.
+-        revokeLanes(true);
++        revokeLanes(true, "composing");
+         if (!mHeld.empty() && systemTime(SYSTEM_TIME_MONOTONIC) < mHoldUntil &&
+             !caughtUp(output)) {
+             accepted = true;
+@@ -937,7 +939,12 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+                 ++it;
+                 continue;
+             }
+-            revokeLane(it->first, it->second.generation, now);
++            revokeLane(it->first, it->second.generation, now,
++                       !frameLanes                     ? "lanes no longer offered"
++                               : e == exports.end()    ? "layer left the scene"
++                               : !e->buffer            ? "layer has no buffer"
++                               : e->format != it->second.format ? "format changed"
++                                                       : "frames sent here instead");
+             it = mLanes.erase(it);
+         }
+         // A held layer keeps the host's frame until its app's catch-up lands.
+@@ -977,7 +984,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             const uint32_t flags = e.format != h->format ? 1 : 0;
+             if (gui::droidloom::writeLaneGrant(*channel, app.get(), mLaneGeneration, e.frame, flags) !=
+                 OK) {
+-                revokeLane(e.id, mLaneGeneration, now);
++                revokeLane(e.id, mLaneGeneration, now, "grant not delivered");
+                 continue;
+             }
+             mLanes.emplace(e.id, Lane{mLaneGeneration, e.frame, e.format, 0});
+diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
+index 16e088e..76cfbfe 100644
+--- a/services/surfaceflinger/DroidloomLayers.h
++++ b/services/surfaceflinger/DroidloomLayers.h
+@@ -73,8 +73,8 @@ class DroidloomLayers {
+     nsecs_t mHoldUntil = 0;
+     std::function<void()> mRepaint;
+     // Revoke a lane; true when it showed a frame.
+-    bool revokeLane(uint32_t id, uint32_t generation, nsecs_t now);
+-    void revokeLanes(bool hold);
++    bool revokeLane(uint32_t id, uint32_t generation, nsecs_t now, const char* why);
++    void revokeLanes(bool hold, const char* why);
+     bool caughtUp(compositionengine::Output& output) const;
+     std::vector<uint64_t> mScene;
+     // Shape of the last scene the host could not place, composed until it changes.
