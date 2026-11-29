@@ -25,7 +25,7 @@ index ba03b58..e1deea2 100644
      ],
 diff --git a/libs/renderengine/DroidloomOnDemandRenderEngine.cpp b/libs/renderengine/DroidloomOnDemandRenderEngine.cpp
 new file mode 100644
-index 0000000..99352a8
+index 0000000..833eb6b
 --- /dev/null
 +++ b/libs/renderengine/DroidloomOnDemandRenderEngine.cpp
 @@ -0,0 +1,260 @@
@@ -45,7 +45,6 @@ index 0000000..99352a8
 +
 +#include <renderengine/RenderEngine.h>
 +
-+#include <android-base/thread_annotations.h>
 +#include <log/log.h>
 +#include <ui/GraphicBuffer.h>
 +#include <utils/StrongPointer.h>
@@ -228,7 +227,7 @@ index 0000000..99352a8
 +        uint32_t count = 0;
 +    };
 +
-+    RenderEngine& startLocked(const char* reason) REQUIRES(mMutex) {
++    RenderEngine& startLocked(const char* reason) {
 +        mLastDraw = std::chrono::steady_clock::now();
 +        if (mEngine) return *mEngine;
 +        ALOGI("Droidloom RenderEngine starts for %s", reason);
@@ -272,14 +271,15 @@ index 0000000..99352a8
 +
 +    const RenderEngineCreationArgs mArgs;
 +    const std::chrono::nanoseconds mIdle;
++    // Guards everything below it but the stopper thread.
 +    mutable std::mutex mMutex;
 +    std::condition_variable mWake;
-+    std::unique_ptr<RenderEngine> mEngine GUARDED_BY(mMutex);
-+    std::chrono::steady_clock::time_point mLastDraw GUARDED_BY(mMutex);
-+    std::unordered_map<uint64_t, Mapping> mMappings GUARDED_BY(mMutex);
-+    std::optional<ui::Size> mDisplaySize GUARDED_BY(mMutex);
-+    bool mTracing GUARDED_BY(mMutex) = false;
-+    bool mQuit GUARDED_BY(mMutex) = false;
++    std::unique_ptr<RenderEngine> mEngine;
++    std::chrono::steady_clock::time_point mLastDraw;
++    std::unordered_map<uint64_t, Mapping> mMappings;
++    std::optional<ui::Size> mDisplaySize;
++    bool mTracing = false;
++    bool mQuit = false;
 +    std::thread mStopper;
 +};
 +
