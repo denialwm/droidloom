@@ -1,7 +1,7 @@
 # SurfaceFlinger as a shell
 
-Status: accepted 2026-11-29. Stage 1 and stage 3's on-demand RenderEngine
-are built; the rest of the later stages is design. The
+Status: accepted 2026-11-29. Stage 1 and stage 3 are built, except stage 3's
+bootstrap display; the rest of the later stages is design. The
 [architecture](architecture.md) describes what runs today.
 
 Droidloom already shows most Android frames without SurfaceFlinger drawing
@@ -285,9 +285,19 @@ With no frames and no composition, SF is cut down to what Android needs:
 - **Captures** start the engine for their draw, so screenshots and the other
   capture callers keep working.
 - **The bootstrap display** completes its frames inside SF from the grant
-  timing, without a Composer round trip.
+  timing, without a Composer round trip. Not built: the round trip only
+  hands SF's own completion fence back, and Composer as a whole, vsync
+  included, used 1.1 % of a core (150 wakeups a second) during video on
+  lanes on the Pad 4. Doing without it takes SF's layer state, validation,
+  present fence and release fences for that display off HWC, which waits
+  until stage 3 has been tested.
 - **Frame timeline, TimeStats, jank tracking, region sampling, layer caching
-  and transaction tracing** are off.
+  and transaction tracing** are off. The frame timeline keeps the vsync
+  predictions Choreographer and SF's scheduling read and records no frames;
+  TimeStats no longer starts on statsd's first pull
+  (`dumpsys SurfaceFlinger --timestats -enable` still starts it);
+  `debug.sf.luma_sampling=0` and `debug.sf.enable_transaction_tracing=0`.
+  Layer caching was already off.
 
 What remains is the layer tree, input window information, displays,
 Choreographer vsync and frame-rate selection.
