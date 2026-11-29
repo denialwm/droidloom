@@ -1,0 +1,365 @@
+Subject: [PATCH] Droidloom: describe wide colour, HDR and YCbCr layers to the host
+
+Layers in a colour space other than sRGB, with static HDR metadata, or in
+10-bit, half-float, RGB565 or two-plane YCbCr buffers made SurfaceFlinger
+compose the task. When the host offers COLOR_DESCRIPTIONS they go direct:
+each distinct dataspace and metadata becomes a colour description (Describe,
+opcode 16, up to 64 per stream), sent before the first layer naming it,
+and a buffer layer's colour field carries its ID. YCbCr buffers need the
+host's YCBCR capability too and always carry a description, which gives
+the host their matrix and range. HDR10+ dynamic metadata is dropped; the
+static metadata stays.
+
+An ID no shown or current layer names is reused for a new description,
+least recently used first; when all are in use the scene is composed.
+Frame lanes stay with 8-bit RGB layers.
+
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index f08f36f..4927dd3 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -398,6 +398,24 @@ struct CrosHandle : native_handle_t {
+     uint32_t planes;
+     uint64_t reservedSize, totalSize;
+ } __attribute__((packed));
++constexpr uint32_t fourcc(const char (&s)[5]) {
++    return static_cast<uint32_t>(s[0]) | static_cast<uint32_t>(s[1]) << 8 |
++            static_cast<uint32_t>(s[2]) << 16 | static_cast<uint32_t>(s[3]) << 24;
++}
++bool isYcbcr(uint32_t format) {
++    return format == fourcc("NV12") || format == fourcc("P010");
++}
++// The format without alpha that shares an RGB format's layout, the format
++// itself when it has no alpha, or 0 when it is no RGB format the host takes.
++uint32_t opaqueFormat(uint32_t format) {
++    constexpr std::pair<uint32_t, uint32_t> formats[] = {
++            {fourcc("AR24"), fourcc("XR24")}, {fourcc("AB24"), fourcc("XB24")},
++            {fourcc("AR30"), fourcc("XR30")}, {fourcc("AB30"), fourcc("XB30")},
++            {fourcc("AB4H"), fourcc("XB4H")}, {fourcc("RG16"), fourcc("RG16")}};
++    for (const auto& [alpha, opaque] : formats)
++        if (format == alpha || format == opaque) return opaque;
++    return 0;
++}
+ const CrosHandle* handle(const sp<GraphicBuffer>& buffer) {
+     auto* h = buffer->handle;
+     if (!h || h->numInts < 0 || h->numInts > 128 || h->version != sizeof(native_handle_t) ||
+@@ -411,9 +429,9 @@ const CrosHandle* handle(const sp<GraphicBuffer>& buffer) {
+         c->height != buffer->getHeight() || c->modifier == UINT64_MAX ||
+         (c->usage & GRALLOC_USAGE_PROTECTED))
+         return nullptr;
+-    // These SDR RGB formats have the same sampling interpretation on both sides.
+-    constexpr uint32_t ar = 0x34325241, xr = 0x34325258, ab = 0x34324241, xb = 0x34324258;
+-    if (c->format != ar && c->format != xr && c->format != ab && c->format != xb) return nullptr;
++    // RGB formats with the same sampling on both sides, and two-plane
++    // YCbCr; colour descriptions say how to read the values.
++    if (!opaqueFormat(c->format) && !isYcbcr(c->format)) return nullptr;
+     return c;
+ }
+ struct Export {
+@@ -427,6 +445,12 @@ struct Export {
+     uint32_t transform, alpha, color;
+     bool opaque;
+     uint32_t format = 0;
++    // COLOR_DESCRIPTIONS: Android's dataspace in its V0 form and the static
++    // HDR metadata, which the colour description carries.
++    uint32_t dataspace = 0;
++    uint32_t metadataTypes = 0;
++    android_smpte2086_metadata smpte2086{};
++    android_cta861_3_metadata cta8613{};
+     // Buffer pixels the producer changed since its previous buffer; invalid
+     // when unknown or empty, which the host reads as the whole buffer.
+     Rect damage = Rect::INVALID_RECT;
+@@ -443,13 +467,40 @@ void noteComposition(const compositionengine::OutputLayer& layer, const char* re
+     if (noted.emplace(s.name, reason).second)
+         ALOGW("Droidloom composes %s: %s", s.name.c_str(), reason ? reason : "unknown");
+ }
++// Capabilities: the host shows described colour spaces, and YCbCr.
++constexpr uint32_t kColorDescriptions = 1 << 10, kYcbcr = 1 << 11;
++constexpr uint32_t kDescribe = 16, kMaxDescriptions = 64;
++// Android's legacy dataspaces in their V0 form, 0 for sRGB, UINT32_MAX when
++// the host has no name for it.
++uint32_t describedDataspace(ui::Dataspace dataspace) {
++    using D = ui::Dataspace;
++    switch (dataspace) {
++        case D::UNKNOWN:
++        case D::SRGB:
++        case D::V0_SRGB:
++            return 0;
++        case D::SRGB_LINEAR: return static_cast<uint32_t>(D::V0_SRGB_LINEAR);
++        case D::JFIF: return static_cast<uint32_t>(D::V0_JFIF);
++        case D::BT601_625: return static_cast<uint32_t>(D::V0_BT601_625);
++        case D::BT601_525: return static_cast<uint32_t>(D::V0_BT601_525);
++        case D::BT709: return static_cast<uint32_t>(D::V0_BT709);
++        default: break;
++    }
++    const auto v = static_cast<uint32_t>(dataspace);
++    // Standard up to Adobe RGB, transfer up to HLG, range up to extended.
++    if ((v & 0xffff) || (v >> 16 & 0x3f) > 11 || (v >> 22 & 0x1f) > 8 || (v >> 27 & 7) > 3 ||
++        v >> 30)
++        return UINT32_MAX;
++    return v;
++}
+ // Why a layer is composed here and not shown directly: what an app asked for
+ // that the host does not take yet. Effects apps cannot ask for (window
+ // shadows, borders, rounded corners, stretch and edge effects, post-process
+ // shaders, colour transforms, dimming) are dropped, never composed: the host
+ // draws its own windows and colour. FLAG_SECURE layers are shown as any other.
+ const char* composeReason(const surfaceflinger::frontend::LayerSnapshot& s,
+-                          const compositionengine::impl::OutputLayerCompositionState& o) {
++                          const compositionengine::impl::OutputLayerCompositionState& o,
++                          uint32_t caps) {
+     if (s.hasProtectedContent) return "protected content";
+     if (s.sidebandStream) return "sideband stream";
+     if (s.renderCommandBuffer) return "render commands";
+@@ -460,21 +511,22 @@ const char* composeReason(const surfaceflinger::frontend::LayerSnapshot& s,
+         !s.edgeExtensionEffect.hasEffect() && !s.hasBorderSettings() &&
+         !s.hasBoxShadowSettings() && !s.postProcessEffect)
+         return "dynamic HDR metadata";
+-    if (s.hdrMetadata.validTypes) return "HDR metadata";
++    // HDR10+ dynamic metadata is dropped: the static metadata describes the
++    // content, and the host maps it to the display.
++    if (!(caps & kColorDescriptions) && s.hdrMetadata.validTypes) return "HDR metadata";
+     if (s.luts || o.appLuts) return "LUTs";
+-    if (o.dataspace != ui::Dataspace::V0_SRGB && o.dataspace != ui::Dataspace::SRGB &&
+-        o.dataspace != ui::Dataspace::UNKNOWN)
+-        return "dataspace";
++    const uint32_t dataspace = describedDataspace(o.dataspace);
++    if (dataspace == UINT32_MAX || (dataspace && !(caps & kColorDescriptions))) return "dataspace";
+     if (o.overrideInfo.buffer) return "cached composition";
+     if (!std::isfinite(s.alpha) || s.alpha < 0 || s.alpha > 1) return "alpha";
+     return nullptr;
+ }
+ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint32_t width,
+-                              uint32_t height, const char** reason) {
++                              uint32_t height, uint32_t caps, const char** reason) {
+     const auto& o = layer.getState();
+     const auto& s = static_cast<const surfaceflinger::frontend::LayerSnapshot&>(
+         *layer.getLayerFE().getCompositionState());
+-    if ((*reason = composeReason(s, o))) return {};
++    if ((*reason = composeReason(s, o, caps))) return {};
+     const auto r = o.displayFrame;
+     *reason = "outside the task";
+     if (r.isEmpty() || r.left < 0 || r.top < 0 || r.right > static_cast<int32_t>(width) ||
+@@ -490,7 +542,14 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+              .transform = 0,
+              .alpha = static_cast<uint32_t>(std::round(static_cast<double>(s.alpha) * UINT32_MAX)),
+              .color = 0,
+-             .opaque = s.isOpaque};
++             .opaque = s.isOpaque,
++             .dataspace = describedDataspace(o.dataspace)};
++    if (caps & kColorDescriptions) {
++        e.metadataTypes = s.hdrMetadata.validTypes &
++                (HdrMetadata::SMPTE2086 | HdrMetadata::CTA861_3);
++        e.smpte2086 = s.hdrMetadata.smpte2086;
++        e.cta8613 = s.hdrMetadata.cta8613;
++    }
+     if (!e.buffer) {
+         *reason = "no content";
+         if (!s.fillsColor()) return {};
+@@ -504,7 +563,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+     }
+     const auto* c = handle(e.buffer);
+     *reason = "buffer format";
+-    if (!c) return {};
++    if (!c || (isYcbcr(c->format) && !(caps & kYcbcr))) return {};
+     *reason = "front buffer";
+     if (s.isFrontBuffered()) return {};
+     *reason = "unpremultiplied alpha";
+@@ -514,10 +573,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+     // An opaque Android layer may contain arbitrary bits in its alpha channel.
+     // Import the same planes and modifier as XRGB/XBGR so sampling ignores
+     // those bits. Import rejection remains an ordinary composition fallback.
+-    if (s.blendMode == hal::BlendMode::NONE) {
+-        if (e.format == 0x34325241) e.format = 0x34325258;
+-        if (e.format == 0x34324241) e.format = 0x34324258;
+-    }
++    if (s.blendMode == hal::BlendMode::NONE && !isYcbcr(e.format)) e.format = opaqueFormat(e.format);
+     const uint32_t flags = static_cast<uint32_t>(o.bufferTransform);
+     if (flags > 7) return {};
+     // Android flips before its clockwise rotation. Wayland describes the
+@@ -568,6 +624,22 @@ void droidloomSetReleaseChannel(
+ }
+ struct DroidloomLayers::Batch : SceneBatch {};
+ struct DroidloomLayers::Settle : ShapeSettle {};
++// COLOR_DESCRIPTIONS: the Describe payload under each ID (1 to 64), whether
++// the host has it, and the last frame that used it.
++struct DroidloomLayers::Descriptions {
++    struct Entry {
++        std::vector<uint8_t> payload;
++        bool sent = false;
++        uint64_t used = 0;
++    };
++    std::array<Entry, kMaxDescriptions + 1> entries;
++    // IDs the host's current scene names; never replaced while shown.
++    std::set<uint32_t> shown;
++    uint64_t serial = 0;
++    bool noted = false;
++    bool assign(std::vector<Export>& exports);
++    void markShown(const std::vector<Export>& exports);
++};
+ struct DroidloomLayers::State {
+     std::mutex mutex;
+     std::condition_variable completed;
+@@ -612,7 +684,8 @@ sp<Fence> mergeDroidloomReleaseFence(const ReleaseCallbackId& id, sp<Fence> fenc
+ }
+ DroidloomLayers::DroidloomLayers(base::unique_fd requests, base::unique_fd events, std::function<void()> repaint)
+     : mRepaint(repaint), mState(std::make_shared<State>()), mRequests(std::move(requests)),
+-      mBatch(std::make_unique<Batch>()), mSettle(std::make_unique<Settle>()) {
++      mBatch(std::make_unique<Batch>()), mSettle(std::make_unique<Settle>()),
++      mDescriptions(std::make_unique<Descriptions>()) {
+     std::thread([state = mState, events = std::move(events), repaint = std::move(repaint)] {
+         const auto wakeWork = [&] {
+             state->workRevision.fetch_add(1, std::memory_order_release);
+@@ -823,12 +896,14 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             return false;
+         }
+     }
++    std::array<uint32_t, 4> config;
++    if (!configuration(mRequests.get(), mState->config, mSubscribed, width, height, &config)) return false;
+     std::vector<Export> exports;
+     std::set<uint64_t> buffers;
+     for (auto* layer : output.getOutputLayersOrderedByZ()) {
+         if (layer->getState().visibleRegion.isEmpty()) continue;
+         const char* reason = nullptr;
+-        auto e = prepare(*layer, width, height, &reason);
++        auto e = prepare(*layer, width, height, config[0], &reason);
+         if (!e) {
+             noteComposition(*layer, reason);
+             return false;
+@@ -844,8 +919,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         exports.push_back(std::move(*e));
+     }
+     if (exports.empty() || mNextTicket > UINT64_MAX - exports.size()) return false;
+-    std::array<uint32_t, 4> config;
+-    if (!configuration(mRequests.get(), mState->config, mSubscribed, width, height, &config)) return false;
++    if (!mDescriptions->assign(exports)) return false;
+     const bool frameLanes = (config[0] & kFrameLanes) != 0;
+     {
+         // A lane ends with its layer, its format, or its app's return here.
+@@ -882,6 +956,9 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             const auto* h = handle(e.buffer);
+             const auto channel = releaseChannel(e.sequence);
+             if (!h || !channel) continue;
++            // Apps send 8-bit RGB frames on lanes; other formats stay here.
++            const uint32_t plain = opaqueFormat(h->format);
++            if (plain != fourcc("XR24") && plain != fourcc("XB24")) continue;
+             int pair[2];
+             if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return;
+             base::unique_fd host(pair[0]), app(pair[1]);
+@@ -1038,6 +1115,14 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         }
+         return false;
+     };
++    // The host learns each colour description before the first layer using it.
++    for (const auto& e : exports) {
++        if (!e.buffer || !e.color) continue;
++        auto& d = mDescriptions->entries[e.color];
++        if (d.sent) continue;
++        if (!send(mRequests.get(), kDescribe, d.payload)) return reject();
++        d.sent = true;
++    }
+     const bool batched = (config[0] & (4 | 8 | 16 | 64)) == (4 | 8 | 16 | 64);
+     // LAYER_DAMAGE: each record also names the read its damage is relative to.
+     const bool layerDamage = (config[0] & 256) != 0;
+@@ -1159,6 +1244,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         if (id == 1 && batched) ALOGI("Droidloom scene batches enabled (16 layers / 4 fences per packet)");
+         mLayers = std::move(next);
+         mScene = std::move(scene);
++        mDescriptions->markShown(exports);
+         if (frameLanes && settled) grantLanes();
+         return true;
+     }
+@@ -1177,7 +1263,80 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     }
+     mLayers = std::move(next);
+     mScene = std::move(scene);
++    mDescriptions->markShown(exports);
+     if (frameLanes && settled) grantLanes();
+     return true;
+ }
++
++// Give each exported layer whose colour is not plain sRGB a description ID;
++// false when the host's IDs run out.
++bool DroidloomLayers::Descriptions::assign(std::vector<Export>& exports) {
++    if (++serial == 0) {
++        for (auto& d : entries) d.used = 0;
++        ++serial;
++    }
++    for (auto& e : exports) {
++        if (!e.buffer) continue;
++        const bool ycbcr = isYcbcr(e.format);
++        // sRGB RGB needs none; YCbCr always carries its matrix and range.
++        if (!e.dataspace && !e.metadataTypes && !ycbcr) continue;
++        std::vector<uint8_t> p;
++        const auto& m = e.smpte2086;
++        const bool mastering = e.metadataTypes & HdrMetadata::SMPTE2086;
++        const bool light = e.metadataTypes & HdrMetadata::CTA861_3;
++        put32(p, 0);
++        put32(p, e.dataspace);
++        put32(p, (mastering ? 1 : 0) | (light ? 2 : 0));
++        const auto millionths = [](float v) {
++            return std::isfinite(v) ? static_cast<uint32_t>(static_cast<int32_t>(
++                                              std::round(std::clamp(v, -2.0f, 2.0f) * 1e6f)))
++                                    : 0;
++        };
++        const auto units = [](float v, float scale) {
++            return std::isfinite(v) ? static_cast<uint32_t>(
++                                              std::round(std::clamp(v * scale, 0.0f, 1e9f)))
++                                    : 0;
++        };
++        for (float v : {m.displayPrimaryRed.x, m.displayPrimaryRed.y, m.displayPrimaryGreen.x,
++                        m.displayPrimaryGreen.y, m.displayPrimaryBlue.x, m.displayPrimaryBlue.y,
++                        m.whitePoint.x, m.whitePoint.y})
++            put32(p, mastering ? millionths(v) : 0);
++        put32(p, mastering ? units(m.minLuminance, 1e4f) : 0);
++        put32(p, mastering ? units(m.maxLuminance, 1) : 0);
++        put32(p, light ? units(e.cta8613.maxContentLightLevel, 1) : 0);
++        put32(p, light ? units(e.cta8613.maxFrameAverageLightLevel, 1) : 0);
++        // The same description keeps its ID; a new one takes a free ID or the
++        // least recently used one no shown or current layer names.
++        uint32_t id = 0, oldest = 0;
++        for (uint32_t i = 1; i <= kMaxDescriptions; i++) {
++            const auto& d = entries[i];
++            if (!d.payload.empty() && std::equal(d.payload.begin() + 4, d.payload.end(),
++                                                 p.begin() + 4, p.end())) {
++                id = i;
++                break;
++            }
++            if (d.used == serial || shown.contains(i)) continue;
++            if (!oldest || d.used < entries[oldest].used) oldest = i;
++        }
++        if (!id) {
++            if (!oldest) {
++                ALOGW_IF(!noted, "Droidloom composes: too many colour descriptions");
++                noted = true;
++                return false;
++            }
++            id = oldest;
++            std::memcpy(p.data(), &id, sizeof(id));
++            entries[id] = {std::move(p), false, 0};
++        }
++        entries[id].used = serial;
++        e.color = id;
++    }
++    return true;
++}
++
++void DroidloomLayers::Descriptions::markShown(const std::vector<Export>& exports) {
++    shown.clear();
++    for (const auto& e : exports)
++        if (e.buffer && e.color) shown.insert(e.color);
++}
+ }  // namespace android
+diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
+index 9e7fc21..fe40d2b 100644
+--- a/services/surfaceflinger/DroidloomLayers.h
++++ b/services/surfaceflinger/DroidloomLayers.h
+@@ -87,6 +87,8 @@ class DroidloomLayers {
+     std::unique_ptr<Batch> mBatch;
+     struct Settle;
+     std::unique_ptr<Settle> mSettle;
++    struct Descriptions;
++    std::unique_ptr<Descriptions> mDescriptions;
+     struct Cached {
+         sp<GraphicBuffer> buffer;
+         uint32_t format;

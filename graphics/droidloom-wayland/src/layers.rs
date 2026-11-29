@@ -104,6 +104,7 @@ struct View {
     content: Option<Content>,
     solid: Option<(u32, wl_buffer::WlBuffer)>,
     geometry: Option<Geometry>,
+    colour: colour::ViewColour,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +186,7 @@ impl View {
             self.role.set_position(0, 0);
             self.surface.set_opaque_region(None);
             self.geometry = None;
+            self.colour.clear_representation();
             self.surface.attach(Some(clear), 0, 0);
             self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
             self.surface.commit();
@@ -408,6 +410,9 @@ pub(super) struct Stream {
     last_lane_buffer: u64,
     /// The lane frames a submitted scene carries: their layers and releases.
     lane_frames: Vec<(u64, AppRelease)>,
+    /// `COLOR_DESCRIPTIONS`: each ID's description, and the last serial given.
+    pub(super) descriptions: BTreeMap<u32, colour::Described>,
+    description_serial: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -460,6 +465,31 @@ impl Stream {
             reported,
         });
         self.waiting = Some(commit);
+    }
+
+    /// A colour description is being built: later records may name it.
+    fn describing(&self) -> bool {
+        self.descriptions.values().any(|d| d.ready.is_none())
+    }
+
+    /// Whether the compositor took the colour of every buffer layer staged.
+    fn colours_ready(&self, colour: &colour::Colour) -> bool {
+        self.staged.layers().iter().all(|(l, _)| {
+            if l.buffer == 0 {
+                return true;
+            }
+            let described = self.descriptions.get(&l.color);
+            if l.color != 0 && described.is_none_or(|d| d.ready != Some(true)) {
+                return false;
+            }
+            self.buffers.get(&l.buffer).is_none_or(|b| {
+                !colour::is_ycbcr(b.metadata.fourcc)
+                    || colour.takes(colour::ycbcr(
+                        described.map_or(0, |d| d.dataspace),
+                        b.metadata.height,
+                    ))
+            })
+        })
     }
 
     fn stall_deadline(&self) -> Option<Instant> {
@@ -837,7 +867,7 @@ impl App {
         let (logical_width, logical_height) = task.logical_size.unwrap_or_default();
         Some([
             if enabled {
-                wire::SUPPORTED
+                wire::SUPPORTED | self.colour.capabilities()
             } else {
                 wire::CONFIG_EVENTS
             },
@@ -894,6 +924,8 @@ impl App {
             last_lane_ticket: 0,
             last_lane_buffer: 0,
             lane_frames: Vec::new(),
+            descriptions: BTreeMap::new(),
+            description_serial: 0,
         });
         self.task_work.streams.insert(object);
         self.task_work
@@ -970,7 +1002,7 @@ impl App {
                 else {
                     break;
                 };
-                if !stream.connected || stream.imports.blocked() {
+                if !stream.connected || stream.imports.blocked() || stream.describing() {
                     break;
                 }
                 let record = match stream.requests.receive_record_into(&mut receive_buffer) {
@@ -1071,6 +1103,7 @@ impl App {
                     | Request::Abort
                     | Request::BindLane { .. }
                     | Request::RevokeLane { .. }
+                    | Request::Describe(_)
             )
         {
             return Err(PresenterError::Configuration("layer scene already waiting"));
@@ -1160,6 +1193,21 @@ impl App {
                 self.import_source(qh, stream, metadata, fds, import_attempt, false)?;
                 // Ack only after the compositor confirms import. Failure is a
                 // normal capability fallback, never a fatal Wayland error.
+            }
+            Request::Describe(d) => {
+                // Requests wait while the compositor builds it; one it cannot
+                // take makes the scenes naming it unplaceable.
+                stream.description_serial += 1;
+                let image = self.colour.create(qh, &d);
+                stream.descriptions.insert(
+                    d.id,
+                    colour::Described {
+                        ready: if image.is_some() { None } else { Some(false) },
+                        image,
+                        serial: stream.description_serial,
+                        dataspace: d.dataspace,
+                    },
+                );
             }
             Request::BindLane { layer, generation } => {
                 let mut fds = fds.into_iter();
@@ -1616,7 +1664,9 @@ impl App {
                 physical > 0 && edge * i64::from(logical) % i64::from(physical) == 0
             })
         });
+        let colours_ready = stream.colours_ready(&self.colour);
         let valid = kept
+            && colours_ready
             && !stream.staged.failed()
             && self.layer_globals.alpha.is_some()
             && task.accepts_present()
@@ -1675,7 +1725,7 @@ impl App {
             stream.staged.clear();
             // Off-grid edges or a missing alpha global refuse the arrangement
             // itself; anything else may pass with the next scene.
-            let code = if !exact_geometry || self.layer_globals.alpha.is_none() {
+            let code = if !exact_geometry || !colours_ready || self.layer_globals.alpha.is_none() {
                 wire::SCENE_UNPLACEABLE
             } else {
                 wire::SCENE_RETRY
@@ -1880,6 +1930,7 @@ impl App {
                     content: None,
                     solid: None,
                     geometry: None,
+                    colour: colour::ViewColour::default(),
                 })
             })?;
             let geometry = Geometry::new(&l, previous_id, (lw, lh), (width, height));
@@ -1950,9 +2001,15 @@ impl App {
                                 old.destroy();
                             }
                         }
+                        v.colour.set(&self.colour, qh, &v.surface, None, None);
                         v.surface.attach(v.solid.as_ref().map(|(_, b)| b), 0, 0);
                     } else {
                         let b = stream.buffers.get_mut(&l.buffer).unwrap();
+                        let described = stream.descriptions.get(&l.color).filter(|_| l.color != 0);
+                        let pair = colour::is_ycbcr(b.metadata.fourcc).then(|| {
+                            colour::ycbcr(described.map_or(0, |d| d.dataspace), b.metadata.height)
+                        });
+                        v.colour.set(&self.colour, qh, &v.surface, described, pair);
                         if new_read {
                             // A read still in flight keeps its lane, such as one
                             // whose view the compositor has not released since

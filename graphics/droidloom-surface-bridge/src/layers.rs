@@ -52,6 +52,16 @@ pub const LAYER_DAMAGE: u32 = 1 << 8;
 /// the host the app's end of a frame lane (see [`crate::lane`]), and a record
 /// with `Layer::keep` keeps whatever that layer shows, lane frame or not.
 pub const FRAME_LANES: u32 = 1 << 9;
+/// The host shows buffers in any colour space it is told (`Describe`): wide
+/// gamut, HDR transfer functions and HDR metadata. A buffer layer's `color`
+/// then names its description, 0 for sRGB. Offered only when the compositor
+/// takes parametric colour descriptions.
+pub const COLOR_DESCRIPTIONS: u32 = 1 << 10;
+/// With `COLOR_DESCRIPTIONS`: the host also shows two-plane YCbCr buffers
+/// (NV12, P010) with the matrix and range their description names.
+pub const YCBCR: u32 = 1 << 11;
+/// Colour descriptions one stream holds; a new one under a used ID replaces it.
+pub const MAX_DESCRIPTIONS: u32 = 64;
 
 /// Last published task configuration: capabilities, configure serial, physical
 /// and logical size. Revision also orders changes to visibility and
@@ -139,7 +149,8 @@ pub struct Layer {
     pub alpha: u32,
     /// Proven full opaque coverage of this layer.
     pub opaque: bool,
-    /// Premultiplied ARGB value for a solid layer.
+    /// Premultiplied ARGB value for a solid layer. For a buffer layer with
+    /// `COLOR_DESCRIPTIONS`, the colour description of its pixels, 0 for sRGB.
     pub color: u32,
     /// What changed since an earlier read of this layer: that read's ticket,
     /// and left, top, width and height in buffer pixels. `None`: the whole
@@ -202,9 +213,26 @@ impl Layer {
     }
 }
 
+/// The colour space of a layer's pixels (`COLOR_DESCRIPTIONS`), in the
+/// compositor protocol's units.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Description {
+    /// 1 to `MAX_DESCRIPTIONS`.
+    pub id: u32,
+    /// Android's dataspace: standard, transfer and range.
+    pub dataspace: u32,
+    /// SMPTE ST 2086 mastering display: red, green, blue and white x and y in
+    /// millionths, minimum luminance in 0.0001 cd/m², maximum in cd/m².
+    pub mastering: Option<([i32; 8], u32, u32)>,
+    /// CTA-861.3 maximum content and frame-average light levels, in cd/m².
+    pub light: Option<(u32, u32)>,
+}
+
 /// One request. Stage never changes visible state; Commit validates the whole scene.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Request {
+    /// Name a colour space for later layers (`COLOR_DESCRIPTIONS`), no reply.
+    Describe(Description),
     /// Query capabilities and current task configure.
     Config,
     /// Subscribe to configuration events; initial revisioned snapshot is replied
@@ -662,6 +690,24 @@ pub fn decode(bytes: &[u8], descriptors: usize) -> Result<Request, WireError> {
             })
         }
         6 if p.is_empty() && descriptors == 0 => Ok(Request::Abort),
+        16 if p.len() == 60 && descriptors == 0 => {
+            let id = read_u32(p, 0)?;
+            let flags = read_u32(p, 8)?;
+            if id == 0 || id > MAX_DESCRIPTIONS || flags > 3 {
+                return Err(WireError::Field);
+            }
+            let word = |i: usize| read_u32(p, 12 + i * 4);
+            let mut primaries = [0; 8];
+            for (i, v) in primaries.iter_mut().enumerate() {
+                *v = word(i)? as i32;
+            }
+            Ok(Request::Describe(Description {
+                id,
+                dataspace: read_u32(p, 4)?,
+                mastering: (flags & 1 != 0).then_some((primaries, word(8)?, word(9)?)),
+                light: (flags & 2 != 0).then_some((word(10)?, word(11)?)),
+            }))
+        }
         opcode @ (14 | 15)
             if p.len() == 16
                 && descriptors == if opcode == 14 { 2 } else { 0 }
@@ -678,6 +724,20 @@ pub fn decode(bytes: &[u8], descriptors: usize) -> Result<Request, WireError> {
         }
         _ => Err(WireError::Length),
     }
+}
+
+/// Encode a `Describe` request, as `SurfaceFlinger` sends it.
+#[allow(clippy::cast_sign_loss)] // Primaries travel as their two's complement.
+pub fn describe(d: &Description) -> Vec<u8> {
+    let (primaries, min, max) = d.mastering.unwrap_or_default();
+    let (cll, fall) = d.light.unwrap_or_default();
+    let flags = u32::from(d.mastering.is_some()) | u32::from(d.light.is_some()) << 1;
+    let mut words = vec![d.id, d.dataspace, flags];
+    words.extend(primaries.iter().map(|v| *v as u32));
+    words.extend([min, max, cll, fall]);
+    let mut bytes = response(16, &words);
+    bytes[4..8].copy_from_slice(&16_u32.to_le_bytes());
+    bytes
 }
 
 /// Encode a small descriptor-free acknowledgement or release notification.
@@ -1455,5 +1515,35 @@ mod tests {
         assert!(decode(&p, 0).is_err());
         assert!(decode(&response(5, &[1, 800, 600, 2]), 0).is_ok());
         assert!(decode(&response(5, &[1, 800, 600]), 0).is_err());
+    }
+
+    #[test]
+    fn colour_descriptions_round_trip() {
+        let d = Description {
+            id: 3,
+            dataspace: 0x0918_0000,
+            mastering: Some((
+                [
+                    708_000, 292_000, 170_000, 797_000, 131_000, 46_000, 312_700, 329_000,
+                ],
+                50,
+                1000,
+            )),
+            light: Some((1000, 400)),
+        };
+        assert_eq!(decode(&describe(&d), 0), Ok(Request::Describe(d)));
+        let plain = Description {
+            mastering: None,
+            light: None,
+            ..d
+        };
+        assert_eq!(decode(&describe(&plain), 0), Ok(Request::Describe(plain)));
+        let mut bad = describe(&Description {
+            id: MAX_DESCRIPTIONS + 1,
+            ..plain
+        });
+        assert!(decode(&bad, 0).is_err());
+        bad = describe(&plain);
+        assert!(decode(&bad, 1).is_err());
     }
 }

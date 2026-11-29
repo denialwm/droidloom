@@ -83,6 +83,7 @@ impl Wire {
             content: None,
             solid: None,
             geometry: None,
+            colour: colour::ViewColour::default(),
         }
     }
 

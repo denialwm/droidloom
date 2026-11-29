@@ -200,15 +200,30 @@ layers directly.
 **Shown directly.** Buffers in the 32-bit RGB formats, solid colours, alpha,
 crop, scale, the eight transforms, damage, and `FLAG_SECURE` layers.
 
+**Colour (patch 0035).** When the compositor takes parametric image
+descriptions with the perceptual intent, the presenter offers
+`COLOR_DESCRIPTIONS`: SF names each distinct dataspace and static HDR metadata
+once (`Describe`, up to 64 IDs per stream, least recently used reused when no
+shown layer names it), and a buffer layer's `color` field carries its ID. The
+presenter turns each into a `wp_image_description_v1` and sets it on the
+layer's subsurface; requests wait while the compositor builds it, and one it
+refuses makes the scene unplaceable, so SF composes it. 10-bit, half-float and
+RGB565 buffers go direct with it. `YCBCR` is offered when the compositor also
+takes the BT.601, BT.709 and BT.2020 limited-range matrices
+(`wp_color_representation_v1`); NV12 and P010 buffers then go direct with the
+matrix and range of their dataspace. HDR10+ dynamic metadata is dropped.
+Frame lanes stay with 8-bit RGB layers.
+
 **What apps need that the host does not take yet.** Each goes to Denial, which
 owns colour and HDR, through its own protocols; another compositor gets what
 it supports and the rest stays composed until a renderer is needed there.
 
 | Apps ask for | Through | Goes to |
 | --- | --- | --- |
-| HDR10, HLG and wide colour: dataspaces other than sRGB, static and dynamic HDR metadata | Vulkan and EGL colour spaces, `MediaCodec`, `setDataSpace` | Denial: an image description per subsurface (colour-management protocol); Denial tone-maps |
-| `RGBA_1010102`, `RGBA_FP16`, `RGB_565` | Vulkan swapchains, EGL configs | Denial imports them as DMA-BUFs |
-| Video and camera frames, NV12 and P010 | `MediaCodec` to a `SurfaceView`, camera previews | Denial samples YCbCr directly, as for the video wallpaper |
+| HDR10, HLG and wide colour: dataspaces other than sRGB, static HDR metadata | Vulkan and EGL colour spaces, `MediaCodec`, `setDataSpace` | done: an image description per subsurface; Denial tone-maps |
+| `RGBA_1010102`, `RGBA_FP16`, `RGB_565` | Vulkan swapchains, EGL configs | done, with a description; the compositor's DMA-BUF formats decide |
+| Video and camera frames, NV12 and P010 | `MediaCodec` to a `SurfaceView`, camera previews | presenter done; Denial advertises the BT.601, BT.709 and BT.2020 matrices and honours them when sampling YCbCr |
+| HDR output from apps | Android's display HDR capabilities | the composer HAL reports the host display's HDR types, so apps choose HDR |
 | Layer edges off the host's pixel grid | fractional scale, moving scenes | Denial: subsurfaces placed in physical pixels |
 | A desired present time | Choreographer, Swappy, `eglPresentationTimeANDROID` | the presenter targets the matching grant, on lanes too |
 | LUTs | `SurfaceControl.Transaction.setLuts` (API 36) | Denial, when an app is found using them |

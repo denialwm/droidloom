@@ -5,6 +5,7 @@
 mod activation;
 mod clipboard;
 mod clock;
+mod colour;
 mod controllers;
 mod density;
 mod fence_wakeup;
@@ -375,6 +376,7 @@ fn clear_contact_state(
 struct App {
     activation: activation::Activation,
     layer_globals: layers::Globals,
+    colour: colour::Colour,
     clipboard: clipboard::Clipboard,
     clipboard_inputs: VecDeque<(TaskObjectId, InputEvent, u64)>,
     text_input: text_input::TextInput,
@@ -3725,6 +3727,7 @@ fn run() -> Result<(), PresenterError> {
             shm: globals.bind(&qh, 1..=1, ())?,
             alpha: globals.bind(&qh, 1..=1, ()).ok(),
         },
+        colour: colour::Colour::bind(&globals, &qh),
         clipboard: clipboard::Clipboard::new(
             socket_path.with_file_name("clipboard.sock"),
             &globals,
