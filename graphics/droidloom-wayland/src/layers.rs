@@ -399,7 +399,11 @@ fn lane_trace(buffer: u64, frame: u64, stage: &'static str) {
     LANE_TRACE.with(|t| {
         t.borrow_mut()
             .entry((buffer, frame))
-            .and_modify(|e| e.1 = stage)
+            .and_modify(|e| {
+                if stage != "shown" || e.1 == "queued" {
+                    e.1 = stage;
+                }
+            })
             .or_insert((Instant::now(), stage));
     });
 }
@@ -2162,6 +2166,19 @@ impl App {
                             .buffers
                             .get(&l.buffer)
                             .is_some_and(|b| b.ticket != Some(l.ticket));
+                    if let Some((_, app)) = stream.lane_frames.iter().find(|(id, _)| *id == l.id) {
+                        lane_trace(
+                            app.buffer,
+                            app.frame,
+                            if new_read {
+                                "read"
+                            } else if relabel.is_some() {
+                                "relabelled"
+                            } else {
+                                "no new read"
+                            },
+                        );
+                    }
                     if (l.buffer == 0 || new_read)
                         && let (Some(timeline), Some(grant)) = (&v.timeline, target_grant)
                     {
