@@ -844,6 +844,14 @@ impl Stream {
             }
         });
         if !held.is_empty() {
+            held += &format!(
+                "; reads {} app frames {:?}",
+                self.reads.len(),
+                self.reads
+                    .iter()
+                    .filter_map(|r| r.app.as_ref().map(|a| a.frame))
+                    .collect::<Vec<_>>()
+            );
             for (layer, lane) in &self.lanes {
                 held += &format!(
                     "; layer {layer} lane {} shown {:?} queued {:?}",
@@ -2180,7 +2188,7 @@ impl App {
                             app.buffer,
                             app.frame,
                             if new_read {
-                                "read"
+                                "new read"
                             } else if relabel.is_some() {
                                 "relabelled"
                             } else {
@@ -2314,7 +2322,7 @@ impl App {
                                     .iter()
                                     .find(|(layer, _)| *layer == l.id)
                                     .map(|(_, app)| {
-                                        lane_trace(app.buffer, app.frame, "read");
+                                        lane_trace(app.buffer, app.frame, "pushed");
                                         app.clone()
                                     }),
                                 since: Instant::now(),
