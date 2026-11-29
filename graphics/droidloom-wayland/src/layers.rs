@@ -389,35 +389,9 @@ impl FrameLane {
     }
 }
 
-thread_local! {
-    /// Probe: lane frames not yet given back, by app buffer and frame.
-    static LANE_TRACE: std::cell::RefCell<std::collections::BTreeMap<(u64, u64), (Instant, &'static str)>> =
-        Default::default();
-}
-
-fn lane_trace(buffer: u64, frame: u64, stage: &'static str) {
-    LANE_TRACE.with(|t| {
-        t.borrow_mut()
-            .entry((buffer, frame))
-            .and_modify(|e| {
-                if stage != "shown" || e.1 == "queued" {
-                    e.1 = stage;
-                }
-            })
-            .or_insert((Instant::now(), stage));
-    });
-}
-
 /// Give a lane frame back through its app's release channel. A release that
 /// cannot be sent leaves the app a buffer short: say so.
 fn send_app_release(channel: &SeqPacket, record: &[u8; 24], fences: &[BorrowedFd<'_>]) {
-    let word = |i: usize| {
-        u64::from(u32::from_le_bytes(
-            record[i * 4..i * 4 + 4].try_into().unwrap(),
-        ))
-    };
-    let key = (word(1) | word(2) << 32, word(3) | word(4) << 32);
-    LANE_TRACE.with(|t| t.borrow_mut().remove(&key));
     if let Err(error) = channel.send_record(record, fences) {
         eprintln!("Droidloom frame lane: a release did not reach its app: {error}");
     }
@@ -717,6 +691,9 @@ impl Stream {
             if let Some(app) = self.reads[index].app.clone() {
                 // A lane read goes back to the app as SurfaceFlinger would give
                 // it: in the app's release channel, with the compositor's fence.
+                // Read once: a read that ends between two looks would go
+                // without its release, and its app would be a buffer short.
+                let ended = timeline.signalled_point()? >= point;
                 if !fence_sent {
                     if let Some(fence) = timeline.try_export_release_fence(point)? {
                         send_app_release(
@@ -725,7 +702,7 @@ impl Stream {
                             &[fence.as_fd()],
                         );
                         self.reads[index].fence_sent = true;
-                    } else if timeline.signalled_point()? >= point {
+                    } else if ended {
                         send_app_release(
                             &app.channel,
                             &lane::release(app.buffer, app.frame, false, true),
@@ -734,18 +711,12 @@ impl Stream {
                         self.reads[index].fence_sent = true;
                     }
                 }
-                if timeline.signalled_point()? < point {
+                if !ended {
                     index += 1;
                     continue;
                 }
                 if source.ticket == Some(ticket) {
                     source.ticket = None;
-                }
-                if LANE_TRACE.with(|t| t.borrow().contains_key(&(app.buffer, app.frame))) {
-                    eprintln!(
-                        "probe: lane read of frame {} removed unreleased (fence_sent {fence_sent}, point {point})",
-                        app.frame
-                    );
                 }
                 self.reads.swap_remove(index);
                 continue;
@@ -753,24 +724,12 @@ impl Stream {
             if self.connected && !fence_sent {
                 if let Some(fence) = timeline.try_export_release_fence(point)? {
                     // A point exports once. Relabelled reads share it, so this
-                    // fence serves every ticket still waiting for one there:
-                    // a lane frame SurfaceFlinger kept showing goes back to
-                    // its app as well.
+                    // fence serves every ticket still waiting for one there.
                     for read in self.reads.iter_mut().filter(|r| {
                         r.buffer == buffer && r.lane == lane && r.point == point && !r.fence_sent
                     }) {
-                        match &read.app {
-                            Some(app) => {
-                                send_app_release(
-                                    &app.channel,
-                                    &lane::release(app.buffer, app.frame, true, true),
-                                    &[fence.as_fd()],
-                                );
-                            }
-                            None => self
-                                .events
-                                .send_record(&wire::release_fence(read.ticket), &[fence.as_fd()])?,
-                        }
+                        self.events
+                            .send_record(&wire::release_fence(read.ticket), &[fence.as_fd()])?;
                         read.fence_sent = true;
                     }
                 }
@@ -778,9 +737,6 @@ impl Stream {
             if timeline.signalled_point()? < point {
                 index += 1;
                 continue;
-            }
-            if self.reads[index].app.is_some() {
-                eprintln!("probe: lane read reached the SurfaceFlinger branch");
             }
             // Completion comes from the actual Wayland buffer read. Neither
             // presentation timing nor socket acknowledgements release sources.
@@ -806,7 +762,8 @@ impl Stream {
         Ok(())
     }
 
-    /// Lane frames read for more than a second, once a second.
+    /// Lane frames off screen but not released for more than a second,
+    /// once a second: the compositor still reads them, and their app waits.
     fn report_lane_holds(&mut self) -> Result<(), PresenterError> {
         if self
             .lane_hold_logged
@@ -822,36 +779,23 @@ impl Stream {
             }
             let source = &self.buffers[&read.buffer];
             let signalled = source.lanes[read.lane].sync.timeline.signalled_point()?;
-            let shown = self
+            if self
                 .views
                 .values()
-                .any(|v| v.source() == Some((read.buffer, read.ticket)));
+                .any(|v| v.source() == Some((read.buffer, read.ticket)))
+            {
+                continue;
+            }
             held += &format!(
-                " frame {} ({} ms, point {}/{}, fence {}, {})",
+                " frame {} ({} ms, point {}/{}, fence {})",
                 app.frame,
                 read.since.elapsed().as_millis(),
                 signalled,
                 read.point,
                 if read.fence_sent { "sent" } else { "not sent" },
-                if shown { "shown" } else { "not shown" },
             );
         }
-        LANE_TRACE.with(|t| {
-            for ((buffer, frame), (since, stage)) in t.borrow().iter() {
-                if since.elapsed() >= Duration::from_secs(1) {
-                    held += &format!(" trace {frame} ({buffer:#x}) {stage}");
-                }
-            }
-        });
         if !held.is_empty() {
-            held += &format!(
-                "; reads {} app frames {:?}",
-                self.reads.len(),
-                self.reads
-                    .iter()
-                    .filter_map(|r| r.app.as_ref().map(|a| a.frame))
-                    .collect::<Vec<_>>()
-            );
             for (layer, lane) in &self.lanes {
                 held += &format!(
                     "; layer {layer} lane {} shown {:?} queued {:?}",
@@ -861,7 +805,7 @@ impl Stream {
                 );
             }
             self.lane_hold_logged = Some(Instant::now());
-            eprintln!("Droidloom lane frames held over a second:{held}");
+            eprintln!("Droidloom lane frames off screen, unreleased over a second:{held}");
         }
         Ok(())
     }
@@ -1629,7 +1573,6 @@ impl App {
                             break;
                         }
                         if lane.buffers.contains_key(&frame.buffer) {
-                            lane_trace(frame.buffer, frame.frame, "queued");
                             lane.queue.push_back((frame, fence));
                         } else {
                             // Its import failed: SurfaceFlinger shows it.
@@ -1773,17 +1716,7 @@ impl App {
                 Submitted::Shown => {
                     for (i, (layer, _, frame, _)) in frames.iter().enumerate() {
                         let lane = stream.lanes.get_mut(layer).unwrap();
-                        if let Some((f, _)) = lane.queue.pop_front() {
-                            lane_trace(
-                                f.buffer,
-                                f.frame,
-                                if f.frame == frame.frame {
-                                    "shown"
-                                } else {
-                                    "popped other"
-                                },
-                            );
-                        }
+                        lane.queue.pop_front();
                         if lane.shown.is_none() {
                             stream
                                 .events
@@ -2183,19 +2116,6 @@ impl App {
                             .buffers
                             .get(&l.buffer)
                             .is_some_and(|b| b.ticket != Some(l.ticket));
-                    if let Some((_, app)) = stream.lane_frames.iter().find(|(id, _)| *id == l.id) {
-                        lane_trace(
-                            app.buffer,
-                            app.frame,
-                            if new_read {
-                                "new read"
-                            } else if relabel.is_some() {
-                                "relabelled"
-                            } else {
-                                "no new read"
-                            },
-                        );
-                    }
                     if (l.buffer == 0 || new_read)
                         && let (Some(timeline), Some(grant)) = (&v.timeline, target_grant)
                     {
@@ -2321,10 +2241,7 @@ impl App {
                                     .lane_frames
                                     .iter()
                                     .find(|(layer, _)| *layer == l.id)
-                                    .map(|(_, app)| {
-                                        lane_trace(app.buffer, app.frame, "pushed");
-                                        app.clone()
-                                    }),
+                                    .map(|(_, app)| app.clone()),
                                 since: Instant::now(),
                             });
                         } else if let Some(held) = relabel {
