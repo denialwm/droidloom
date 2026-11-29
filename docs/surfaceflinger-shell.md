@@ -105,7 +105,10 @@ gone on a lane; SF then waits twice as long before offering that layer
 another, up to 16 s.
 
 The first lane frame waits, up to 100 ms, until no frame is on its way to SF,
-so the presenter never receives an older SF frame after a lane frame.
+so the presenter never receives an older SF frame after a lane frame. Frames
+the app queues meanwhile wait with it, and all go on the lane when the wait
+ends: one left waiting would hold its buffer until a newer frame, which never
+comes once the app has run out of buffers.
 
 App to host, each record `DLN1`, opcode, payload size, descriptor count
 ([lane codec](../graphics/droidloom-surface-bridge/src/lane.rs)):
