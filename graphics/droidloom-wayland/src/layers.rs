@@ -389,9 +389,31 @@ impl FrameLane {
     }
 }
 
+thread_local! {
+    /// Probe: lane frames not yet given back, by app buffer and frame.
+    static LANE_TRACE: std::cell::RefCell<std::collections::BTreeMap<(u64, u64), (Instant, &'static str)>> =
+        Default::default();
+}
+
+fn lane_trace(buffer: u64, frame: u64, stage: &'static str) {
+    LANE_TRACE.with(|t| {
+        t.borrow_mut()
+            .entry((buffer, frame))
+            .and_modify(|e| e.1 = stage)
+            .or_insert((Instant::now(), stage));
+    });
+}
+
 /// Give a lane frame back through its app's release channel. A release that
 /// cannot be sent leaves the app a buffer short: say so.
 fn send_app_release(channel: &SeqPacket, record: &[u8; 24], fences: &[BorrowedFd<'_>]) {
+    let word = |i: usize| {
+        u64::from(u32::from_le_bytes(
+            record[i * 4..i * 4 + 4].try_into().unwrap(),
+        ))
+    };
+    let key = (word(1) | word(2) << 32, word(3) | word(4) << 32);
+    LANE_TRACE.with(|t| t.borrow_mut().remove(&key));
     if let Err(error) = channel.send_record(record, fences) {
         eprintln!("Droidloom frame lane: a release did not reach its app: {error}");
     }
@@ -801,6 +823,13 @@ impl Stream {
                 if shown { "shown" } else { "not shown" },
             );
         }
+        LANE_TRACE.with(|t| {
+            for ((buffer, frame), (since, stage)) in t.borrow().iter() {
+                if since.elapsed() >= Duration::from_secs(1) {
+                    held += &format!(" trace {frame} ({buffer:#x}) {stage}");
+                }
+            }
+        });
         if !held.is_empty() {
             for (layer, lane) in &self.lanes {
                 held += &format!(
@@ -1579,6 +1608,7 @@ impl App {
                             break;
                         }
                         if lane.buffers.contains_key(&frame.buffer) {
+                            lane_trace(frame.buffer, frame.frame, "queued");
                             lane.queue.push_back((frame, fence));
                         } else {
                             // Its import failed: SurfaceFlinger shows it.
@@ -1722,7 +1752,17 @@ impl App {
                 Submitted::Shown => {
                     for (i, (layer, _, frame, _)) in frames.iter().enumerate() {
                         let lane = stream.lanes.get_mut(layer).unwrap();
-                        lane.queue.pop_front();
+                        if let Some((f, _)) = lane.queue.pop_front() {
+                            lane_trace(
+                                f.buffer,
+                                f.frame,
+                                if f.frame == frame.frame {
+                                    "shown"
+                                } else {
+                                    "popped other"
+                                },
+                            );
+                        }
                         if lane.shown.is_none() {
                             stream
                                 .events
@@ -2247,7 +2287,10 @@ impl App {
                                     .lane_frames
                                     .iter()
                                     .find(|(layer, _)| *layer == l.id)
-                                    .map(|(_, app)| app.clone()),
+                                    .map(|(_, app)| {
+                                        lane_trace(app.buffer, app.frame, "read");
+                                        app.clone()
+                                    }),
                                 since: Instant::now(),
                             });
                         } else if let Some(held) = relabel {
