@@ -210,7 +210,7 @@ layer's subsurface; requests wait while the compositor builds it, and one it
 refuses makes the scene unplaceable, so SF composes it. 10-bit, half-float and
 RGB565 buffers go direct with it. `YCBCR` is offered when the compositor also
 takes the BT.601, BT.709 and BT.2020 limited-range matrices
-(`wp_color_representation_v1`); NV12 and P010 buffers then go direct with the
+(`wp_color_representation_v1`); NV12, P010 and YV12 buffers then go direct with the
 matrix and range of their dataspace. HDR10+ dynamic metadata is dropped.
 Frame lanes stay with 8-bit RGB layers.
 

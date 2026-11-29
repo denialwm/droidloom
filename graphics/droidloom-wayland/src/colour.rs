@@ -98,9 +98,18 @@ pub(super) fn ycbcr(dataspace: u32, height: u32) -> (u32, u32) {
     (coefficients, range)
 }
 
-/// Two-plane YCbCr formats: NV12 and P010.
+/// YCbCr formats: two-plane NV12 and P010, three-plane YV12.
 pub(super) fn is_ycbcr(fourcc: u32) -> bool {
-    fourcc == u32::from_le_bytes(*b"NV12") || fourcc == u32::from_le_bytes(*b"P010")
+    [*b"NV12", *b"P010", *b"YV12"]
+        .iter()
+        .any(|code| fourcc == u32::from_le_bytes(*code))
+}
+
+/// A description that names no colour space: an unspecified dataspace
+/// without HDR metadata, which only carries a YCbCr matrix. The surface
+/// then gets none, and the compositor shows it as sRGB.
+pub(super) fn unspecified(d: &Description) -> bool {
+    d.dataspace >> 16 & 0x7ff == 0 && d.mastering.is_none() && d.light.is_none()
 }
 
 fn value<T: Into<u32>>(v: WEnum<T>) -> u32 {
@@ -427,6 +436,7 @@ mod tests {
         assert_eq!(ycbcr(0, 480), (BT601, LIMITED));
         assert_eq!(ycbcr(0, 1080), (BT709, LIMITED));
         assert!(is_ycbcr(0x3231_564e));
+        assert!(is_ycbcr(u32::from_le_bytes(*b"YV12")));
         assert!(!is_ycbcr(0x3432_5258));
     }
 }

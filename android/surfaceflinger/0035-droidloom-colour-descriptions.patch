@@ -1,7 +1,7 @@
 Subject: [PATCH] Droidloom: describe wide colour, HDR and YCbCr layers to the host
 
 Layers in a colour space other than sRGB, with static HDR metadata, or in
-10-bit, half-float, RGB565 or two-plane YCbCr buffers made SurfaceFlinger
+10-bit, half-float, RGB565 or YCbCr (NV12, P010, YV12) buffers made SurfaceFlinger
 compose the task. When the host offers COLOR_DESCRIPTIONS they go direct:
 each distinct dataspace and metadata becomes a colour description (Describe,
 opcode 16, up to 64 per stream), sent before the first layer naming it,
@@ -15,10 +15,10 @@ least recently used first; when all are in use the scene is composed.
 Frame lanes stay with 8-bit RGB layers.
 
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index f08f36f..4927dd3 100644
+index f08f36f..2ef7920 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
-@@ -398,6 +398,24 @@ struct CrosHandle : native_handle_t {
+@@ -398,6 +398,29 @@ struct CrosHandle : native_handle_t {
      uint32_t planes;
      uint64_t reservedSize, totalSize;
  } __attribute__((packed));
@@ -26,8 +26,13 @@ index f08f36f..4927dd3 100644
 +    return static_cast<uint32_t>(s[0]) | static_cast<uint32_t>(s[1]) << 8 |
 +            static_cast<uint32_t>(s[2]) << 16 | static_cast<uint32_t>(s[3]) << 24;
 +}
++// minigbm's own code for Android's YV12, whose chroma rows are 16-byte
++// aligned; its planes are those of DRM's YVU420 with explicit strides.
++constexpr uint32_t kYv12Android = fourcc("9997");
++// YCbCr formats the host takes: two-plane NV12 and P010, three-plane YV12.
 +bool isYcbcr(uint32_t format) {
-+    return format == fourcc("NV12") || format == fourcc("P010");
++    return format == fourcc("NV12") || format == fourcc("P010") || format == fourcc("YV12") ||
++            format == kYv12Android;
 +}
 +// The format without alpha that shares an RGB format's layout, the format
 +// itself when it has no alpha, or 0 when it is no RGB format the host takes.
@@ -43,7 +48,7 @@ index f08f36f..4927dd3 100644
  const CrosHandle* handle(const sp<GraphicBuffer>& buffer) {
      auto* h = buffer->handle;
      if (!h || h->numInts < 0 || h->numInts > 128 || h->version != sizeof(native_handle_t) ||
-@@ -411,9 +429,9 @@ const CrosHandle* handle(const sp<GraphicBuffer>& buffer) {
+@@ -411,9 +434,9 @@ const CrosHandle* handle(const sp<GraphicBuffer>& buffer) {
          c->height != buffer->getHeight() || c->modifier == UINT64_MAX ||
          (c->usage & GRALLOC_USAGE_PROTECTED))
          return nullptr;
@@ -56,7 +61,7 @@ index f08f36f..4927dd3 100644
      return c;
  }
  struct Export {
-@@ -427,6 +445,12 @@ struct Export {
+@@ -427,6 +450,12 @@ struct Export {
      uint32_t transform, alpha, color;
      bool opaque;
      uint32_t format = 0;
@@ -69,7 +74,7 @@ index f08f36f..4927dd3 100644
      // Buffer pixels the producer changed since its previous buffer; invalid
      // when unknown or empty, which the host reads as the whole buffer.
      Rect damage = Rect::INVALID_RECT;
-@@ -443,13 +467,40 @@ void noteComposition(const compositionengine::OutputLayer& layer, const char* re
+@@ -443,13 +472,40 @@ void noteComposition(const compositionengine::OutputLayer& layer, const char* re
      if (noted.emplace(s.name, reason).second)
          ALOGW("Droidloom composes %s: %s", s.name.c_str(), reason ? reason : "unknown");
  }
@@ -111,7 +116,7 @@ index f08f36f..4927dd3 100644
      if (s.hasProtectedContent) return "protected content";
      if (s.sidebandStream) return "sideband stream";
      if (s.renderCommandBuffer) return "render commands";
-@@ -460,21 +511,22 @@ const char* composeReason(const surfaceflinger::frontend::LayerSnapshot& s,
+@@ -460,21 +516,22 @@ const char* composeReason(const surfaceflinger::frontend::LayerSnapshot& s,
          !s.edgeExtensionEffect.hasEffect() && !s.hasBorderSettings() &&
          !s.hasBoxShadowSettings() && !s.postProcessEffect)
          return "dynamic HDR metadata";
@@ -140,7 +145,7 @@ index f08f36f..4927dd3 100644
      const auto r = o.displayFrame;
      *reason = "outside the task";
      if (r.isEmpty() || r.left < 0 || r.top < 0 || r.right > static_cast<int32_t>(width) ||
-@@ -490,7 +542,14 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+@@ -490,7 +547,14 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
               .transform = 0,
               .alpha = static_cast<uint32_t>(std::round(static_cast<double>(s.alpha) * UINT32_MAX)),
               .color = 0,
@@ -156,7 +161,7 @@ index f08f36f..4927dd3 100644
      if (!e.buffer) {
          *reason = "no content";
          if (!s.fillsColor()) return {};
-@@ -504,7 +563,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+@@ -504,20 +568,17 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
      }
      const auto* c = handle(e.buffer);
      *reason = "buffer format";
@@ -165,7 +170,10 @@ index f08f36f..4927dd3 100644
      *reason = "front buffer";
      if (s.isFrontBuffered()) return {};
      *reason = "unpremultiplied alpha";
-@@ -514,10 +573,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+     if (s.blendMode != hal::BlendMode::NONE && !s.premultipliedAlpha && !s.contentOpaque) return {};
+     *reason = "buffer transform";
+-    e.format = c->format;
++    e.format = c->format == kYv12Android ? fourcc("YV12") : c->format;
      // An opaque Android layer may contain arbitrary bits in its alpha channel.
      // Import the same planes and modifier as XRGB/XBGR so sampling ignores
      // those bits. Import rejection remains an ordinary composition fallback.
@@ -177,7 +185,7 @@ index f08f36f..4927dd3 100644
      const uint32_t flags = static_cast<uint32_t>(o.bufferTransform);
      if (flags > 7) return {};
      // Android flips before its clockwise rotation. Wayland describes the
-@@ -568,6 +624,22 @@ void droidloomSetReleaseChannel(
+@@ -568,6 +629,22 @@ void droidloomSetReleaseChannel(
  }
  struct DroidloomLayers::Batch : SceneBatch {};
  struct DroidloomLayers::Settle : ShapeSettle {};
@@ -200,7 +208,7 @@ index f08f36f..4927dd3 100644
  struct DroidloomLayers::State {
      std::mutex mutex;
      std::condition_variable completed;
-@@ -612,7 +684,8 @@ sp<Fence> mergeDroidloomReleaseFence(const ReleaseCallbackId& id, sp<Fence> fenc
+@@ -612,7 +689,8 @@ sp<Fence> mergeDroidloomReleaseFence(const ReleaseCallbackId& id, sp<Fence> fenc
  }
  DroidloomLayers::DroidloomLayers(base::unique_fd requests, base::unique_fd events, std::function<void()> repaint)
      : mRepaint(repaint), mState(std::make_shared<State>()), mRequests(std::move(requests)),
@@ -210,7 +218,7 @@ index f08f36f..4927dd3 100644
      std::thread([state = mState, events = std::move(events), repaint = std::move(repaint)] {
          const auto wakeWork = [&] {
              state->workRevision.fetch_add(1, std::memory_order_release);
-@@ -823,12 +896,14 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -823,12 +901,14 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
              return false;
          }
      }
@@ -226,7 +234,7 @@ index f08f36f..4927dd3 100644
          if (!e) {
              noteComposition(*layer, reason);
              return false;
-@@ -844,8 +919,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -844,8 +924,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
          exports.push_back(std::move(*e));
      }
      if (exports.empty() || mNextTicket > UINT64_MAX - exports.size()) return false;
@@ -236,7 +244,7 @@ index f08f36f..4927dd3 100644
      const bool frameLanes = (config[0] & kFrameLanes) != 0;
      {
          // A lane ends with its layer, its format, or its app's return here.
-@@ -882,6 +956,9 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -882,6 +961,9 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
              const auto* h = handle(e.buffer);
              const auto channel = releaseChannel(e.sequence);
              if (!h || !channel) continue;
@@ -246,7 +254,7 @@ index f08f36f..4927dd3 100644
              int pair[2];
              if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return;
              base::unique_fd host(pair[0]), app(pair[1]);
-@@ -1038,6 +1115,14 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -1038,6 +1120,14 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
          }
          return false;
      };
@@ -261,7 +269,7 @@ index f08f36f..4927dd3 100644
      const bool batched = (config[0] & (4 | 8 | 16 | 64)) == (4 | 8 | 16 | 64);
      // LAYER_DAMAGE: each record also names the read its damage is relative to.
      const bool layerDamage = (config[0] & 256) != 0;
-@@ -1159,6 +1244,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -1159,6 +1249,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
          if (id == 1 && batched) ALOGI("Droidloom scene batches enabled (16 layers / 4 fences per packet)");
          mLayers = std::move(next);
          mScene = std::move(scene);
@@ -269,7 +277,7 @@ index f08f36f..4927dd3 100644
          if (frameLanes && settled) grantLanes();
          return true;
      }
-@@ -1177,7 +1263,80 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -1177,7 +1268,80 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
      }
      mLayers = std::move(next);
      mScene = std::move(scene);

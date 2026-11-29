@@ -1198,11 +1198,18 @@ impl App {
                 // Requests wait while the compositor builds it; one it cannot
                 // take makes the scenes naming it unplaceable.
                 stream.description_serial += 1;
-                let image = self.colour.create(qh, &d);
+                let unspecified = colour::unspecified(&d);
+                let image = (!unspecified).then(|| self.colour.create(qh, &d)).flatten();
                 stream.descriptions.insert(
                     d.id,
                     colour::Described {
-                        ready: if image.is_some() { None } else { Some(false) },
+                        ready: if unspecified {
+                            Some(true)
+                        } else if image.is_some() {
+                            None
+                        } else {
+                            Some(false)
+                        },
                         image,
                         serial: stream.description_serial,
                         dataspace: d.dataspace,
