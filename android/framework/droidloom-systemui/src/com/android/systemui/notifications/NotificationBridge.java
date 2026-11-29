@@ -317,7 +317,7 @@ public final class NotificationBridge extends NotificationListenerService implem
                 int index=Integer.parseInt(action.substring(7));
                 if(index>=0 && index<n.actions.length && n.actions[index].getRemoteInputs()==null) intent=n.actions[index].actionIntent;
             }
-            ActivityOptions options=ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+            ActivityOptions options=ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
             if(intent==null) {
                 Intent launch=action.equals("default")?launchIntent(entry.sbn):null;
                 if(launch!=null) context.startActivityAsUser(launch,options.toBundle(),entry.sbn.getUser());

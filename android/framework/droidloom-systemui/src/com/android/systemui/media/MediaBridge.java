@@ -356,7 +356,7 @@ public final class MediaBridge implements AutoCloseable {
 
     private void raise(MediaController controller) throws Exception {
         ActivityOptions options = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
-                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
         PendingIntent activity = controller.getSessionActivity();
         if (activity != null) { activity.send(context, 0, null, null, null, null, options.toBundle()); return; }
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(controller.getPackageName());
