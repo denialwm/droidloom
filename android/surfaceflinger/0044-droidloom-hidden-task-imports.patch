@@ -1,0 +1,154 @@
+Subject: [PATCH] Droidloom: a hidden task lets go of the buffers its app freed
+
+A task's layer stream trimmed its host imports only when it sent a scene.
+A task that shows nothing sends none, so the buffers its app freed after
+it went to the background stayed imported here and in the host: YouTube
+Music hidden kept four window buffers and nine video buffers, 130 MiB.
+Such a task now retires them in the task pass of every composition,
+keeping the imports of its last scene, and an app's uncache starts one.
+
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index fee1adc..7a09ee2 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -890,6 +890,36 @@ bool DroidloomLayers::present(compositionengine::Output& output, uint32_t width,
+     return accepted;
+ }
+ 
++bool DroidloomLayers::retireImport(uint64_t buffer) {
++    {
++        std::lock_guard lock(mState->mutex);
++        const auto status = mState->imports.status(buffer);
++        if (status == ImportQueue::Status::Pending) return false;
++        // A failed import has no host allocation to unregister. Retain its
++        // failure until eviction to avoid retrying it on every frame.
++        if (status == ImportQueue::Status::Failed) return mState->imports.forget(buffer);
++    }
++    std::vector<uint8_t> p;
++    put64(p, buffer);
++    if (!transact(3, p)) return false;
++    std::lock_guard lock(mState->mutex);
++    return mState->imports.forget(buffer);
++}
++
++void DroidloomLayers::retireFreedImports() {
++    if (mBuffers.empty()) return;
++    const size_t before = mBuffers.size();
++    const bool retry = trimDroidloomImports(mBuffers, mSceneImports,
++                                            [&](uint64_t buffer) { return retireImport(buffer); });
++    if (mBuffers.size() != before) {
++        ALOGI("Droidloom layers: retired %zu imports their producers freed while nothing showed",
++              before - mBuffers.size());
++    }
++    // A host read still holding one wakes the task again when it ends.
++    std::lock_guard lock(mState->mutex);
++    mState->retryOnRelease |= retry;
++}
++
+ uint64_t DroidloomLayers::workRevision() const {
+     return mState->workRevision.load(std::memory_order_acquire);
+ }
+@@ -1024,21 +1054,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+              static_cast<uint64_t>(e.opaque), e.format});
+     }
+     const bool asyncImports = (config[0] & 32) != 0;
+-    const auto retire = [&](uint64_t buffer) {
+-        {
+-            std::lock_guard lock(mState->mutex);
+-            const auto status = mState->imports.status(buffer);
+-            if (status == ImportQueue::Status::Pending) return false;
+-            // A failed import has no host allocation to unregister. Retain its
+-            // failure until eviction to avoid retrying it on every frame.
+-            if (status == ImportQueue::Status::Failed) return mState->imports.forget(buffer);
+-        }
+-        std::vector<uint8_t> p;
+-        put64(p, buffer);
+-        if (!transact(3, p)) return false;
+-        std::lock_guard lock(mState->mutex);
+-        return mState->imports.forget(buffer);
+-    };
++    const auto retire = [&](uint64_t buffer) { return retireImport(buffer); };
+     std::map<uint64_t, DroidloomImportUse> currentImports;
+     for (const auto& e : exports) {
+         if (!e.buffer) continue;
+@@ -1048,6 +1064,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+                                DroidloomImportUse{e.id, h->width, h->height, e.format});
+     }
+     mRetireOnRelease = trimDroidloomImports(mBuffers, currentImports, retire);
++    mSceneImports = std::move(currentImports);
+     // Composed frames count toward settling too.
+     const bool settled = mSettle->settled(sceneShape(scene), systemTime(SYSTEM_TIME_MONOTONIC));
+     // Compose a scene the host cannot place without asking it: asking costs a
+diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
+index 9df5109..2d41016 100644
+--- a/services/surfaceflinger/DroidloomLayers.h
++++ b/services/surfaceflinger/DroidloomLayers.h
+@@ -42,8 +42,15 @@ class DroidloomLayers {
+     bool getSize(ui::Size* size);
+     uint64_t workRevision() const;
+     bool present(compositionengine::Output& output, uint32_t width, uint32_t height);
++    // For a task that shows nothing: it sends no scene, so presentFrame does
++    // not trim. Retire the imports its producers freed since; the host keeps
++    // showing the last scene, whose imports stay.
++    void retireFreedImports();
+ 
+    private:
++    bool retireImport(uint64_t buffer);
++    // The imports of the last scene, kept while the task shows nothing.
++    std::map<uint64_t, DroidloomImportUse> mSceneImports;
+     bool presentFrame(compositionengine::Output& output, uint32_t width, uint32_t height);
+     // FRAME_LANES: a layer shown directly whose app sends plain frames to the
+     // host itself. Its records keep what the host shows until this process
+diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfaceflinger/DroidloomNativeWindow.cpp
+index 73cb2e7..bb1f430 100644
+--- a/services/surfaceflinger/DroidloomNativeWindow.cpp
++++ b/services/surfaceflinger/DroidloomNativeWindow.cpp
+@@ -387,6 +387,11 @@ bool DroidloomNativeWindow::presentLayers(compositionengine::Output& output,
+     return ensureLayers(flinger) && mLayers->present(output, width, height);
+ }
+ 
++void DroidloomNativeWindow::retireFreedImports() {
++    std::lock_guard lock(mMutex);
++    if (mLayers) mLayers->retireFreedImports();
++}
++
+ void DroidloomNativeWindow::setContentOpaque(bool opaque) {
+     std::lock_guard lock(mMutex);
+     mContentOpaque = opaque;
+diff --git a/services/surfaceflinger/DroidloomNativeWindow.h b/services/surfaceflinger/DroidloomNativeWindow.h
+index 8beb191..e4db348 100644
+--- a/services/surfaceflinger/DroidloomNativeWindow.h
++++ b/services/surfaceflinger/DroidloomNativeWindow.h
+@@ -48,6 +48,8 @@ public:
+     void setContentOpaque(bool opaque);
+     void setContentDamage(const Rect& damage);
+     bool presentLayers(compositionengine::Output& output, uint32_t width, uint32_t height, SurfaceFlinger& flinger);
++    // The task shows nothing: see DroidloomLayers::retireFreedImports.
++    void retireFreedImports();
+     // Forget the imported composition targets once the task went this long
+     // without composition: the host released them then. True when it did,
+     // and the caller drops its own references to them.
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 2b1e9c2..e906b10 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -3616,6 +3616,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+             }
+             if (taskFrames.find(output->first) == taskFrames.end()) {
+                 output->second.invalidated = true;
++                if (output->second.window) output->second.window->retireFreedImports();
+             }
+             if (liveTasks.find(output->first) != liveTasks.end()) {
+                 output->second.missingSince = 0;
+@@ -6290,6 +6291,11 @@ bool SurfaceFlinger::applyTransactionState(
+     for (uint64_t uncacheBufferId : uncacheBufferIds) {
+         mBufferIdsToUncache.push_back(uncacheBufferId);
+     }
++    // Droidloom: a hidden task's host imports of freed buffers leave in the
++    // task pass of the next composition; an uncache alone would not start one.
++    if (!uncacheBufferIds.empty() && droidloomSwitches().tasks) {
++        scheduleComposite(FrameHint::kNone);
++    }
+ 
+     // If a synchronous transaction is explicitly requested without any changes, force a transaction
+     // anyway. This can be used as a flush mechanism for previous async transactions.

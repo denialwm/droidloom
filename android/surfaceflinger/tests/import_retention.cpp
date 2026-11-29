@@ -78,6 +78,20 @@ void producerReleases() {
     assert(cache.size() == 3 && cache.contains(1) && !cache.contains(3));
 }
 
+// A hidden task sends no scene: its last scene stays, and what the producers
+// freed after it leaves, the video's spares and the app's alike.
+void hiddenTaskKeepsItsLastScene() {
+    Cache cache;
+    for (uint64_t id = 1; id <= 4; ++id) cache.try_emplace(id, use(1, 3392, 2400));
+    for (uint64_t id = 100; id < 109; ++id) cache.try_emplace(id, use(2, 640, 480));
+    const Scene last{{2, use(1, 3392, 2400)}, {104, use(2, 640, 480)}};
+    assert(!trimDroidloomImports(cache, last, retireAll));
+    assert(cache.size() == 13);
+    for (auto& [id, entry] : cache) entry.owned = false;
+    assert(!trimDroidloomImports(cache, last, retireAll));
+    assert(cache.size() == 2 && cache.contains(2) && cache.contains(104));
+}
+
 void compatibleSpares() {
     Cache cache;
     for (uint64_t id = 1; id <= 8; ++id) cache.try_emplace(id, use());
@@ -98,5 +112,6 @@ int main() {
     resizeAndRelease();
     rotatingPoolsStayImported();
     producerReleases();
+    hiddenTaskKeepsItsLastScene();
     compatibleSpares();
 }

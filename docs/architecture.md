@@ -516,7 +516,9 @@ protocol cap. An idle import of a layer's current size and format stays while
 its producer still holds the buffer, so a video decoder's dozen buffers and an
 app's four full-window ones stay imported: a scene with a buffer imported again
 waits for the import while the host shows the last one. A buffer the producer freed leaves as soon as the
-host stops reading it. Current and host-busy allocations are exempt from eviction;
+host stops reading it. A task that shows nothing sends no scene; it retires
+what its producers freed in the task pass of each composition, which an app's
+uncache starts, and keeps its last scene's imports. Current and host-busy allocations are exempt from eviction;
 only a successful host unregister permits dropping the owning GraphicBuffer.
 Busy or pending imports retry after completion, including when the visible scene
 is otherwise unchanged. The existing protocol cap still bounds total admission.
