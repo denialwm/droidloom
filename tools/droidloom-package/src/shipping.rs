@@ -238,6 +238,32 @@ pub fn execute(action: Action) -> Result<()> {
             for path in pending {
                 run(gh().args(["release", "upload", RELEASE]).arg(path))?;
             }
+            // Teto goes up once per commit and Android base: a release that
+            // keeps the pin finds its archive published and uploads nothing.
+            let mut teto = None;
+            for (_, version) in &releases {
+                if let Some(path) = super::teto::archive(&version.output(&repo))? {
+                    teto = Some(path);
+                }
+            }
+            if let Some(path) = teto {
+                let name = path.file_name().unwrap().to_string_lossy();
+                if release["assets"]
+                    .as_array()
+                    .is_some_and(|assets| assets.iter().any(|a| a["name"].as_str() == Some(&name)))
+                {
+                    eprintln!("{name} is already published");
+                } else {
+                    run(gh().args(["release", "upload", RELEASE]).arg(&path))?;
+                }
+            }
+            let metadata = gh()
+                .args(["api", "repos/denialwm/droidloom/releases/tags/packages"])
+                .output()?;
+            if !metadata.status.success() {
+                return Err("could not read the packages release back for the Teto list".into());
+            }
+            super::teto::page(&serde_json::from_slice(&metadata.stdout)?, DOWNLOADS, &site)?;
         }
     }
     Ok(())

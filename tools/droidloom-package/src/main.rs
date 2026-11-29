@@ -4,6 +4,7 @@ mod components;
 mod gapps;
 mod runner;
 mod shipping;
+mod teto;
 mod validation;
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -576,10 +577,15 @@ fn build(
         container.arg("--component").arg(component.name());
     }
     run_logged(&mut container, &log)?;
+    // A full x86_64 build just compiled Teto into its image; a component
+    // build may not have, so its product can be older.
+    if architecture == Architecture::X86_64 && components.is_empty() {
+        teto::pack(&repo, &cache, &output)?;
+    }
     let mut packages = fs::read_dir(&output)?
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
-    packages.retain(|p| p.extension() == Some(OsStr::new("zst")));
+    packages.retain(|p| p.to_string_lossy().ends_with(".pkg.tar.zst"));
     packages.sort();
     let decision = base::Decision::read(&output.join("base.json"))?;
     if packages.len() != 2 + usize::from(decision.packed) {

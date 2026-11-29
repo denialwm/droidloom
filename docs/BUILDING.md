@@ -114,6 +114,17 @@ installer because Android packages approach its 1 GB site limit. Pacman's
 there. Packages are currently unsigned; see [INSTALL.md](INSTALL.md) for the
 repository's explicit signing policy.
 
+A full x86_64 build also packs Teto beside the packages:
+`teto-<commit>-android<release>-<build>-x86_64.tar.zst`, the translator, its
+proxies and the ARM64 guest libraries exactly as the image installs them, with
+Teto's LICENSE and NOTICE and a `teto.json` naming the commit and the Android
+base. Its bytes depend only on those files. A build from a
+`--native-bridge-source` checkout packs none. `ship publish` uploads the archive
+to the same release only when that name is not there yet, so a release that
+keeps the pin uploads nothing, and then writes `dist/pages/teto/`: every
+published Teto archive, newest first, and `latest.json`. Teto's README links to
+<https://denialwm.github.io/droidloom/teto/>.
+
 ## Frame-stage timing baselines
 
 Build timing instrumentation before changing frame-processing behaviour. The
