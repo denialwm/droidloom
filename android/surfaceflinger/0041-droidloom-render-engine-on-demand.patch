@@ -10,7 +10,8 @@ the buffers still in use. Shaders are no longer primed at boot.
 A scene whose imports are pending no longer composes: the host keeps the
 last scene, as for a coalesced frame, and their completion repaints. A
 rejected import still composes. Each stretch of composition is logged once
-with the reason it began.
+with the reason it began. A scene composes while it moves only after it
+was composed, not before it was first shown.
 
 diff --git a/libs/renderengine/Android.bp b/libs/renderengine/Android.bp
 index ba03b58..e1deea2 100644
@@ -332,7 +333,7 @@ index 3dd2faa..833396f 100644
      const Threaded mThreaded;
  
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index 754273d..85f516d 100644
+index 754273d..fee1adc 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -286,6 +286,10 @@ public:
@@ -359,7 +360,19 @@ index 754273d..85f516d 100644
      {
          std::lock_guard lock(mState->mutex);
          mState->retryOnRelease = !accepted || mRetireOnRelease;
-@@ -1110,9 +1120,13 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+@@ -1054,8 +1064,9 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         if (sceneShape(scene) == mUnplaceable) return fallback("an arrangement the host cannot place");
+         mUnplaceable.clear();
+     }
+-    // A composed scene stays composed while it moves.
+-    if (mScene.empty() && !settled) return fallback("moving after composition");
++    // A composed scene stays composed while it moves. A scene never shown
++    // has not been composed: it goes direct at once.
++    if (mComposedFor && !settled) return fallback("moving after composition");
+     // A release can wake an otherwise unchanged scene solely to retire imports.
+     // Do not reattach buffers or create new reads for that cleanup.
+     if (scene == mScene) return true;
+@@ -1110,9 +1121,13 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
      }
      if (asyncImports) {
          std::lock_guard lock(mState->mutex);
