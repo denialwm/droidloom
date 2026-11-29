@@ -2353,6 +2353,52 @@ impl App {
         timing.finish(1);
         Ok(())
     }
+    /// Put the backing under a direct scene in place of the composed frame
+    /// kept there, so that frame's composition target can be released. Only
+    /// for a scene shown long enough that its hand-over is over.
+    pub(super) fn replace_composed_root(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        object: TaskObjectId,
+    ) -> Result<(), PresenterError> {
+        let Some(task) = self.tasks.get_mut(&object) else {
+            return Ok(());
+        };
+        let (Some(root), Some((lw, lh))) = (task.surface().cloned(), task.logical_size) else {
+            return Ok(());
+        };
+        let Some(stream) = task.layers.as_mut().filter(|stream| stream.active) else {
+            return Ok(());
+        };
+        if !task.composed_root {
+            return Ok(());
+        }
+        let size = carrier_size(lw, lh)?;
+        let clear = task.see_through;
+        if stream
+            .root
+            .as_ref()
+            .is_none_or(|(old, was_clear, _)| (*old, *was_clear) != (size, clear))
+        {
+            let buffer = carrier(&self.layer_globals, qh, size, clear)?;
+            if let Some((_, _, old)) = stream.root.replace((size, clear, buffer)) {
+                old.destroy();
+            }
+        }
+        if let Some(sync) = task.sync_surface.take() {
+            sync.destroy();
+        }
+        task.viewport
+            .as_ref()
+            .unwrap()
+            .set_source(0.0, 0.0, f64::from(size.0), f64::from(size.1));
+        root.attach(stream.root.as_ref().map(|(_, _, buffer)| buffer), 0, 0);
+        root.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        root.commit();
+        task.composed_root = false;
+        Ok(())
+    }
+
     pub(super) fn layer_imported(
         &mut self,
         params: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,

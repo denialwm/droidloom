@@ -2443,7 +2443,11 @@ impl App {
 
     /// Release the composition targets of tasks `SurfaceFlinger` stopped
     /// composing; it asks for a new pool when it composes again.
-    fn release_idle_targets(&mut self, now: Instant) -> Result<(), PresenterError> {
+    fn release_idle_targets(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        now: Instant,
+    ) -> Result<(), PresenterError> {
         if self.idle_targets_deadline().is_none_or(|due| now < due) {
             return Ok(());
         }
@@ -2472,6 +2476,7 @@ impl App {
                     object.0,
                     IDLE_TARGETS.as_secs()
                 );
+                self.replace_composed_root(qh, object)?;
                 self.retire_host_targets(object)?;
             }
         }
@@ -3958,7 +3963,7 @@ fn poll_sources(
     let now = Instant::now();
     app.report_stalled_scenes(now);
     app.hide_overdue(now)?;
-    app.release_idle_targets(now)?;
+    app.release_idle_targets(&event_queue.handle(), now)?;
     let fallback_deadline = app.task_work.deadline(now, RELEASE_POLL_FALLBACK);
     let stall_deadline = app.stalled_scene_deadline();
     let hide_deadline = app.hide_deadline();
