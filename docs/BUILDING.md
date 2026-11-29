@@ -94,7 +94,7 @@ cache above, outside checkout cleanup; machine paths stay out of the workflow. D
 The first build needs the full download/compile; later builds reuse the cache.
 For a SurfaceFlinger-only change, reuse a prepared ARM64 workspace with
 `cargo run --locked -j 2 -p droidloom-update -- --jobs 4 framework-build --work .work/arch/build --product droidloom_arm64 --surfaceflinger-only`.
-This selects the native SurfaceFlinger target and its dependencies, without
+This selects the native SurfaceFlinger and `libgui` targets and their dependencies, without
 building system_server, Android images or the complete runtime bundle. It does
 not install or activate the output; verify compatibility and package the changed
 component through the device's normal override/update path before validation.

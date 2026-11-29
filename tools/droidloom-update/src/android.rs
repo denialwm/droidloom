@@ -30,6 +30,8 @@ pub const TARGETS: &[&str] = &[
     "libGLESv1_CM_angle",
     "libGLESv2_angle",
     "surfaceflinger",
+    // SurfaceFlinger's frame lanes and the queues that use them are one ABI.
+    "libgui",
     "libdroidloom_surface_bridge",
     "libdroidloom_task_control",
     "libdroidloom_selinux_compat",
@@ -55,6 +57,7 @@ pub const TASK_BACKEND_TARGETS: &[&str] = &[
     "services",
     "libinputflinger",
     "surfaceflinger",
+    "libgui",
     "DroidloomIME",
     "DroidloomSystemUI",
     "android.hardware.graphics.composer3-service.droidloom",
@@ -836,7 +839,7 @@ pub fn build_targets(
     // Focused audio/framework builds neither rebuild nor record a translator
     // artifact. Keep existing translator development provenance intact.
     let framework_only = targets == ["services", "libinputflinger"]
-        || targets == ["surfaceflinger"]
+        || targets == ["surfaceflinger", "libgui"]
         || targets == TASK_BACKEND_TARGETS;
     let audio_only = targets == AUDIO_TARGETS;
     if !audio_only {
@@ -1106,6 +1109,7 @@ pub fn build_targets(
                     "services" => "system/framework/services.jar",
                     "libinputflinger" => "system/lib64/libinputflinger.so",
                     "surfaceflinger" => "system/bin/surfaceflinger",
+                    "libgui" => "system/lib64/libgui.so",
                     "DroidloomIME" => "system/app/DroidloomIME/DroidloomIME.apk",
                     "DroidloomSystemUIProbe" => "system/framework/DroidloomSystemUIProbe.jar",
                     "DroidloomSystemUI" => {
@@ -1167,6 +1171,16 @@ fn framework_output(name: &str, product: &str) -> Option<PathBuf> {
             };
             Some(PathBuf::from(format!(
                 "soong/.intermediates/frameworks/native/services/surfaceflinger/surfaceflinger/android_{arch}/surfaceflinger"
+            )))
+        }
+        "libgui" => {
+            let variant = match product {
+                "droidloom_x86_64" => "android_x86_64_shared",
+                "droidloom_arm64" => "android_arm64_armv8-a_shared",
+                _ => return None,
+            };
+            Some(PathBuf::from(format!(
+                "soong/.intermediates/frameworks/native/libs/gui/libgui/{variant}/libgui.so"
             )))
         }
         "libinputflinger" => {
@@ -1436,6 +1450,7 @@ mod tests {
             "android.hardware.graphics.composer3-service.droidloom",
             "droidloom-framework-init",
             "surfaceflinger",
+            "libgui",
             "libinputflinger",
             "services",
             "vendorimage",

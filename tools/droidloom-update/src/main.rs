@@ -377,7 +377,7 @@ fn execute(args: Args) -> Result<()> {
                 ..
             })
         ) {
-            &["surfaceflinger"]
+            &["surfaceflinger", "libgui"]
         } else if matches!(
             args.command,
             Some(Action::FrameworkBuild { tasks: true, .. })

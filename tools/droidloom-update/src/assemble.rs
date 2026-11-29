@@ -441,6 +441,7 @@ pub fn assemble_artifacts(
         "libbinder.so",
         "libmeminfo.so",
         "libinputflinger.so",
+        "libgui.so",
         "libaudiobase.so",
         "libEGL.so",
         "libEGL_angle.so",

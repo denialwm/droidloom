@@ -57,6 +57,9 @@ The Droidloom system-server policy is a paired file override:
 `/system/framework/services.jar` supplies the Java `WindowManagerPolicy` adapter,
 and `/system/lib64/libinputflinger.so` includes its in-process Rust engine alongside
 the existing Droidloom native input integration.
+`/system/lib64/libgui.so` is overlaid with SurfaceFlinger: frame lanes
+change both ends, and every app process loads the overlay. Its classes keep the
+platform's layout.
 Both replace existing regular partition files through the normal override
 mechanism. No new file is created in the immutable system image.
 Each base odex records the checksums of the jars loaded before it, so ART would

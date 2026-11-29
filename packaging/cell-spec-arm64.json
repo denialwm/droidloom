@@ -164,6 +164,10 @@
       "target": "/system/lib64/libinputflinger.so"
     },
     {
+      "source": "/usr/lib/droidloom/current/lib64/libgui.so",
+      "target": "/system/lib64/libgui.so"
+    },
+    {
       "source": "/usr/lib/droidloom/current/egl/libEGL_mesa.so",
       "target": "/vendor/lib64/egl/libEGL_mesa.so"
     },

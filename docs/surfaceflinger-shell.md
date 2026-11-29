@@ -157,6 +157,11 @@ Lane frames take no transaction callback, so Android's frame timeline, jank
 statistics, frame timestamps and `dumpsys` frame data go blind for laned
 layers. While a layer has a lane, SF keeps its last latched buffer.
 
+Both patches change `libgui`, so the runtime overlays `/system/lib64/libgui.so`
+with SurfaceFlinger. Code in the base image allocates `BLASTBufferQueue` from
+the platform's header, so the queue's own layout stays as it is; its lane
+state lives in a table beside it.
+
 ## Stage 2: composition leaves SF
 
 SF still draws a task when its scene cannot be placed directly. Each case
