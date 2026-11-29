@@ -308,6 +308,8 @@ struct Read {
     /// A frame lane's read: its release goes to the app, not SurfaceFlinger.
     app: Option<AppRelease>,
     since: Instant,
+    /// Reported as held off screen; each read is reported once.
+    hold_reported: bool,
 }
 
 /// Frame-lane allocations and reads sit beside SurfaceFlinger's under this
@@ -772,9 +774,9 @@ impl Stream {
             return Ok(());
         }
         let mut held = String::new();
-        for read in &self.reads {
+        for read in &mut self.reads {
             let Some(app) = &read.app else { continue };
-            if read.since.elapsed() < Duration::from_secs(1) {
+            if read.hold_reported || read.since.elapsed() < Duration::from_secs(1) {
                 continue;
             }
             let source = &self.buffers[&read.buffer];
@@ -794,6 +796,7 @@ impl Stream {
                 read.point,
                 if read.fence_sent { "sent" } else { "not sent" },
             );
+            read.hold_reported = true;
         }
         if !held.is_empty() {
             for (layer, lane) in &self.lanes {
@@ -2246,6 +2249,7 @@ impl App {
                                     .find(|(layer, _)| *layer == l.id)
                                     .map(|(_, app)| app.clone()),
                                 since: Instant::now(),
+                                hold_reported: false,
                             });
                         } else if let Some(held) = relabel {
                             // SurfaceFlinger forgets its attachments when it falls
@@ -2274,6 +2278,7 @@ impl App {
                                 fence_sent,
                                 app: None,
                                 since: Instant::now(),
+                                hold_reported: false,
                             });
                         }
                     }
