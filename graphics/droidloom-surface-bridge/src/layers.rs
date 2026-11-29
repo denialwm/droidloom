@@ -19,7 +19,8 @@ pub const SUPPORTED: u32 = 3
     | ASYNC_IMPORT
     | SCENE_BATCH
     | PLACEMENT_GRID
-    | LAYER_DAMAGE;
+    | LAYER_DAMAGE
+    | FRAME_LANES;
 /// Bounded chunks; the final chunk and commit share one packet.
 pub const SCENE_BATCH: u32 = 1 << 6;
 /// Maximum layers in one scene chunk; the transport still permits only four FDs.
@@ -47,6 +48,10 @@ pub const PLACEMENT_GRID: u32 = 1 << 7;
 /// Layer records may grow by the read their damage is relative to and the
 /// damage bounds (`Layer::damage`); senders choose either size per packet.
 pub const LAYER_DAMAGE: u32 = 1 << 8;
+/// The sender may hand one layer's plain frames to its app: `BindLane` gives
+/// the host the app's end of a frame lane (see [`crate::lane`]), and a record
+/// with `Layer::keep` keeps whatever that layer shows, lane frame or not.
+pub const FRAME_LANES: u32 = 1 << 9;
 
 /// Last published task configuration: capabilities, configure serial, physical
 /// and logical size. Revision also orders changes to visibility and
@@ -140,6 +145,11 @@ pub struct Layer {
     /// and left, top, width and height in buffer pixels. `None`: the whole
     /// buffer, as for any view not showing that read.
     pub damage: Option<(u64, [u32; 4])>,
+    /// Keep the content this layer shows (`FRAME_LANES`): its app may have
+    /// replaced it on a frame lane since the sender last saw it. The record
+    /// carries no buffer, ticket, fence or damage; the receiver puts what the
+    /// layer shows in their place before validating the scene.
+    pub keep: bool,
 }
 
 impl Layer {
@@ -147,6 +157,7 @@ impl Layer {
     pub fn validate(&self, width: u32, height: u32, buffer: Option<&Buffer>) -> bool {
         let [x, y, w, h] = self.destination;
         if self.id == 0
+            || self.keep
             || x < 0
             || y < 0
             || w <= 0
@@ -262,6 +273,21 @@ pub enum Request {
     },
     /// Discard staged metadata without changing visible content.
     Abort,
+    /// Give the host one layer's frame lane (`FRAME_LANES`). Descriptors: the
+    /// host's end of the lane socket, then the app's buffer release channel.
+    BindLane {
+        /// The layer the lane may change.
+        layer: u64,
+        /// Nonzero, increasing per layer; revocation names it.
+        generation: u32,
+    },
+    /// End a frame lane. Lane frames arriving later are refused to the app.
+    RevokeLane {
+        /// The lane's layer.
+        layer: u64,
+        /// The generation `BindLane` gave.
+        generation: u32,
+    },
 }
 
 /// Layer metadata with an optional descriptor index scoped to this packet.
@@ -276,7 +302,8 @@ pub struct BatchLayer {
 fn decode_layer(p: &[u8], fenced: bool) -> Result<Layer, WireError> {
     let flags = read_u32(p, 64)?;
     let damaged = flags & 2 != 0;
-    if flags > 3 || (damaged && p.len() < DAMAGE_RECORD) {
+    let keep = flags & 4 != 0;
+    if flags > 7 || (damaged && p.len() < DAMAGE_RECORD) {
         return Err(WireError::Field);
     }
     let damage = if damaged {
@@ -313,8 +340,11 @@ fn decode_layer(p: &[u8], fenced: bool) -> Result<Layer, WireError> {
         opaque: flags & 1 != 0,
         color: read_u32(p, 68)?,
         damage,
+        keep,
     };
-    if layer.buffer == 0 && (fenced || damaged) {
+    if (layer.buffer == 0 || keep) && (fenced || damaged)
+        || keep && (layer.buffer != 0 || layer.ticket != 0)
+    {
         return Err(WireError::Field);
     }
     Ok(layer)
@@ -519,6 +549,47 @@ pub fn assess_scene<'a>(
     }
 }
 
+/// One allocation's metadata: 40 bytes, then offset and stride per plane, one
+/// descriptor per plane.
+pub(crate) fn decode_buffer(p: &[u8], descriptors: usize) -> Result<Buffer, WireError> {
+    if p.len() < 40 {
+        return Err(WireError::Length);
+    }
+    let n = read_u32(p, 36)? as usize;
+    if n == 0 || n > 4 || n != descriptors || p.len() != 40 + n * 8 {
+        return Err(WireError::Descriptors);
+    }
+    let b = Buffer {
+        id: read_u64(p, 0)?,
+        width: read_u32(p, 8)?,
+        height: read_u32(p, 12)?,
+        fourcc: read_u32(p, 16)?,
+        modifier: read_u64(p, 24)?,
+        planes: (0..n)
+            .map(|i| {
+                Ok(Plane {
+                    offset: read_u32(p, 40 + i * 8)?,
+                    stride: read_u32(p, 44 + i * 8)?,
+                })
+            })
+            .collect::<Result<_, WireError>>()?,
+    };
+    if b.id == 0
+        || b.width == 0
+        || b.height == 0
+        || b.width > 16384
+        || b.height > 16384
+        || b.fourcc == 0
+        || b.modifier == u64::MAX
+        || read_u32(p, 20)? != 0
+        || read_u32(p, 32)? != 0
+        || b.planes.iter().any(|p| p.stride == 0)
+    {
+        return Err(WireError::Field);
+    }
+    Ok(b)
+}
+
 /// Decode a complete record with exact ancillary descriptor accounting.
 pub fn decode(bytes: &[u8], descriptors: usize) -> Result<Request, WireError> {
     if bytes.len() < 16
@@ -545,41 +616,7 @@ pub fn decode(bytes: &[u8], descriptors: usize) -> Result<Request, WireError> {
             } else {
                 (None, p)
             };
-            if p.len() < 40 {
-                return Err(WireError::Length);
-            }
-            let n = read_u32(p, 36)? as usize;
-            if n == 0 || n > 4 || n != descriptors || p.len() != 40 + n * 8 {
-                return Err(WireError::Descriptors);
-            }
-            let b = Buffer {
-                id: read_u64(p, 0)?,
-                width: read_u32(p, 8)?,
-                height: read_u32(p, 12)?,
-                fourcc: read_u32(p, 16)?,
-                modifier: read_u64(p, 24)?,
-                planes: (0..n)
-                    .map(|i| {
-                        Ok(Plane {
-                            offset: read_u32(p, 40 + i * 8)?,
-                            stride: read_u32(p, 44 + i * 8)?,
-                        })
-                    })
-                    .collect::<Result<_, WireError>>()?,
-            };
-            if b.id == 0
-                || b.width == 0
-                || b.height == 0
-                || b.width > 16384
-                || b.height > 16384
-                || b.fourcc == 0
-                || b.modifier == u64::MAX
-                || read_u32(p, 20)? != 0
-                || read_u32(p, 32)? != 0
-                || b.planes.iter().any(|p| p.stride == 0)
-            {
-                return Err(WireError::Field);
-            }
+            let b = decode_buffer(p, descriptors)?;
             Ok(if let Some(attempt) = attempt {
                 Request::RegisterAsync { attempt, buffer: b }
             } else {
@@ -620,6 +657,20 @@ pub fn decode(bytes: &[u8], descriptors: usize) -> Result<Request, WireError> {
             })
         }
         6 if p.is_empty() && descriptors == 0 => Ok(Request::Abort),
+        opcode @ (14 | 15)
+            if p.len() == 16
+                && descriptors == if opcode == 14 { 2 } else { 0 }
+                && read_u64(p, 0)? != 0
+                && read_u32(p, 8)? != 0
+                && read_u32(p, 12)? == 0 =>
+        {
+            let (layer, generation) = (read_u64(p, 0)?, read_u32(p, 8)?);
+            Ok(if opcode == 14 {
+                Request::BindLane { layer, generation }
+            } else {
+                Request::RevokeLane { layer, generation }
+            })
+        }
         _ => Err(WireError::Length),
     }
 }
@@ -673,6 +724,56 @@ pub fn import_result(attempt: u64, buffer: u64, code: i32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frame_lane_requests_and_keep_records_decode_strictly() {
+        use super::*;
+        let lane = |op: u32, layer: u64, generation: u32, fds: u32| {
+            let mut bytes = response(op, &[layer as u32, (layer >> 32) as u32, generation, 0]);
+            bytes[12..16].copy_from_slice(&fds.to_le_bytes());
+            bytes
+        };
+        assert_eq!(
+            decode(&lane(14, 9, 1, 2), 2).unwrap(),
+            Request::BindLane {
+                layer: 9,
+                generation: 1
+            }
+        );
+        assert_eq!(
+            decode(&lane(15, 9, 1, 0), 0).unwrap(),
+            Request::RevokeLane {
+                layer: 9,
+                generation: 1
+            }
+        );
+        // Binding needs both descriptors; revoking takes none; zero IDs fail.
+        assert!(decode(&lane(14, 9, 1, 1), 1).is_err());
+        assert!(decode(&lane(15, 9, 1, 1), 1).is_err());
+        assert!(decode(&lane(14, 0, 1, 2), 2).is_err());
+        assert!(decode(&lane(15, 9, 0, 0), 0).is_err());
+        // A keep record names only its layer and geometry.
+        let record = |buffer: u32, ticket: u32, flags: u32| {
+            response(
+                7,
+                &[
+                    3, 0, buffer, 0, ticket, 0, 0, 0, 800, 600, 0, 0, 800 * 256, 600 * 256, 0,
+                    u32::MAX, flags, 0,
+                ],
+            )
+        };
+        let Request::StageAsync(keep) = decode(&record(0, 0, 5), 0).unwrap() else {
+            panic!()
+        };
+        assert!(keep.keep && keep.opaque);
+        assert!(!keep.validate(800, 600, None), "keep is replaced before validation");
+        assert!(decode(&record(5, 0, 4), 0).is_err());
+        assert!(decode(&record(0, 2, 4), 0).is_err());
+        let mut fenced = record(0, 0, 4);
+        fenced[12..16].copy_from_slice(&1_u32.to_le_bytes());
+        assert!(decode(&fenced, 1).is_err());
+        assert!(decode(&record(0, 0, 8), 0).is_err());
+    }
+
     #[test]
     fn batched_scene_validates_fence_ownership_and_bounded_chunks() {
         use super::*;
@@ -1021,6 +1122,7 @@ mod tests {
             opaque: true,
             color: 0,
             damage: None,
+            keep: false,
         }
     }
     #[test]

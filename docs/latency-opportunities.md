@@ -25,6 +25,7 @@ Options, smallest first:
 2. For direct-layer tasks, send the scene when the app's transaction arrives,
    without waiting for SF vsync. SF renders nothing on that path; Denial paces.
    This removes the extra stage instead of shrinking it.
+   Designed as the frame lane in [SurfaceFlinger as a shell](surfaceflinger-shell.md).
 3. Carry Android's expected present time to Denial, so a frame aimed further
    ahead targets the matching grant.
 

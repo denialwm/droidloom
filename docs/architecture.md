@@ -130,6 +130,8 @@ eligible original Android buffers as synchronized Wayland subsurfaces. Denial
 samples those buffers in its desktop composition, removing the intermediate
 SurfaceFlinger task render. This policy applies to every task and supports
 multiple layers; it never checks application names.
+[SurfaceFlinger as a shell](surfaceflinger-shell.md) designs the next step:
+app buffers reach the presenter without passing through SurfaceFlinger.
 
 The authenticated Composer broker delegates a pair of task-scoped sequenced
 sockets. Image planes are registered once, imports are confirmed asynchronously,

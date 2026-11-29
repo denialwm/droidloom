@@ -3,6 +3,7 @@
 - [Install Droidloom and APKs](INSTALL.md): package installation, first start and app management.
 - [Build packages](BUILDING.md): prerequisites, Rust builder and package checks.
 - [Latency opportunities](latency-opportunities.md): where input and frames lose time, and what to try.
+- [SurfaceFlinger as a shell](surfaceflinger-shell.md): design for taking SurfaceFlinger off the frame path.
 
 - [GPU forwarding](gpu-forwarding.md): Android's Vulkan on an NVIDIA host driver.
 - [Architecture](architecture.md): Android cell, graphics path and source boundaries; [Linux host integration](architecture.md#host-service-integration) for audio. Telephony stays native, outside Droidloom.

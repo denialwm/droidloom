@@ -1658,6 +1658,7 @@ mod tests {
             opaque: true,
             color: 0,
             damage: None,
+            keep: false,
         }
     }
 

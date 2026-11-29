@@ -627,4 +627,5 @@ mod tests {
 }
 
 /// Atomic task layer stream, separate from host render-target reservations.
+pub mod lane;
 pub mod layers;
