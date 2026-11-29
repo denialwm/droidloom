@@ -306,6 +306,7 @@ struct Read {
     fence_sent: bool,
     /// A frame lane's read: its release goes to the app, not SurfaceFlinger.
     app: Option<AppRelease>,
+    since: Instant,
 }
 
 /// Frame-lane allocations and reads sit beside SurfaceFlinger's under this
@@ -424,6 +425,7 @@ pub(super) struct Stream {
     last_ticket: u64,
     /// When a turned-down scene was last logged.
     refusal_logged: Option<Instant>,
+    lane_hold_logged: Option<Instant>,
     last_scene: u64,
     last_import: u64,
     configuration: wire::ConfigPublisher,
@@ -750,7 +752,53 @@ impl Stream {
             }
             self.reads.swap_remove(index);
         }
+        self.report_lane_holds()?;
         self.retire_lane_imports();
+        Ok(())
+    }
+
+    /// Lane frames read for more than a second, once a second.
+    fn report_lane_holds(&mut self) -> Result<(), PresenterError> {
+        if self
+            .lane_hold_logged
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return Ok(());
+        }
+        let mut held = String::new();
+        for read in &self.reads {
+            let Some(app) = &read.app else { continue };
+            if read.since.elapsed() < Duration::from_secs(1) {
+                continue;
+            }
+            let source = &self.buffers[&read.buffer];
+            let signalled = source.lanes[read.lane].sync.timeline.signalled_point()?;
+            let shown = self
+                .views
+                .values()
+                .any(|v| v.source() == Some((read.buffer, read.ticket)));
+            held += &format!(
+                " frame {} ({} ms, point {}/{}, fence {}, {})",
+                app.frame,
+                read.since.elapsed().as_millis(),
+                signalled,
+                read.point,
+                if read.fence_sent { "sent" } else { "not sent" },
+                if shown { "shown" } else { "not shown" },
+            );
+        }
+        if !held.is_empty() {
+            for (layer, lane) in &self.lanes {
+                held += &format!(
+                    "; layer {layer} lane {} shown {:?} queued {:?}",
+                    lane.generation,
+                    lane.shown.map(|(_, f)| f),
+                    lane.queue.iter().map(|(f, _)| f.frame).collect::<Vec<_>>()
+                );
+            }
+            self.lane_hold_logged = Some(Instant::now());
+            eprintln!("Droidloom lane frames held over a second:{held}");
+        }
         Ok(())
     }
 
@@ -959,6 +1007,7 @@ impl App {
             connected: true,
             last_ticket: 0,
             refusal_logged: None,
+            lane_hold_logged: None,
             last_scene: 0,
             last_import: 0,
             configuration: wire::ConfigPublisher::default(),
@@ -2185,6 +2234,7 @@ impl App {
                                     .iter()
                                     .find(|(layer, _)| *layer == l.id)
                                     .map(|(_, app)| app.clone()),
+                                since: Instant::now(),
                             });
                         } else if let Some(held) = relabel {
                             // SurfaceFlinger forgets its attachments when it falls
@@ -2212,6 +2262,7 @@ impl App {
                                 point,
                                 fence_sent,
                                 app: None,
+                                since: Instant::now(),
                             });
                         }
                     }
