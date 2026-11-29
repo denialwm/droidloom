@@ -1,0 +1,74 @@
+Subject: [PATCH] Droidloom: no frame statistics in SurfaceFlinger
+
+The host times and presents the cell's frames, so SurfaceFlinger's own
+frame statistics describe only its share of them. The frame timeline
+keeps its vsync predictions, which Choreographer and SurfaceFlinger's
+scheduling read, and records no frames: no jank classification, frame
+history or Perfetto frame trace. TimeStats no longer starts collecting
+on statsd's first pull; dumpsys can still start it.
+
+diff --git a/services/surfaceflinger/Scheduler/FrameTimeline.cpp b/services/surfaceflinger/Scheduler/FrameTimeline.cpp
+index 2302425..38eddc2 100644
+--- a/services/surfaceflinger/Scheduler/FrameTimeline.cpp
++++ b/services/surfaceflinger/Scheduler/FrameTimeline.cpp
+@@ -1394,19 +1394,11 @@ FrameTimeline::DisplayFrame::DisplayFrame(std::shared_ptr<TimeStats> timeStats,
+     mSurfaceFrames.reserve(kNumSurfaceFramesInitial);
+ }
+ 
+-void FrameTimeline::addSurfaceFrame(std::shared_ptr<SurfaceFrame> surfaceFrame) {
+-    SFTRACE_CALL();
+-    std::scoped_lock lock(mMutex);
+-
+-    if (const auto it = mPreviousSurfaceFrames.find(surfaceFrame->getLayerId());
+-        it != mPreviousSurfaceFrames.end()) {
+-        surfaceFrame->setPreviousSurfaceFrame(it->second);
+-    }
+-
+-    mPreviousSurfaceFrames[surfaceFrame->getLayerId()] = surfaceFrame;
+-
+-    mCurrentDisplayFrame->addSurfaceFrame(surfaceFrame);
+-}
++// Droidloom: the frame timeline keeps its vsync predictions, which apps'
++// Choreographer and SF's own scheduling read, and records no frames. The host
++// times and presents the cell's frames, so SF's jank classification, frame
++// history and Perfetto frame trace would describe only its own share.
++void FrameTimeline::addSurfaceFrame(std::shared_ptr<SurfaceFrame>) {}
+ 
+ void FrameTimeline::setSfWakeUp(int64_t token, nsecs_t wakeUpTime, Fps refreshRate, Fps renderRate,
+                                 FrameTimelineDisplayState displayState) {
+@@ -1421,12 +1413,12 @@ void FrameTimeline::setSfPresent(nsecs_t sfPresentTime,
+                                  const std::shared_ptr<FenceTime>& presentFence,
+                                  const std::shared_ptr<FenceTime>& gpuFence) {
+     SFTRACE_CALL();
++    (void)sfPresentTime;
++    (void)presentFence;
++    (void)gpuFence;
+     std::scoped_lock lock(mMutex);
+-    mCurrentDisplayFrame->setActualEndTime(sfPresentTime);
+-    mCurrentDisplayFrame->setGpuFence(gpuFence);
+-    mPendingPresentFences.emplace_back(std::make_pair(presentFence, mCurrentDisplayFrame));
+-    flushPendingPresentFences();
+-    finalizeCurrentDisplayFrame();
++    mCurrentDisplayFrame = std::make_shared<DisplayFrame>(mTimeStats, mJankClassificationThresholds,
++                                                          &mTraceCookieCounter);
+ }
+ 
+ void FrameTimeline::onCommitNotComposited() {
+diff --git a/services/surfaceflinger/TimeStats/TimeStats.cpp b/services/surfaceflinger/TimeStats/TimeStats.cpp
+index 044cd89..1e661cb 100644
+--- a/services/surfaceflinger/TimeStats/TimeStats.cpp
++++ b/services/surfaceflinger/TimeStats/TimeStats.cpp
+@@ -261,10 +261,9 @@ bool TimeStats::onPullAtom(const int atomId, std::vector<uint8_t>* pulledData) {
+         success = populateLayerAtom(pulledData);
+     }
+ 
+-    // Enable timestats now. The first full pull for a given build is expected to
+-    // have empty or very little stats, as stats are first enabled after the
+-    // first pull is completed for either the global or layer stats.
+-    enable();
++    // Droidloom: a pull does not start collecting. The host times and
++    // presents the cell's frames, so SF's per-layer timings describe only its
++    // own share; `dumpsys SurfaceFlinger --timestats -enable` still starts it.
+     return success;
+ }
+ 

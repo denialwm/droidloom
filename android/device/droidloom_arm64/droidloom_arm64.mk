@@ -107,6 +107,8 @@ PRODUCT_COPY_FILES += \
 # down to a divisor of the host's refresh, 48 fps on a 144 Hz screen.
 # Games run OpenGL on ANGLE over turnip: Mesa's GL ran WuWa out of memory.
 # Settings can put them back on Mesa (persist.vendor.droidloom.games_gl_driver).
+# SurfaceFlinger samples no screen luma for SystemUI (the host draws the bars)
+# and keeps no transaction trace.
 PRODUCT_VENDOR_PROPERTIES += \
     debug.graphics.game_default_frame_rate.disabled=true \
     debug.graphics.angle.force_enable_angle_for_games=1 \
@@ -120,6 +122,8 @@ PRODUCT_VENDOR_PROPERTIES += \
     debug.sf.late.app.duration=9333333 \
     debug.sf.early.app.duration=15666666 \
     debug.sf.earlyGl.app.duration=15666666 \
+    debug.sf.luma_sampling=0 \
+    debug.sf.enable_transaction_tracing=0 \
     persist.audio.normal_playback_period_ms=5 \
     ro.zygote=zygote64 \
     dalvik.vm.dex2oat64.enabled=true \
