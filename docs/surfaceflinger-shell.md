@@ -163,6 +163,14 @@ arrive, at most 50 ms, and a direct scene in the meantime keeps the host's
 frame for them. When the presenter goes away without ending a lane, BBQ takes
 the lane's frames back.
 
+Each end is logged once, in logcat: BBQ with the frames the lane carried and
+the first reason a frame bypassed it (`Droidloom frame lane N ended after F
+frames: REASON`), SF with why it revoked (`... revoked: REASON`, for
+composition the fallback that caused it). The presenter logs, at most once a
+second, why it turned a scene down (`scene turned down: REASON`).
+A scene that waits for a release is filled again from what its kept layers
+show when it is retried.
+
 ### What stays with SF
 
 Window-manager transactions, layer geometry, input window information,
