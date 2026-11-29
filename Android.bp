@@ -87,6 +87,7 @@ java_library {
         "android/framework/droidloom-systemui/src/com/android/systemui/compat/*.java",
         "android/framework/droidloom-systemui/tests/CallbacksProbe.java",
         "android/framework/droidloom-systemui/tests/ChannelsProbe.java",
+        "android/framework/droidloom-systemui/tests/MediaProbe.java",
         "android/framework/host-channels/src/**/*.java",
     ],
     installable: true,
