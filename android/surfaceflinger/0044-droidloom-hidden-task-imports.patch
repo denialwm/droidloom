@@ -8,7 +8,7 @@ Such a task now retires them in the task pass of every composition,
 keeping the imports of its last scene, and an app's uncache starts one.
 
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index fee1adc..7a09ee2 100644
+index fee1adc..df7afff 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -890,6 +890,36 @@ bool DroidloomLayers::present(compositionengine::Output& output, uint32_t width,
@@ -75,7 +75,7 @@ index fee1adc..7a09ee2 100644
                                 DroidloomImportUse{e.id, h->width, h->height, e.format});
      }
      mRetireOnRelease = trimDroidloomImports(mBuffers, currentImports, retire);
-+    mSceneImports = std::move(currentImports);
++    mSceneImports = currentImports;
      // Composed frames count toward settling too.
      const bool settled = mSettle->settled(sceneShape(scene), systemTime(SYSTEM_TIME_MONOTONIC));
      // Compose a scene the host cannot place without asking it: asking costs a
