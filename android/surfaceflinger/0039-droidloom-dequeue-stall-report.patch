@@ -2,10 +2,11 @@ Subject: [PATCH] Droidloom: report dequeues that wait a second
 
 A producer whose dequeue waits more than a second for a release logs,
 once per wait, who holds its buffers: the compositor, the frame lane or
-the queue itself.
+the queue itself. A lane release for a frame the lane does not hold, and
+a compositor release of a frame only the lane holds, are logged too.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index ed8fbee..94bdd2d 100644
+index ed8fbee..49cb509 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
 @@ -1606,8 +1606,23 @@ public:
@@ -34,7 +35,7 @@ index ed8fbee..94bdd2d 100644
          if (status == TIMED_OUT) {
              return TIMED_OUT;
          } else if (status != OK) {
-@@ -2100,6 +2115,33 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+@@ -2100,11 +2115,49 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
      mSetBufferBarrier = true;
  }
  
@@ -68,6 +69,23 @@ index ed8fbee..94bdd2d 100644
  bool BLASTBufferQueue::laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>& fence,
                                           bool fromLane, bool refused) {
      BBQLane& l = laneLocked();
+     auto it = l.holds.find(id);
+-    if (it == l.holds.end()) return true;
++    if (it == l.holds.end()) {
++        if (fromLane) {
++            ALOGW("[%s] Droidloom frame lane: release of frame %" PRIu64 " not on the lane%s",
++                  mName.c_str(), id.framenumber,
++                  mSubmitted.contains(id) ? "" : ", not acquired either");
++        }
++        return true;
++    }
++    if (!fromLane && !it->second.compositor) {
++        ALOGW("[%s] Droidloom frame lane: compositor release of lane frame %" PRIu64,
++              mName.c_str(), id.framenumber);
++    }
+     if (refused && l.lastFrame == id) {
+         // The host never showed the newest lane frame: the lane is over, and
+         // the compositor shows that frame.
 diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
 index 5cba1b2..d2ed5e0 100644
 --- a/libs/gui/include/gui/BLASTBufferQueue.h

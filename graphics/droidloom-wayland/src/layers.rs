@@ -6,6 +6,7 @@ use droidloom_surface_bridge::lane;
 use droidloom_surface_bridge::layers::{self as wire, Buffer, Layer, Request};
 use std::collections::{BTreeSet, VecDeque};
 use std::io::Write;
+use std::os::fd::BorrowedFd;
 use std::rc::Rc;
 use wayland_client::protocol::{wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface};
 use wayland_protocols::wp::alpha_modifier::v1::client::{
@@ -380,10 +381,19 @@ impl FrameLane {
     /// app shows it through SurfaceFlinger when it is its newest.
     fn give_back(&self, frame: lane::Frame, fence: Option<OwnedFd>) {
         let fences: Vec<_> = fence.iter().map(AsFd::as_fd).collect();
-        let _ = self.releases.send_record(
+        send_app_release(
+            &self.releases,
             &lane::release(frame.buffer, frame.frame, fence.is_some(), false),
             &fences,
         );
+    }
+}
+
+/// Give a lane frame back through its app's release channel. A release that
+/// cannot be sent leaves the app a buffer short: say so.
+fn send_app_release(channel: &SeqPacket, record: &[u8; 24], fences: &[BorrowedFd<'_>]) {
+    if let Err(error) = channel.send_record(record, fences) {
+        eprintln!("Droidloom frame lane: a release did not reach its app: {error}");
     }
 }
 
@@ -683,15 +693,18 @@ impl Stream {
                 // it: in the app's release channel, with the compositor's fence.
                 if !fence_sent {
                     if let Some(fence) = timeline.try_export_release_fence(point)? {
-                        let _ = app.channel.send_record(
+                        send_app_release(
+                            &app.channel,
                             &lane::release(app.buffer, app.frame, true, true),
                             &[fence.as_fd()],
                         );
                         self.reads[index].fence_sent = true;
                     } else if timeline.signalled_point()? >= point {
-                        let _ = app
-                            .channel
-                            .send_record(&lane::release(app.buffer, app.frame, false, true), &[]);
+                        send_app_release(
+                            &app.channel,
+                            &lane::release(app.buffer, app.frame, false, true),
+                            &[],
+                        );
                         self.reads[index].fence_sent = true;
                     }
                 }
@@ -716,7 +729,8 @@ impl Stream {
                     }) {
                         match &read.app {
                             Some(app) => {
-                                let _ = app.channel.send_record(
+                                send_app_release(
+                                    &app.channel,
                                     &lane::release(app.buffer, app.frame, true, true),
                                     &[fence.as_fd()],
                                 );
