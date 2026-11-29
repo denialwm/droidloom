@@ -706,12 +706,23 @@ impl Stream {
             if self.connected && !fence_sent {
                 if let Some(fence) = timeline.try_export_release_fence(point)? {
                     // A point exports once. Relabelled reads share it, so this
-                    // fence serves every ticket still waiting for one there.
+                    // fence serves every ticket still waiting for one there:
+                    // a lane frame SurfaceFlinger kept showing goes back to
+                    // its app as well.
                     for read in self.reads.iter_mut().filter(|r| {
                         r.buffer == buffer && r.lane == lane && r.point == point && !r.fence_sent
                     }) {
-                        self.events
-                            .send_record(&wire::release_fence(read.ticket), &[fence.as_fd()])?;
+                        match &read.app {
+                            Some(app) => {
+                                let _ = app.channel.send_record(
+                                    &lane::release(app.buffer, app.frame, true, true),
+                                    &[fence.as_fd()],
+                                );
+                            }
+                            None => self
+                                .events
+                                .send_record(&wire::release_fence(read.ticket), &[fence.as_fd()])?,
+                        }
                         read.fence_sent = true;
                     }
                 }
