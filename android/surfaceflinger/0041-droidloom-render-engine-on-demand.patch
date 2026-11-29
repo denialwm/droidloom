@@ -1,0 +1,380 @@
+Subject: [PATCH] Droidloom: RenderEngine on demand
+
+The host shows frames itself: SurfaceFlinger draws only scenes that
+cannot go direct and captures. Its GPU context, shader caches and the
+textures it imported for app buffers stayed resident regardless.
+RenderEngine now starts for the first draw and stops after ten seconds
+without one. Mappings are kept beside it, so an engine started later maps
+the buffers still in use. Shaders are no longer primed at boot.
+
+A scene whose imports are pending no longer composes: the host keeps the
+last scene, as for a coalesced frame, and their completion repaints. A
+rejected import still composes.
+
+diff --git a/libs/renderengine/Android.bp b/libs/renderengine/Android.bp
+index ba03b58..e1deea2 100644
+--- a/libs/renderengine/Android.bp
++++ b/libs/renderengine/Android.bp
+@@ -66,6 +66,7 @@ filegroup {
+     name: "librenderengine_sources",
+     srcs: [
+         "ColorSpaces.cpp",
++        "DroidloomOnDemandRenderEngine.cpp",
+         "ExternalTexture.cpp",
+         "RenderEngine.cpp",
+     ],
+diff --git a/libs/renderengine/DroidloomOnDemandRenderEngine.cpp b/libs/renderengine/DroidloomOnDemandRenderEngine.cpp
+new file mode 100644
+index 0000000..99352a8
+--- /dev/null
++++ b/libs/renderengine/DroidloomOnDemandRenderEngine.cpp
+@@ -0,0 +1,260 @@
++/*
++ * Copyright 2026 Droidloom contributors
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++// Droidloom: RenderEngine on demand. SurfaceFlinger shows most frames
++// without drawing them, so its GPU context, shader caches and the textures
++// it imports for app buffers sit idle. This engine starts the real one for
++// the first draw and stops it after a stretch without one; the calls between
++// draws are answered from what SurfaceFlinger asked for at creation.
++
++#undef LOG_TAG
++#define LOG_TAG "RenderEngine"
++
++#include <renderengine/RenderEngine.h>
++
++#include <android-base/thread_annotations.h>
++#include <log/log.h>
++#include <ui/GraphicBuffer.h>
++#include <utils/StrongPointer.h>
++
++#include <condition_variable>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++
++namespace android::renderengine {
++
++class DroidloomOnDemandRenderEngine final : public RenderEngine {
++public:
++    DroidloomOnDemandRenderEngine(const RenderEngineCreationArgs& args,
++                                  std::chrono::nanoseconds idle)
++          : RenderEngine(Threaded::Yes), mArgs(args), mIdle(idle) {
++        mStopper = std::thread([this] { stopWhenIdle(); });
++    }
++
++    ~DroidloomOnDemandRenderEngine() override {
++        {
++            std::lock_guard lock(mMutex);
++            mQuit = true;
++        }
++        mWake.notify_all();
++        mStopper.join();
++    }
++
++    std::future<void> primeCache(PrimeCacheConfig) override {
++        // Shaders compile when a draw first needs them.
++        std::promise<void> done;
++        done.set_value();
++        return done.get_future();
++    }
++
++    void dump(std::string& result) override {
++        std::lock_guard lock(mMutex);
++        result.append("Droidloom RenderEngine on demand: ");
++        if (!mEngine) {
++            result.append("not running\n");
++            return;
++        }
++        result.append("running\n");
++        mEngine->dump(result);
++    }
++
++    // Asked once, before anything is drawn: the largest size any GPU the
++    // cell runs on takes.
++    size_t getMaxTextureSize() const override { return kMaxSize; }
++    size_t getMaxViewportDims() const override { return kMaxSize; }
++
++    // Protected content is not supported in the cell.
++    bool supportsProtectedContent() const override { return false; }
++
++    void onActiveDisplaySizeChanged(ui::Size size) override {
++        std::lock_guard lock(mMutex);
++        mDisplaySize = size;
++        if (mEngine) mEngine->onActiveDisplaySizeChanged(size);
++    }
++
++    ftl::Future<FenceResult> drawLayers(const DisplaySettings& display,
++                                        const std::vector<LayerSettings>& layers,
++                                        const std::shared_ptr<ExternalTexture>& buffer,
++                                        base::unique_fd&& bufferFence) override {
++        std::lock_guard lock(mMutex);
++        RenderEngine& engine = startLocked(display.namePlusId.c_str());
++        return engine.drawLayers(display, layers, buffer, std::move(bufferFence));
++    }
++
++    ftl::Future<FenceResult> tonemapAndDrawGainmap(
++            const std::shared_ptr<ExternalTexture>& hdr, base::borrowed_fd&& hdrFence,
++            float hdrSdrRatio, ui::Dataspace dataspace, const std::shared_ptr<ExternalTexture>& sdr,
++            const std::shared_ptr<ExternalTexture>& gainmap) override {
++        std::lock_guard lock(mMutex);
++        RenderEngine& engine = startLocked("a gainmap");
++        return engine.tonemapAndDrawGainmap(hdr, std::move(hdrFence), hdrSdrRatio, dataspace, sdr,
++                                            gainmap);
++    }
++
++    void cleanupPostRender() override {
++        std::lock_guard lock(mMutex);
++        if (mEngine) mEngine->cleanupPostRender();
++    }
++
++    int getContextPriority() override {
++        // The EGL priority SurfaceFlinger's context asks for: asking a running
++        // engine would wait for its context.
++        switch (mArgs.contextPriority) {
++            case ContextPriority::Realtime:
++                return 0x3357; // EGL_CONTEXT_PRIORITY_REALTIME_NV
++            case ContextPriority::High:
++                return 0x3101; // EGL_CONTEXT_PRIORITY_HIGH_IMG
++            case ContextPriority::Medium:
++                return 0x3102; // EGL_CONTEXT_PRIORITY_MEDIUM_IMG
++            case ContextPriority::Low:
++                return 0x3103; // EGL_CONTEXT_PRIORITY_LOW_IMG
++        }
++        return 0x3102;
++    }
++
++    bool supportsBackgroundBlur() override {
++        return mArgs.blurAlgorithm != BlurAlgorithm::None;
++    }
++
++    std::optional<pid_t> getRenderEngineTid() const override {
++        std::lock_guard lock(mMutex);
++        return mEngine ? mEngine->getRenderEngineTid() : std::nullopt;
++    }
++
++    void setEnableTracing(bool tracingEnabled) override {
++        std::lock_guard lock(mMutex);
++        mTracing = tracingEnabled;
++        if (mEngine) mEngine->setEnableTracing(tracingEnabled);
++    }
++
++    void rdocCaptureNextFrame() override {
++        std::lock_guard lock(mMutex);
++        if (mEngine) mEngine->rdocCaptureNextFrame();
++    }
++
++protected:
++    // Mappings are kept here too, so an engine started later maps the
++    // buffers still in use; each holds its buffer only weakly.
++    void mapExternalTextureBuffer(const sp<GraphicBuffer>& buffer, bool isRenderable) override {
++        std::lock_guard lock(mMutex);
++        auto& mapping = mMappings[buffer->getId()];
++        mapping.buffer = buffer;
++        mapping.renderable = isRenderable;
++        mapping.count++;
++        if (mEngine) mEngine->mapExternalTextureBuffer(buffer, isRenderable);
++    }
++
++    void unmapExternalTextureBuffer(sp<GraphicBuffer>&& buffer) override {
++        std::lock_guard lock(mMutex);
++        if (auto it = mMappings.find(buffer->getId());
++            it != mMappings.end() && --it->second.count == 0) {
++            mMappings.erase(it);
++        }
++        if (mEngine) mEngine->unmapExternalTextureBuffer(std::move(buffer));
++    }
++
++    bool canSkipPostRenderCleanup() const override {
++        std::lock_guard lock(mMutex);
++        return !mEngine || mEngine->canSkipPostRenderCleanup();
++    }
++
++    void useProtectedContext(bool useProtectedContext) override {
++        std::lock_guard lock(mMutex);
++        if (mEngine) mEngine->useProtectedContext(useProtectedContext);
++    }
++
++    // drawLayers and tonemapAndDrawGainmap go to the real engine whole.
++    void drawLayersInternal(const std::shared_ptr<std::promise<FenceResult>>&& resultPromise,
++                            const DisplaySettings&, const std::vector<LayerSettings>&,
++                            const std::shared_ptr<ExternalTexture>&, base::unique_fd&&) override {
++        resultPromise->set_value(base::unexpected(INVALID_OPERATION));
++    }
++
++    void tonemapAndDrawGainmapInternal(
++            const std::shared_ptr<std::promise<FenceResult>>&& resultPromise,
++            const std::shared_ptr<ExternalTexture>&, base::borrowed_fd&&, float, ui::Dataspace,
++            const std::shared_ptr<ExternalTexture>&,
++            const std::shared_ptr<ExternalTexture>&) override {
++        resultPromise->set_value(base::unexpected(INVALID_OPERATION));
++    }
++
++    void logStateForCrash() override {
++        // A crash handler cannot wait for the lock.
++        if (std::unique_lock lock(mMutex, std::try_to_lock); lock && mEngine) {
++            mEngine->logStateForCrash();
++        }
++    }
++
++private:
++    static constexpr size_t kMaxSize = 16384;
++
++    struct Mapping {
++        wp<GraphicBuffer> buffer;
++        bool renderable = false;
++        uint32_t count = 0;
++    };
++
++    RenderEngine& startLocked(const char* reason) REQUIRES(mMutex) {
++        mLastDraw = std::chrono::steady_clock::now();
++        if (mEngine) return *mEngine;
++        ALOGI("Droidloom RenderEngine starts for %s", reason);
++        mEngine = RenderEngine::create(mArgs);
++        mEngine->setEnableTracing(mTracing);
++        if (mDisplaySize) mEngine->onActiveDisplaySizeChanged(*mDisplaySize);
++        for (const auto& [id, mapping] : mMappings) {
++            if (sp<GraphicBuffer> buffer = mapping.buffer.promote()) {
++                for (uint32_t i = 0; i < mapping.count; i++) {
++                    mEngine->mapExternalTextureBuffer(buffer, mapping.renderable);
++                }
++            }
++        }
++        mWake.notify_all();
++        return *mEngine;
++    }
++
++    void stopWhenIdle() {
++        std::unique_lock lock(mMutex);
++        while (!mQuit) {
++            if (!mEngine) {
++                mWake.wait(lock, [this] { return mQuit || mEngine; });
++                continue;
++            }
++            const auto due = mLastDraw + mIdle;
++            if (std::chrono::steady_clock::now() < due) {
++                mWake.wait_until(lock, due);
++                continue;
++            }
++            // Stopped outside the lock: the engine finishes what it was given
++            // and releases its context on its own thread.
++            std::unique_ptr<RenderEngine> engine = std::move(mEngine);
++            lock.unlock();
++            engine.reset();
++            ALOGI("Droidloom RenderEngine stopped after %lld s without drawing",
++                  static_cast<long long>(
++                          std::chrono::duration_cast<std::chrono::seconds>(mIdle).count()));
++            lock.lock();
++        }
++    }
++
++    const RenderEngineCreationArgs mArgs;
++    const std::chrono::nanoseconds mIdle;
++    mutable std::mutex mMutex;
++    std::condition_variable mWake;
++    std::unique_ptr<RenderEngine> mEngine GUARDED_BY(mMutex);
++    std::chrono::steady_clock::time_point mLastDraw GUARDED_BY(mMutex);
++    std::unordered_map<uint64_t, Mapping> mMappings GUARDED_BY(mMutex);
++    std::optional<ui::Size> mDisplaySize GUARDED_BY(mMutex);
++    bool mTracing GUARDED_BY(mMutex) = false;
++    bool mQuit GUARDED_BY(mMutex) = false;
++    std::thread mStopper;
++};
++
++std::unique_ptr<RenderEngine> RenderEngine::createOnDemand(const RenderEngineCreationArgs& args,
++                                                           std::chrono::nanoseconds idle) {
++    return std::make_unique<DroidloomOnDemandRenderEngine>(args, idle);
++}
++
++} // namespace android::renderengine
+diff --git a/libs/renderengine/include/renderengine/RenderEngine.h b/libs/renderengine/include/renderengine/RenderEngine.h
+index 3dd2faa..833396f 100644
+--- a/libs/renderengine/include/renderengine/RenderEngine.h
++++ b/libs/renderengine/include/renderengine/RenderEngine.h
+@@ -30,6 +30,7 @@
+ #include <ui/GraphicTypes.h>
+ #include <ui/Transform.h>
+ 
++#include <chrono>
+ #include <future>
+ #include <memory>
+ 
+@@ -103,6 +104,8 @@ namespace threaded {
+ class RenderEngineThreaded;
+ }
+ 
++class DroidloomOnDemandRenderEngine;
++
+ namespace impl {
+ class RenderEngine;
+ class ExternalTexture;
+@@ -174,6 +177,11 @@ public:
+ 
+     static std::unique_ptr<RenderEngine> create(const RenderEngineCreationArgs& args);
+ 
++    // Droidloom: a RenderEngine that starts its GPU context for the first
++    // draw and stops it after `idle` without one.
++    static std::unique_ptr<RenderEngine> createOnDemand(const RenderEngineCreationArgs& args,
++                                                        std::chrono::nanoseconds idle);
++
+     // Check if the device supports the given GraphicsApi.
+     //
+     // If called for GraphicsApi::VK then underlying (unprotected) VK resources will be preserved
+@@ -332,6 +340,7 @@ protected:
+ 
+     friend class impl::ExternalTexture;
+     friend class threaded::RenderEngineThreaded;
++    friend class DroidloomOnDemandRenderEngine;
+     friend class RenderEngineTest_cleanupPostRender_cleansUpOnce_Test;
+     const Threaded mThreaded;
+ 
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index 754273d..9ceb6c0 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -286,6 +286,10 @@ public:
+         return std::all_of(buffers.begin(), buffers.end(),
+                            [&](uint64_t buffer) { return status(buffer) == Status::Ready; });
+     }
++    bool failed(const std::set<uint64_t>& buffers) const {
++        return std::any_of(buffers.begin(), buffers.end(),
++                           [&](uint64_t buffer) { return status(buffer) == Status::Failed; });
++    }
+     bool forget(uint64_t buffer) {
+         if (status(buffer) == Status::Pending) return false;
+         mEntries.erase(buffer);
+@@ -1110,9 +1114,13 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     }
+     if (asyncImports) {
+         std::lock_guard lock(mState->mutex);
+-        // Pending and rejected imports select composed fallback. No new source
+-        // read is tracked until every allocation in this scene is usable.
+-        if (!mState->live || !mState->imports.ready(buffers)) return fallback("imports pending");
++        // No new source read is tracked until every allocation in this scene
++        // is usable. A rejected import is composed. While imports are pending
++        // the host keeps the last scene, as for a coalesced frame, and their
++        // completion repaints: composing them would start RenderEngine.
++        if (!mState->live) return fallback("stream lost");
++        if (mState->imports.failed(buffers)) return fallback("import failed");
++        if (!mState->imports.ready(buffers)) return true;
+     }
+     std::unordered_map<uint32_t, Last> next;
+     std::vector<std::pair<uint64_t, std::shared_ptr<Read>>> added;
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index d12dc33..52b3d5f 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -977,7 +977,10 @@ void SurfaceFlinger::init() FTL_FAKE_GUARD(kMainThreadContext) {
+                                            ? renderengine::RenderEngine::ContextPriority::Realtime
+                                            : renderengine::RenderEngine::ContextPriority::Medium);
+     chooseRenderEngineType(builder);
+-    mRenderEngine = renderengine::RenderEngine::create(builder.build());
++    // Droidloom: the host shows frames itself, and SF draws only what cannot
++    // go direct and captures; its GPU context runs only while it does.
++    mRenderEngine = renderengine::RenderEngine::createOnDemand(builder.build(),
++                                                               std::chrono::seconds(10));
+     mCompositionEngine->setRenderEngine(mRenderEngine.get());
+     mOffloadedCompositionEngine->setRenderEngine(mRenderEngine.get());
+     mMaxRenderTargetSize =
