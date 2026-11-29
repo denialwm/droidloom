@@ -573,13 +573,14 @@ impl DenialPresentationSink {
             task.render_targets.remove(&buffer);
         }
         // The host also releases an idle pool of the current generation.
-        if let Some(serial) = task.target_demand.serial()
-            && !task
+        if let Some(serial) = task.target_demand.serial() {
+            if !task
                 .render_targets
                 .values()
                 .any(|target| !target.revoked && target.configure_serial == serial)
-        {
-            task.target_demand.pool_released(serial);
+            {
+                task.target_demand.pool_released(serial);
+            }
         }
         Ok(())
     }
