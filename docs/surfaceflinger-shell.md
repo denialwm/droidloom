@@ -182,25 +182,47 @@ state lives in a table beside it.
 
 ## Stage 2: composition leaves SF
 
-SF still draws a task when its scene cannot be placed directly. Each case
-moves to the host:
+SF composes a task whenever one layer cannot be shown directly, and keeps a
+GPU context and host targets for it. On the Pad 4 with Settings open, SF held
+12 MiB of private GPU memory, two 32 MiB composition targets the presenter
+allocated for it, and its GL driver; the other 160 MiB it imported were the
+apps' own buffers. SF has to stop composing, so stage 2 starts from what apps
+can ask for, not from what SF can draw.
 
-| Today SF composes because | After |
-| --- | --- |
-| Layer edges off the host's pixel grid (fractional scale), including moving scenes (patches 0025, 0027) | Denial: a Denial protocol places subsurfaces in physical pixels, so these scenes go direct. Other compositors: the presenter's compositor. |
-| Window effects: blur, shadows, rounded corners | Blur is off (`ro.surface_flinger.supports_background_blur` 0). Shadows and corner rounding are turned off for Droidloom tasks: host windows carry their own decoration. What remains goes to the presenter's compositor. |
-| Colour transforms, HDR, LUTs | Compositors with the colour-management protocol get the layer with its description. The presenter's compositor applies the rest. |
-| Formats the compositor does not take | The presenter's compositor converts. |
-| Front-buffer and other non-placeable layers | The presenter's compositor. |
-| Protected content | Unsupported, as today. |
+**Dropped.** Effects apps cannot ask for are not drawn anywhere: the host
+draws its own windows and colour, and nothing in Denial or the presenter
+re-creates them. Window shadows, borders and box shadows, rounded corners,
+stretch and edge-extension effects, post-process shaders, colour transforms
+and SDR dimming. Blur stays off (`ro.surface_flinger.supports_background_blur`
+0), so apps see it unsupported, as the API allows. Patch 0034 shows these
+layers directly.
 
-The presenter's compositor is a small Rust Vulkan renderer in
-`droidloom-wayland`: it draws a scene's layer list, the same records SF
-sends today, into the task's host targets, which the presenter already
-allocates on demand. Every composition copy it makes logs a periodic warning,
-as in Denial, so each one is found and removed.
+**Shown directly.** Buffers in the 32-bit RGB formats, solid colours, alpha,
+crop, scale, the eight transforms, damage, and `FLAG_SECURE` layers.
 
-After stage 2, SF has nothing to draw for a task.
+**What apps need that the host does not take yet.** Each goes to Denial, which
+owns colour and HDR, through its own protocols; another compositor gets what
+it supports and the rest stays composed until a renderer is needed there.
+
+| Apps ask for | Through | Goes to |
+| --- | --- | --- |
+| HDR10, HLG and wide colour: dataspaces other than sRGB, static and dynamic HDR metadata | Vulkan and EGL colour spaces, `MediaCodec`, `setDataSpace` | Denial: an image description per subsurface (colour-management protocol); Denial tone-maps |
+| `RGBA_1010102`, `RGBA_FP16`, `RGB_565` | Vulkan swapchains, EGL configs | Denial imports them as DMA-BUFs |
+| Video and camera frames, NV12 and P010 | `MediaCodec` to a `SurfaceView`, camera previews | Denial samples YCbCr directly, as for the video wallpaper |
+| Layer edges off the host's pixel grid | fractional scale, moving scenes | Denial: subsurfaces placed in physical pixels |
+| A desired present time | Choreographer, Swappy, `eglPresentationTimeANDROID` | the presenter targets the matching grant, on lanes too |
+| LUTs | `SurfaceControl.Transaction.setLuts` (API 36) | Denial, when an app is found using them |
+| Front-buffered rendering | androidx low-latency stylus drawing | shown as an ordinary buffer, when an app is found using it |
+| Unpremultiplied alpha | `PixelFormat` with coverage blending | when an app is found using it |
+| Protected content | DRM video | unsupported, as today |
+
+SF logs each remaining cause once per layer ("Droidloom composes NAME:
+CAUSE"). Apps are tried one by one; a cause that shows up in a real app moves
+up the list, one that does not stays composed until stage 3 removes
+composition.
+
+`FLAG_SECURE` layers reach the host like any other. Keeping them out of host
+screenshots and screen sharing is the host's policy, not composition's.
 
 ## Stage 3: SF as a shell
 

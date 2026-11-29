@@ -1,0 +1,166 @@
+Subject: [PATCH] Droidloom: show what apps can use directly, log the rest
+
+A layer with a window effect apps cannot ask for made SurfaceFlinger
+compose the whole task on the GPU: window shadows, borders and box
+shadows, rounded corners, stretch and edge-extension effects,
+post-process shaders, colour transforms and dimming. The host draws its
+own windows and colour, so these are now dropped and the layer goes
+direct. FLAG_SECURE layers go direct as well.
+
+What still makes SurfaceFlinger compose is what an app asked for that the
+host does not take yet: protected content, sideband streams, render
+command buffers, blur, HDR metadata, LUTs, dataspaces other than sRGB,
+buffer formats, front buffers, unpremultiplied alpha, and scenes the host
+cannot place. Each is logged once per layer and cause ("Droidloom
+composes NAME: CAUSE"), to find app by app what is still needed.
+
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index 095f6fd..f08f36f 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -431,24 +431,52 @@ struct Export {
+     // when unknown or empty, which the host reads as the whole buffer.
+     Rect damage = Rect::INVALID_RECT;
+ };
++// Composition here costs a GPU context and targets per task, so each cause
++// is logged, once per layer and cause, to find what apps still need.
++void noteComposition(const compositionengine::OutputLayer& layer, const char* reason) {
++    static std::mutex mutex;
++    static std::set<std::pair<std::string, const char*>> noted;
++    const auto& s = static_cast<const surfaceflinger::frontend::LayerSnapshot&>(
++        *layer.getLayerFE().getCompositionState());
++    std::lock_guard lock(mutex);
++    if (noted.size() > 1024) noted.clear();
++    if (noted.emplace(s.name, reason).second)
++        ALOGW("Droidloom composes %s: %s", s.name.c_str(), reason ? reason : "unknown");
++}
++// Why a layer is composed here and not shown directly: what an app asked for
++// that the host does not take yet. Effects apps cannot ask for (window
++// shadows, borders, rounded corners, stretch and edge effects, post-process
++// shaders, colour transforms, dimming) are dropped, never composed: the host
++// draws its own windows and colour. FLAG_SECURE layers are shown as any other.
++const char* composeReason(const surfaceflinger::frontend::LayerSnapshot& s,
++                          const compositionengine::impl::OutputLayerCompositionState& o) {
++    if (s.hasProtectedContent) return "protected content";
++    if (s.sidebandStream) return "sideband stream";
++    if (s.renderCommandBuffer) return "render commands";
++    if (s.hasBlur()) return "blur";
++    // SurfaceFlinger forces composition for the effects dropped here and for
++    // SMPTE 2094-50 dynamic HDR metadata.
++    if (s.forceClientComposition && !s.drawShadows() && !s.stretchEffect.hasEffect() &&
++        !s.edgeExtensionEffect.hasEffect() && !s.hasBorderSettings() &&
++        !s.hasBoxShadowSettings() && !s.postProcessEffect)
++        return "dynamic HDR metadata";
++    if (s.hdrMetadata.validTypes) return "HDR metadata";
++    if (s.luts || o.appLuts) return "LUTs";
++    if (o.dataspace != ui::Dataspace::V0_SRGB && o.dataspace != ui::Dataspace::SRGB &&
++        o.dataspace != ui::Dataspace::UNKNOWN)
++        return "dataspace";
++    if (o.overrideInfo.buffer) return "cached composition";
++    if (!std::isfinite(s.alpha) || s.alpha < 0 || s.alpha > 1) return "alpha";
++    return nullptr;
++}
+ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint32_t width,
+-                              uint32_t height) {
++                              uint32_t height, const char** reason) {
+     const auto& o = layer.getState();
+     const auto& s = static_cast<const surfaceflinger::frontend::LayerSnapshot&>(
+         *layer.getLayerFE().getCompositionState());
+-    if (s.forceClientComposition || o.forceClientComposition || s.hasProtectedContent ||
+-        s.isSecure || s.hasBlur() || s.drawShadows() || s.hasBorderSettings() ||
+-        s.hasBoxShadowSettings() || s.roundedCorner.hasSfDrawnRadius() ||
+-        s.parentRoundedCorner.hasSfDrawnRadius() || s.stretchEffect.hasEffect() ||
+-        s.edgeExtensionEffect.hasEffect() || s.postProcessShader || s.renderCommandBuffer ||
+-        s.isTextureSamplingBehind || !s.colorTransformIsIdentity || s.sidebandStream ||
+-        s.hdrMetadata.validTypes || s.luts || o.appLuts || o.generatedLuts ||
+-        o.overrideInfo.buffer || o.dimmingRatio != 1.0f || !std::isfinite(s.alpha) || s.alpha < 0 ||
+-        s.alpha > 1 ||
+-        (o.dataspace != ui::Dataspace::V0_SRGB && o.dataspace != ui::Dataspace::SRGB &&
+-         o.dataspace != ui::Dataspace::UNKNOWN))
+-        return {};
++    if ((*reason = composeReason(s, o))) return {};
+     const auto r = o.displayFrame;
++    *reason = "outside the task";
+     if (r.isEmpty() || r.left < 0 || r.top < 0 || r.right > static_cast<int32_t>(width) ||
+         r.bottom > static_cast<int32_t>(height))
+         return {};
+@@ -464,6 +492,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+              .color = 0,
+              .opaque = s.isOpaque};
+     if (!e.buffer) {
++        *reason = "no content";
+         if (!s.fillsColor()) return {};
+         auto channel = [](float v) {
+             return static_cast<uint32_t>(std::round(std::clamp(v, 0.0f, 1.0f) * 255));
+@@ -474,8 +503,13 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+         return e;
+     }
+     const auto* c = handle(e.buffer);
+-    if (!c || s.isFrontBuffered()) return {};
++    *reason = "buffer format";
++    if (!c) return {};
++    *reason = "front buffer";
++    if (s.isFrontBuffered()) return {};
++    *reason = "unpremultiplied alpha";
+     if (s.blendMode != hal::BlendMode::NONE && !s.premultipliedAlpha && !s.contentOpaque) return {};
++    *reason = "buffer transform";
+     e.format = c->format;
+     // An opaque Android layer may contain arbitrary bits in its alpha channel.
+     // Import the same planes and modifier as XRGB/XBGR so sampling ignores
+@@ -499,6 +533,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+     for (float v : {e.source.left, e.source.top, e.source.right, e.source.bottom})
+         if (!std::isfinite(v) || v < 0 || v > 16384) return {};
+     if (e.source.isEmpty()) return {};
++    *reason = nullptr;
+     const Rect damage = s.surfaceDamage.getBounds();
+     if (damage.isValid() &&
+         !Rect(e.buffer->getWidth(), e.buffer->getHeight()).intersect(damage, &e.damage))
+@@ -780,7 +815,11 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         if (mState->commits.defer()) return true;
+         bool unplaceable = false;
+         if (mState->commits.takeFallback(&unplaceable)) {
+-            if (unplaceable) mUnplaceable = sceneShape(mScene);
++            if (unplaceable) {
++                mUnplaceable = sceneShape(mScene);
++                ALOGW_IF(!mUnplaceableNoted, "Droidloom composes a scene the host cannot place");
++                mUnplaceableNoted = true;
++            }
+             return false;
+         }
+     }
+@@ -788,9 +827,20 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     std::set<uint64_t> buffers;
+     for (auto* layer : output.getOutputLayersOrderedByZ()) {
+         if (layer->getState().visibleRegion.isEmpty()) continue;
+-        auto e = prepare(*layer, width, height);
+-        if (!e || exports.size() == kMaxLayers) return false;
+-        if (e->buffer && !buffers.insert(e->buffer->getId()).second) return false;
++        const char* reason = nullptr;
++        auto e = prepare(*layer, width, height, &reason);
++        if (!e) {
++            noteComposition(*layer, reason);
++            return false;
++        }
++        if (exports.size() == kMaxLayers) {
++            noteComposition(*layer, "more layers than the host takes");
++            return false;
++        }
++        if (e->buffer && !buffers.insert(e->buffer->getId()).second) {
++            noteComposition(*layer, "one buffer in two layers");
++            return false;
++        }
+         exports.push_back(std::move(*e));
+     }
+     if (exports.empty() || mNextTicket > UINT64_MAX - exports.size()) return false;
+diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
+index bbabe25..9e7fc21 100644
+--- a/services/surfaceflinger/DroidloomLayers.h
++++ b/services/surfaceflinger/DroidloomLayers.h
+@@ -79,6 +79,7 @@ class DroidloomLayers {
+     std::vector<uint64_t> mScene;
+     // Shape of the last scene the host could not place, composed until it changes.
+     std::vector<uint64_t> mUnplaceable;
++    bool mUnplaceableNoted = false;
+     struct State;
+     std::shared_ptr<State> mState;
+     base::unique_fd mRequests;
