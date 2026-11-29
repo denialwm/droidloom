@@ -1,0 +1,29 @@
+Subject: [PATCH] Droidloom: send every frame that waited for a lane to start
+
+A new lane holds its first frame until the compositor has the last one
+sent there. Frames the app queued meanwhile waited as well, but only one
+was acquired once the wait ended. The rest waited for a release, which
+the host gives only when a newer frame replaces the one it shows: the
+app ran out of buffers and its main thread blocked on a dequeue. Every
+waiting frame now goes on the lane.
+
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 49cb509..56190d9 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -681,10 +681,13 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+             BQA_LOGE("No matching SurfaceControls found: mSurfaceControlsWithPendingCallback was "
+                      "empty.");
+         }
+-        // A lane's first frame waited for the compositor's last one to land.
++        // A lane's first frame waited for the compositor's last one to land,
++        // and so did every frame queued behind it: send them all. One left
++        // behind would wait for a release that only a newer frame brings.
+         if (l.fd.ok() && !l.started && mSurfaceControlsWithPendingCallback.empty() &&
+             mSyncedFrameNumbers.empty()) {
+-            acquireNextBufferLocked(std::nullopt);
++            while (mNumFrameAvailable > 0 && acquireNextBufferLocked(std::nullopt) == OK) {
++            }
+         }
+     }
+ }
