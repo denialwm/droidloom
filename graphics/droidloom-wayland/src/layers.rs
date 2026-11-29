@@ -29,6 +29,8 @@ pub(super) struct Globals {
     pub subcompositor: wl_subcompositor::WlSubcompositor,
     pub shm: wl_shm::WlShm,
     pub alpha: Option<WpAlphaModifierV1>,
+    /// Denial's exact placement: layer edges on any task pixel.
+    pub placement: Option<crate::exact_placement::DenialExactPlacementManagerV1>,
 }
 struct Source {
     metadata: Buffer,
@@ -100,6 +102,7 @@ struct View {
     role: wl_subsurface::WlSubsurface,
     viewport: WpViewport,
     alpha: WpAlphaModifierSurfaceV1,
+    placement: Option<crate::exact_placement::DenialExactPlacementV1>,
     sync: Option<WpLinuxDrmSyncobjSurfaceV1>,
     content: Option<Content>,
     solid: Option<(u32, wl_buffer::WlBuffer)>,
@@ -184,6 +187,9 @@ impl View {
             self.viewport.set_source(-1.0, -1.0, -1.0, -1.0);
             self.viewport.set_destination(-1, -1);
             self.role.set_position(0, 0);
+            if let Some(placement) = self.placement.take() {
+                placement.destroy();
+            }
             self.surface.set_opaque_region(None);
             self.geometry = None;
             self.colour.clear_representation();
@@ -237,6 +243,8 @@ fn view_for_layer<'a>(
 struct Geometry {
     above: Option<u64>,
     destination: [i32; 4],
+    /// The layer's own rectangle in task pixels, for exact placement.
+    pixels: [i32; 4],
     source: [u32; 4],
     transform: u32,
     alpha: u32,
@@ -260,6 +268,7 @@ impl Geometry {
                 (edge(x + w, logical.0, physical.0) - dx).max(1),
                 (edge(y + h, logical.1, physical.1) - dy).max(1),
             ],
+            pixels: l.destination,
             source: if l.buffer == 0 {
                 [0, 0, 256, 256]
             } else {
@@ -278,6 +287,9 @@ impl Drop for View {
             sync.destroy();
         }
         self.alpha.destroy();
+        if let Some(placement) = self.placement.take() {
+            placement.destroy();
+        }
         self.viewport.destroy();
         self.role.destroy();
         self.surface.destroy();
@@ -863,8 +875,13 @@ impl App {
         let task = self.tasks.get(&object)?;
         let enabled =
             self.layer_globals.alpha.is_some() && task.accepts_present() && !task.suspended;
-        // The grid submit_layer_scene checks edges against.
-        let (logical_width, logical_height) = task.logical_size.unwrap_or_default();
+        // The grid submit_layer_scene checks edges against; none where the
+        // compositor places layers on any task pixel.
+        let (logical_width, logical_height) = if self.layer_globals.placement.is_some() {
+            (0, 0)
+        } else {
+            task.logical_size.unwrap_or_default()
+        };
         Some([
             if enabled {
                 wire::SUPPORTED | self.colour.capabilities()
@@ -1655,22 +1672,23 @@ impl App {
             }
         }
         let task = &self.tasks[&object];
-        let exact_geometry = stream.staged.layers().iter().all(|(l, _)| {
-            let Some((lw, lh)) = task.logical_size else {
-                return false;
-            };
-            let [x, y, w, h] = l.destination;
-            [
-                (i64::from(x), lw, width),
-                (i64::from(y), lh, height),
-                (i64::from(x) + i64::from(w), lw, width),
-                (i64::from(y) + i64::from(h), lh, height),
-            ]
-            .iter()
-            .all(|&(edge, logical, physical)| {
-                physical > 0 && edge * i64::from(logical) % i64::from(physical) == 0
-            })
-        });
+        let exact_geometry = self.layer_globals.placement.is_some()
+            || stream.staged.layers().iter().all(|(l, _)| {
+                let Some((lw, lh)) = task.logical_size else {
+                    return false;
+                };
+                let [x, y, w, h] = l.destination;
+                [
+                    (i64::from(x), lw, width),
+                    (i64::from(y), lh, height),
+                    (i64::from(x) + i64::from(w), lw, width),
+                    (i64::from(y) + i64::from(h), lh, height),
+                ]
+                .iter()
+                .all(|&(edge, logical, physical)| {
+                    physical > 0 && edge * i64::from(logical) % i64::from(physical) == 0
+                })
+            });
         let colours_ready = stream.colours_ready(&self.colour);
         let valid = kept
             && colours_ready
@@ -1933,6 +1951,7 @@ impl App {
                     role,
                     viewport,
                     alpha,
+                    placement: None,
                     sync,
                     content: None,
                     solid: None,
@@ -1979,6 +1998,13 @@ impl App {
                         let [dx, dy, dw, dh] = geometry.destination;
                         v.role.set_position(dx, dy);
                         v.viewport.set_destination(dw, dh);
+                        if let Some(manager) = &self.layer_globals.placement {
+                            let placement = v
+                                .placement
+                                .get_or_insert_with(|| manager.get_placement(&v.surface, qh, ()));
+                            let [x, y, w, h] = geometry.pixels;
+                            placement.set_rectangle(x, y, w, h, width, height);
+                        }
                         v.alpha.set_multiplier(geometry.alpha);
                         if geometry.opaque {
                             let r = Region::new(&self.compositor)?;

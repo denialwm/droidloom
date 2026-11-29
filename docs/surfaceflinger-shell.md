@@ -224,7 +224,7 @@ it supports and the rest stays composed until a renderer is needed there.
 | `RGBA_1010102`, `RGBA_FP16`, `RGB_565` | Vulkan swapchains, EGL configs | done, with a description; the compositor's DMA-BUF formats decide |
 | Video and camera frames, NV12 and P010 | `MediaCodec` to a `SurfaceView`, camera previews | presenter done; Denial advertises the BT.601, BT.709 and BT.2020 matrices and honours them when sampling YCbCr |
 | HDR output from apps | Android's display HDR capabilities | the composer HAL reports the host display's HDR types, so apps choose HDR |
-| Layer edges off the host's pixel grid | fractional scale, moving scenes | Denial: subsurfaces placed in physical pixels |
+| Layer edges off the host's pixel grid | fractional scale | done: Denial places subsurfaces on the task's pixels (`denial-exact-placement-v1`); the presenter then sends SF no grid |
 | A desired present time | Choreographer, Swappy, `eglPresentationTimeANDROID` | the presenter targets the matching grant, on lanes too |
 | LUTs | `SurfaceControl.Transaction.setLuts` (API 36) | Denial, when an app is found using them |
 | Front-buffered rendering | androidx low-latency stylus drawing | shown as an ordinary buffer, when an app is found using it |

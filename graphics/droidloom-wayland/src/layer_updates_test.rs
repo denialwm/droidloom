@@ -79,6 +79,7 @@ impl Wire {
             role,
             viewport,
             alpha,
+            placement: None,
             sync: None,
             content: None,
             solid: None,
@@ -139,6 +140,7 @@ fn geometry() -> Geometry {
     Geometry {
         above: None,
         destination: [0, 0, 100, 100],
+        pixels: [0, 0, 100, 100],
         source: [0, 0, 256, 256],
         transform: 0,
         alpha: u32::MAX,

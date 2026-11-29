@@ -688,7 +688,9 @@ acceptance schedules another composition using the latest Android snapshot.
 Rejected scenes release only their newly tracked, never-attached reads and force
 a composed fallback; reused reads retain their original GPU dependencies.
 Status -95 means the host cannot place the arrangement at all, such as a layer
-edge off its logical pixel grid: the sender composes it without asking again
+edge off its logical pixel grid on a compositor without Denial's exact
+placement (`denial-exact-placement-v1`, which places each layer's subsurface on
+the task's own pixels and so lifts the grid): the sender composes it without asking again
 until its layers, size or configure serial change. Status -11 rejects only that
 scene, and the next composition asks again. Once a frame is composed, the
 sender asks again only after the scene's shape (layers, placement, size and

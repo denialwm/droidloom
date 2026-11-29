@@ -8,6 +8,7 @@ mod clock;
 mod colour;
 mod controllers;
 mod density;
+mod exact_placement;
 mod fence_wakeup;
 mod frame_timeline;
 mod gpu_layouts;
@@ -3726,6 +3727,7 @@ fn run() -> Result<(), PresenterError> {
             subcompositor: globals.bind(&qh, 1..=1, ())?,
             shm: globals.bind(&qh, 1..=1, ())?,
             alpha: globals.bind(&qh, 1..=1, ()).ok(),
+            placement: globals.bind(&qh, 1..=1, ()).ok(),
         },
         colour: colour::Colour::bind(&globals, &qh),
         clipboard: clipboard::Clipboard::new(
