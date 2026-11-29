@@ -422,6 +422,9 @@ fn decode_batch(p: &[u8], descriptors: usize) -> Result<Vec<BatchLayer>, WireErr
 /// when the sender does not wait for individual stage acknowledgements.
 pub struct Staging<T> {
     layers: Vec<(Layer, Option<T>)>,
+    /// Which layers arrived as keep records: a scene that waits is filled
+    /// again on each attempt, from what the layer shows by then.
+    kept: Vec<bool>,
     failed: bool,
 }
 
@@ -429,6 +432,7 @@ impl<T> Default for Staging<T> {
     fn default() -> Self {
         Self {
             layers: Vec::new(),
+            kept: Vec::new(),
             failed: false,
         }
     }
@@ -441,8 +445,38 @@ impl<T> Staging<T> {
             self.failed = true;
             return false;
         }
+        self.kept.push(layer.keep);
         self.layers.push((layer, acquire));
         true
+    }
+
+    /// Put what each kept layer shows in its place: `shows` gives a layer's
+    /// allocation and ticket. False when a kept layer shows nothing.
+    pub fn fill_kept(&mut self, mut shows: impl FnMut(u64) -> Option<(u64, u64)>) -> bool {
+        let mut filled = true;
+        for ((l, _), kept) in self.layers.iter_mut().zip(&self.kept) {
+            if !kept {
+                continue;
+            }
+            match shows(l.id) {
+                Some((buffer, ticket)) => {
+                    l.buffer = buffer;
+                    l.ticket = ticket;
+                    l.keep = false;
+                }
+                None => filled = false,
+            }
+        }
+        filled
+    }
+
+    /// The layers as the sender sent them, kept layers left out.
+    pub fn sent(&self) -> impl Iterator<Item = &Layer> {
+        self.layers
+            .iter()
+            .zip(&self.kept)
+            .filter(|(_, kept)| !**kept)
+            .map(|((l, _), _)| l)
     }
 
     /// Whether any stage in the current scene exceeded its resource bound.
@@ -455,20 +489,17 @@ impl<T> Staging<T> {
         &self.layers
     }
 
-    /// Change staged layers in place: a receiver fills kept layers.
-    pub fn layers_mut(&mut self) -> &mut [(Layer, Option<T>)] {
-        &mut self.layers
-    }
-
     /// Abort or reject a scene, closing owned resources and retaining capacity.
     pub fn clear(&mut self) {
         self.layers.clear();
+        self.kept.clear();
         self.failed = false;
     }
 
     /// Take a validated scene; callers restore its empty allocation after use.
     pub fn take(&mut self) -> Vec<(Layer, Option<T>)> {
         self.failed = false;
+        self.kept.clear();
         std::mem::take(&mut self.layers)
     }
 
@@ -1170,6 +1201,36 @@ mod tests {
         assert!(!staging.failed());
         assert!(staging.push(layer(), None));
         assert_eq!(staging.layers().len(), 1);
+    }
+
+    #[test]
+    fn a_waiting_scene_fills_kept_layers_again_on_each_attempt() {
+        let mut staging = Staging::<()>::default();
+        let mut keep = layer();
+        keep.id = 2;
+        keep.buffer = 0;
+        keep.ticket = 0;
+        keep.keep = true;
+        assert!(staging.push(layer(), None));
+        assert!(staging.push(keep, None));
+        // Only what the sender named itself is checked as its own.
+        assert_eq!(staging.sent().count(), 1);
+        let mut shown = (1 << 63 | 5, 1 << 63 | 40);
+        assert!(staging.fill_kept(|id| (id == 2).then_some(shown)));
+        assert_eq!(staging.layers()[1].0.buffer, shown.0);
+        assert!(!staging.layers()[1].0.keep);
+        // The scene waited; the app's lane showed a newer frame meanwhile.
+        shown = (1 << 63 | 6, 1 << 63 | 41);
+        assert_eq!(staging.sent().count(), 1);
+        assert!(staging.fill_kept(|id| (id == 2).then_some(shown)));
+        assert_eq!(
+            (staging.layers()[1].0.buffer, staging.layers()[1].0.ticket),
+            shown
+        );
+        assert!(!staging.fill_kept(|_| None));
+        staging.clear();
+        assert!(staging.push(layer(), None));
+        assert_eq!(staging.sent().count(), 1);
     }
 
     #[test]

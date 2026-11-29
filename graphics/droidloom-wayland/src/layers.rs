@@ -1656,24 +1656,19 @@ impl App {
             lane,
         } = commit;
         // A kept layer shows what its view shows: SurfaceFlinger's last frame
-        // or one its app sent on the lane since. SurfaceFlinger never names a
-        // lane's allocations or tickets itself.
-        let mut kept = true;
-        for (l, _) in stream.staged.layers_mut() {
-            if !lane && (l.buffer & LANE_BIT != 0 || l.ticket & LANE_BIT != 0) {
-                kept = false;
-            }
-            if l.keep {
-                match stream.views.get(&l.id).and_then(View::source) {
-                    Some((buffer, ticket)) => {
-                        l.buffer = buffer;
-                        l.ticket = ticket;
-                        l.keep = false;
-                    }
-                    None => kept = false,
-                }
-            }
-        }
+        // or one its app sent on the lane since, filled again each time a
+        // waiting scene is tried. SurfaceFlinger never names a lane's
+        // allocations or tickets itself.
+        let named_lane = !lane
+            && stream
+                .staged
+                .sent()
+                .any(|l| l.buffer & LANE_BIT != 0 || l.ticket & LANE_BIT != 0);
+        let views = &stream.views;
+        let kept = !named_lane
+            && stream
+                .staged
+                .fill_kept(|id| views.get(&id).and_then(View::source));
         let task = &self.tasks[&object];
         let exact_geometry = self.layer_globals.placement.is_some()
             || stream.staged.layers().iter().all(|(l, _)| {
@@ -1693,7 +1688,9 @@ impl App {
                 })
             });
         let colours_ready = stream.colours_ready(&self.colour);
-        let refusal = if !kept {
+        let refusal = if named_lane {
+            Some("SurfaceFlinger named a lane's buffer")
+        } else if !kept {
             Some("a kept layer has nothing to keep")
         } else if !colours_ready {
             Some("colour descriptions pending")
