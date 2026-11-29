@@ -172,6 +172,15 @@ the first reason a frame bypassed it (`Droidloom frame lane N ended after F
 frames: REASON`), SF with why it revoked (`... revoked: REASON`, for
 composition the fallback that caused it). The presenter logs, at most once a
 second, why it turned a scene down (`scene turned down: REASON`).
+
+A buffer the app never gets back shows as a stalled dequeue. BBQ logs a
+dequeue that waits a second, once per wait, with who holds each buffer
+(`dequeue waited 1 s: ... held: FRAME:WHO`, `C` SF, `L` the lane, `LC`
+both), and a lane release for a frame the lane does not hold. The presenter
+logs, once a second, lane frames off screen that the compositor has not
+released for a second, and every release it could not send to the app. The
+presenter looks once per pass whether a lane frame's read has ended, and
+sends its release in the same pass it drops the read.
 A scene that waits for a release is filled again from what its kept layers
 show when it is retried.
 
