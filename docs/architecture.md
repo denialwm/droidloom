@@ -267,8 +267,8 @@ request per generation bounds retries. Bootstrap uses the same demand path when
 a caller dequeues a target. Older peers retain eager allocation.
 Stale requests and closing windows allocate nothing. Resizing retires older
 targets under their existing GPU release rules; a pool already needed for the
-current geometry remains available for later fallback. Pending source imports
-can still require fallback, so savings depend on the workload. This removes
+current geometry remains available for later fallback. A scene whose source
+imports are pending waits for them instead of falling back. This removes
 unnecessary allocations and target borrowing, not producer buffers or GPU fences.
 
 The presenter sleeps until a Wayland, Android transport, text-input, clipboard,
@@ -510,8 +510,8 @@ SurfaceFlinger retires imports from removed layers or obsolete allocation sizes
 on the next scene, instead of keeping every resize allocation until the 128-entry
 protocol cap. An idle import of a layer's current size and format stays while
 its producer still holds the buffer, so a video decoder's dozen buffers and an
-app's four full-window ones stay imported: a buffer imported again composes that
-frame while the import travels. A buffer the producer freed leaves as soon as the
+app's four full-window ones stay imported: a scene with a buffer imported again
+waits for the import while the host shows the last one. A buffer the producer freed leaves as soon as the
 host stops reading it. Current and host-busy allocations are exempt from eviction;
 only a successful host unregister permits dropping the owning GraphicBuffer.
 Busy or pending imports retry after completion, including when the visible scene

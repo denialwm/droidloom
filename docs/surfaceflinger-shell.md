@@ -1,8 +1,8 @@
 # SurfaceFlinger as a shell
 
-Status: accepted 2026-11-29. Stage 1 is built and not yet measured; the
-later stages are design. The [architecture](architecture.md) describes what
-runs today.
+Status: accepted 2026-11-29. Stage 1 and stage 3's on-demand RenderEngine
+are built; the rest of the later stages is design. The
+[architecture](architecture.md) describes what runs today.
 
 Droidloom already shows most Android frames without SurfaceFlinger drawing
 them: SF resolves a task's layers and hands the original app buffers to the
@@ -269,13 +269,21 @@ screenshots and screen sharing is the host's policy, not composition's.
 
 With no frames and no composition, SF is cut down to what Android needs:
 
-- **No RenderEngine.** SF starts no GPU context, compiles no shaders and keeps
-  no texture caches. A stub answers the few calls left.
-- **Captures.** Window-manager task snapshots are off
-  (`config_disableTaskSnapshots`). Other `captureLayers` and
-  `captureDisplay` callers get a failure. During this stage the stub logs
-  every caller; an Android transition found to need a capture is handled then.
-  Apps that capture their own window with `PixelCopy` receive an error.
+- **RenderEngine on demand.** SF starts no GPU context at boot. The first
+  draw, a scene that cannot be shown directly or a capture, starts the real
+  engine, and it stops after 10 s without a draw, freeing its context, shader
+  caches and textures. The buffers SF maps in between are kept, held weakly,
+  and mapped into the engine when it starts. SF logs each start and stop
+  ("Droidloom RenderEngine starts for REASON").
+- **No composition to cover an import.** A scene whose buffers the host is
+  still importing waits for them; the host keeps showing the last scene, and
+  the finished import shows the new one. Only a failed import or a lost
+  stream composes. A scene moving after it was composed stays composed until
+  its shape settles; one that was shown directly stays direct while it moves.
+  SF logs each stretch of composition once, with the cause that began it
+  ("Droidloom DISPLAY composes: CAUSE").
+- **Captures** start the engine for their draw, so screenshots and the other
+  capture callers keep working.
 - **The bootstrap display** completes its frames inside SF from the grant
   timing, without a Composer round trip.
 - **Frame timeline, TimeStats, jank tracking, region sampling, layer caching
@@ -306,4 +314,11 @@ Vulkan game, one HWUI scrolling app and one video, at 120 Hz on a phone.
   [frame-stage timing](BUILDING.md#frame-stage-timing-baselines).
 
 Stage 1 is expected to remove SF's per-frame work for laned layers; stages 2
-and 3 to remove SF's GPU context and memory. Neither is measured yet.
+and 3 to remove SF's GPU context and memory.
+
+The on-demand RenderEngine, measured on the Pad 4 with YouTube Music playing a
+video on lanes: SF's only GPU client is its import client (160 MiB of app
+buffers, all shared); the RenderEngine client, 200 MiB with a screenshot's
+targets, is gone. SF's resident memory is 27 MB while the engine never ran,
+47 MB while it runs and 45 MB after it stopped. A screenshot starts the
+engine and it is gone 10 s later.
