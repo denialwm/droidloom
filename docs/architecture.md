@@ -266,8 +266,11 @@ composition dequeue requests the current generation's three host targets; one
 request per generation bounds retries. Bootstrap uses the same demand path when
 a caller dequeues a target. Older peers retain eager allocation.
 Stale requests and closing windows allocate nothing. Resizing retires older
-targets under their existing GPU release rules; a pool already needed for the
-current geometry remains available for later fallback. A scene whose source
+targets under their existing GPU release rules. A pool for the current
+geometry stays for 10 s after SurfaceFlinger last composed into it, then goes
+too; a direct scene that kept the last composed frame under its layers gets
+the plain backing instead, so that frame's target goes with it. SurfaceFlinger
+asks for a new pool when it composes again. A scene whose source
 imports are pending waits for them instead of falling back. This removes
 unnecessary allocations and target borrowing, not producer buffers or GPU fences.
 
