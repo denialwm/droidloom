@@ -375,9 +375,6 @@ artifact comparisons, native input ownership checks, direct SystemUI channel
 checks and one-shot catalog access. The nonvisual `ChannelsProbe`, run as Android
 shell UID 2000, verifies that unauthorized clients cannot obtain descriptors or
 open the private host paths, and repeated denials do not leak descriptors.
-`MediaProbe`, in the same jar, holds a silent media session with artwork and
-prints each transport command it receives, for checking the host's MPRIS
-player without a media app.
 Manual editor/IME behavior, clipboard and notification actions, recovery and
 host display cycling still need acceptance on each target. These checks establish
 the removed process and relay hops, without claiming measured latency or net RSS
