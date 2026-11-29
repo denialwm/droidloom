@@ -66,8 +66,10 @@ session's own transport controls; `Stop` pauses an app that offers no stop.
 emits `Seeked`. A session that never played and has no title is not shown,
 and a player's name goes away with its session and whenever Android
 disconnects. Volume stays with the host output (`Volume` reads 1.0); loop,
-shuffle and track lists are not mapped. Android still forwards the app's
-media notification.
+shuffle and track lists are not mapped. While the presenter holds a
+session as a player, the app's media notification for that session is not
+forwarded: the desktop's media controls stand in for it, as Android's own
+media player does. It comes back when the player goes.
 
 ## Apps that check the hardware by name
 

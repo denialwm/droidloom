@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
+import android.media.session.MediaSession;
 import com.android.droidloom.runtime.HostChannel;
 import android.os.Bundle;
 import android.os.Handler;
@@ -27,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.UUID;
+import java.util.function.Predicate;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -49,6 +51,9 @@ public final class NotificationBridge extends NotificationListenerService implem
     private boolean dirty;
     private volatile boolean stopped, connected, listening;
     private volatile HostChannel socket;
+    // A media notification whose session the host already holds as a player
+    // stays in Android: the player is the host's card for it.
+    private volatile Predicate<MediaSession.Token> hostPlayer = token -> false;
     private static final class Entry {
         final StatusBarNotification sbn;
         final String version;
@@ -58,6 +63,17 @@ public final class NotificationBridge extends NotificationListenerService implem
         }
     }
     public NotificationBridge(Context context) { this.context=context; main=new Handler(context.getMainLooper()); }
+    /** Names the media sessions the host shows as players; their notifications stay here. */
+    public void setHostPlayers(Predicate<MediaSession.Token> players) { hostPlayer=players; }
+    /** Sends the set again, for a changed [setHostPlayers] answer. */
+    public void refresh() { synchronized(lock) { dirty=true; lock.notifyAll(); } }
+    private boolean shownAsPlayer(StatusBarNotification sbn) {
+        Bundle extras=sbn.getNotification().extras;
+        if(extras==null) return false;
+        try {
+            return hostPlayer.test(extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token.class));
+        } catch(RuntimeException e) { return false; }
+    }
     public void start() {
         try {
             registerAsSystemService(context, new ComponentName(context, NotificationBridge.class), UserHandle.USER_SYSTEM);
@@ -155,6 +171,9 @@ public final class NotificationBridge extends NotificationListenerService implem
                     entries=new ArrayList<>(active.values()); dirty=false;
                     alerts=new HashSet<>(alerting); alerting.clear();
                 }
+                // Removed from the host like a dismissed one; back as a new post
+                // when the player goes.
+                entries.removeIf(entry -> shownAsPlayer(entry.sbn));
                 LinkedHashMap<String,String> next = new LinkedHashMap<>();
                 if(initial) send(out,new JSONObject().put("type","begin"));
                 else {

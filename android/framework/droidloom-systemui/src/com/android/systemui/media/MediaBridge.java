@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONObject;
 
 /**
@@ -58,6 +59,9 @@ public final class MediaBridge implements AutoCloseable {
     private boolean dirty;
     private volatile boolean stopped, connected;
     private volatile HostChannel socket;
+    // The sessions the host holds as players; replaced whole, never changed.
+    private volatile Set<MediaSession.Token> published = Set.of();
+    private volatile Runnable onPublished;
 
     private final class Player extends MediaController.Callback {
         final int id;
@@ -91,6 +95,21 @@ public final class MediaBridge implements AutoCloseable {
         } catch (Exception e) {
             Log.e(TAG, "Media session listener registration failed: " + e.getClass().getSimpleName());
         }
+    }
+
+    /** Runs, on any thread, when the sessions the host holds change. */
+    public void setOnPublished(Runnable listener) { onPublished = listener; }
+
+    /** The host holds [token]'s session as a player, with its own controls. */
+    public boolean publishes(MediaSession.Token token) {
+        return token != null && published.contains(token);
+    }
+
+    private void publish(Set<MediaSession.Token> tokens) {
+        if (tokens.equals(published)) return;
+        published = tokens;
+        Runnable listener = onPublished;
+        if (listener != null) listener.run();
     }
 
     /** Main thread: follows the active session list. */
@@ -186,8 +205,13 @@ public final class MediaBridge implements AutoCloseable {
                     send(out, new JSONObject().put("type", "remove").put("id", id));
                     sent.remove(id);
                 }
+                HashSet<MediaSession.Token> tokens = new HashSet<>();
+                for (Player player : list) if (sent.containsKey(player.id))
+                    tokens.add(player.controller.getSessionToken());
+                publish(Set.copyOf(tokens));
             }
         } catch (Exception e) { closeSocket(current); }
+        finally { publish(Set.of()); }
     }
 
     /** A session that never played and names nothing is not a player yet. */
@@ -380,7 +404,7 @@ public final class MediaBridge implements AutoCloseable {
     public void dump(PrintWriter out) {
         synchronized (lock) {
             out.println("DROIDLOOM_MEDIA_ABI=" + ABI + "; mediaConnected=" + connected
-                    + " mediaPlayers=" + players.size());
+                    + " mediaPlayers=" + players.size() + " mediaPublished=" + published.size());
         }
     }
 }

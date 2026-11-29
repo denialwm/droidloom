@@ -36,6 +36,8 @@ public class SystemUIService extends Service {
         notifications = new com.android.systemui.notifications.NotificationBridge(this);
         notifications.start();
         media = new com.android.systemui.media.MediaBridge(this);
+        notifications.setHostPlayers(media::publishes);
+        media.setOnPublished(notifications::refresh);
         media.start();
         wifi = new com.android.systemui.wifi.WifiProvisioning(this);
         wifi.start();
