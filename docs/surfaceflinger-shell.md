@@ -64,9 +64,9 @@ presenter, and its release comes back through the app's own
 ### Grant
 
 The presenter offers `FRAME_LANES`, layer-stream capability bit 9. SF grants a
-lane for a layer it exports directly once the scene shape has settled (the
-100 ms `ShapeSettle` of patch 0027), and only for a layer with a buffer
-release channel; SF keeps those channels by layer sequence
+lane for a layer from the first scene that exports it directly, moving or
+not ([patch 0046](../android/surfaceflinger/0046-droidloom-lanes-start-at-once.patch)),
+and only for a layer with a buffer release channel; SF keeps those channels by layer sequence
 ([patch 0032](../android/surfaceflinger/0032-droidloom-frame-lanes.patch)).
 
 SF creates a `SOCK_SEQPACKET` pair and, after the scene's commit, sends
@@ -90,25 +90,32 @@ latches for the layer goes as an ordinary record.
 BBQ reads grants from its release channel after each frame it sends through
 SF, and takes a grant only when SF's frame is at most four frames behind its
 own ([patch 0033](../android/surfaceflinger/0033-droidloom-blast-frame-lanes.patch)).
-It sends a frame on the lane when all of these hold, and through SF otherwise:
+A frame whose only change is its buffer goes on the lane. Some frames must
+reach SF, because they change the scene SF sends
+([patch 0045](../android/surfaceflinger/0045-droidloom-lanes-carry-composed-frames.patch)):
 
-- no sync transaction is set and no pending transactions wait to be merged
-  (window-manager syncs, SurfaceView position syncs, relayouts);
-- buffer size, crop, transform, transform-to-display-inverse, scaling mode,
-  destination size and dataspace match the last frame sent through SF before
-  the grant;
-- no producer disconnect, auto-refresh, HDR metadata or
-  picture profile.
+- a frame with a sync transaction, or with transactions merged into it
+  (window-manager syncs, relayouts, SurfaceView position syncs: a feed that
+  scrolls its video moves the video's SurfaceView with every window frame);
+- a new crop, transform, transform-to-display-inverse, scaling mode or
+  destination size.
 
-BBQ declines a grant when the last frame it sent through SF could not have
-gone on a lane; SF then waits twice as long before offering that layer
-another, up to 16 s.
+Such a frame goes through SF with its transaction, as Android sends it, and
+the lane stays open: BBQ first sends `Composed` on the lane, naming the frame
+and its buffer. The presenter shows no later lane frame before an SF scene
+shows that buffer for the layer; that scene settles it and every earlier
+`Composed`, and lane frames older than it go back as shown. Window and child
+surfaces therefore change in the same scene, as on Android, and plain frames
+before and after stay on the lane. A frame ends the lane when the lane cannot
+carry what follows: a new buffer size or dataspace, a producer disconnect,
+auto-refresh, HDR metadata or a picture profile. BBQ declines a grant when
+the last frame it sent through SF was one of those.
 
-The first lane frame waits, up to 100 ms, until no frame is on its way to SF,
-so the presenter never receives an older SF frame after a lane frame. Frames
-the app queues meanwhile wait with it, and all go on the lane when the wait
-ends: one left waiting would hold its buffer until a newer frame, which never
-comes once the app has run out of buffers.
+On taking a grant BBQ sends `Composed` for the last frame it sent through SF,
+which may still be on its way, and then sends frames on the lane at once.
+The presenter settles that `Composed` at once when its last scene already
+shows that buffer for the layer, and otherwise when the scene that shows it
+lands, so it never shows an older SF frame after a lane frame.
 
 App to host, each record `DLN1`, opcode, payload size, descriptor count
 ([lane codec](../graphics/droidloom-surface-bridge/src/lane.rs)):
@@ -121,6 +128,9 @@ App to host, each record `DLN1`, opcode, payload size, descriptor count
 - `Frame` (2): allocation, frame number, desired present time, damage, and the
   acquire `sync_file` when there is one.
 - `Unregister` (3).
+- `Composed` (4): buffer and frame number of a frame the app sent through SF
+  instead. Frames must rise across `Frame` and `Composed`; at most sixteen
+  `Composed` wait for their scenes, or the lane ends.
 
 Host to app:
 
@@ -142,7 +152,10 @@ buffers changed, the front frame of every lane in one scene, paced by
 Denial's frame grants as SF's scenes are. It tells SF when a lane shows its
 first frame (event 0x8008). A lane
 frame waits while an SF scene is staged or parked; it is never parked itself
-and never acknowledged to SF. Lane allocations and reads live under the top bit
+and never acknowledged to SF. An SF scene that keeps a layer shows that
+lane's newest due frame that no `Composed` holds back in its place: while a layer moves, SF sends a scene
+for every refresh and each takes that refresh's grant, so a lane frame
+waiting for a grant of its own would wait until the layer stops. Lane allocations and reads live under the top bit
 of the presenter's IDs, apart from SF's, and lanes take at most half of the
 import queue.
 
@@ -154,12 +167,14 @@ newest shows and the older ones go back unshown, as SF drops them.
 ### End
 
 SF revokes a lane (`RevokeLane`, opcode 15) when the layer leaves the scene,
-changes format, or SF has latched eight frames of its own for it since the
-grant, and before it composes. BBQ ends its lane when it sends a frame through
-SF after lane frames, and when its surface control changes or resizes. The
-presenter ends a lane on `RevokeLane`, on a malformed record or a closed
-socket, and when an SF scene brings a new buffer for a layer whose lane has
-shown frames; frames it had not shown are refused.
+changes format, or the presenter ended it, and before it composes. BBQ ends
+its lane for the frames above that the lane cannot carry, and when its surface
+control changes or resizes. The presenter ends a lane on `RevokeLane`, on a
+malformed or out-of-order record or a closed socket, when its queue is full,
+and when an SF scene brings a new buffer for a layer whose lane has shown
+frames and whose app did not announce that buffer with `Composed`; frames it
+had not shown are refused. When it ends a lane itself it tells SF (event
+0x8009: layer, generation), and SF revokes it as for any other end.
 
 SF has not seen the lane's frames, so before it composes the layer it needs
 the current one. When a lane ends, BBQ sends the frame the lane last showed
@@ -171,10 +186,12 @@ frame for them. When the presenter goes away without ending a lane, BBQ takes
 the lane's frames back.
 
 Each end is logged once, in logcat: BBQ with the frames the lane carried and
-the first reason a frame bypassed it (`Droidloom frame lane N ended after F
-frames: REASON`), SF with why it revoked (`... revoked: REASON`, for
+how many went through SF meanwhile, and the first reason a frame did
+(`Droidloom frame lane N ended after F frames, C through the compositor:
+REASON`), SF with why it revoked (`... revoked: REASON`, for
 composition the fallback that caused it). The presenter logs, at most once a
-second, why it turned a scene down (`scene turned down: REASON`).
+second, why it turned a scene down (`scene turned down: REASON`), and each
+lane it ends itself (`Droidloom frame lane N for layer L ended here: REASON`).
 
 A buffer the app never gets back shows as a stalled dequeue. BBQ logs a
 dequeue that waits a second, once per wait, with who holds each buffer

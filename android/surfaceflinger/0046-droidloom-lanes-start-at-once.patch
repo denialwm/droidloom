@@ -1,0 +1,218 @@
+Subject: [PATCH] Droidloom: a frame lane starts with its layer's first direct scene
+
+A layer got a lane only once the whole scene had held its shape for
+100 ms, and its queue then held its first lane frame up to 100 ms more,
+until the compositor's frames had landed. A feed that shows each video in
+a new layer, and moves while it does, sent each video's first frames
+through SurfaceFlinger. Now SurfaceFlinger grants a lane on the layer's
+first direct scene: a moving layer's geometry reaches the host in keep
+records, and frames that change the scene go with Composed. A queue that
+takes a grant sends Composed for the last frame it sent SurfaceFlinger
+and starts at once; the host shows lane frames after that frame's scene,
+or at once when it already shows that buffer.
+
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 8d3c075..6a7aaf5 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -258,9 +258,9 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+ // through the same release channel, marked shown or refused instead of an
+ // acquired-buffer count. While a lane is open or the host holds its frames,
+ // a watcher thread reads that channel, since no compositor callback wakes
+-// this queue for them. The first lane frame waits until no frame is on its
+-// way to the compositor, so the host never sees an older compositor frame
+-// after a lane frame. A frame with a transaction, a sync's or one merged
++// this queue for them. On taking a grant the queue tells the lane about the
++// last frame it sent the compositor, so the host shows no lane frame before
++// that one; lane frames start at once. A frame with a transaction, a sync's or one merged
+ // into it, or a new crop, transform or size goes to the compositor, which
+ // shows it with the scene the transaction changes; the lane says so first
+ // and stays open, and the host shows later lane frames only after that
+@@ -293,12 +293,12 @@ struct BBQLane {
+     uint64_t token = 0;
+     uint32_t generation = 0;
+     uint32_t flags = 0;
+-    // The first lane frame waits until no frame is on its way to the compositor.
++    // Whether a frame went on the lane.
+     bool started = false;
+-    nsecs_t waitSince = 0;
+     BBQLaneShape shape;
+-    // The last frame sent through the compositor and its shape.
++    // The last frame sent through the compositor, its buffer and its shape.
+     uint64_t composerFrame = 0;
++    uint64_t composerBuffer = 0;
+     BBQLaneShape composerShape;
+     std::set<uint64_t> buffers;
+     std::unordered_map<ReleaseCallbackId, BBQLaneHold, ReleaseBufferCallbackIdHash> holds;
+@@ -353,9 +353,6 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
+ // A grant names the compositor's frame; this many newer ones may still be on
+ // their way there.
+ constexpr uint64_t kLaneBehind = 4;
+-// The first lane frame waits at most this long for the compositor's frames;
+-// frames after that go there until they land.
+-constexpr nsecs_t kLaneStartNs = 100'000'000;
+ constexpr uint32_t kLaneRevoked = 0x8002;
+ // Acquired-buffer counts of the host's releases: a lane frame shown or refused.
+ constexpr uint32_t kLaneShown = UINT32_MAX, kLaneRefused = UINT32_MAX - 1;
+@@ -690,14 +687,6 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+             BQA_LOGE("No matching SurfaceControls found: mSurfaceControlsWithPendingCallback was "
+                      "empty.");
+         }
+-        // A lane's first frame waited for the compositor's last one to land,
+-        // and so did every frame queued behind it: send them all. One left
+-        // behind would wait for a release that only a newer frame brings.
+-        if (l.fd.ok() && !l.started && mSurfaceControlsWithPendingCallback.empty() &&
+-            mSyncedFrameNumbers.empty()) {
+-            while (mNumFrameAvailable > 0 && acquireNextBufferLocked(std::nullopt) == OK) {
+-            }
+-        }
+     }
+ }
+ 
+@@ -844,10 +833,6 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+         return NAME_NOT_FOUND;
+     }
+ 
+-    if (!transaction && laneWaitsLocked()) {
+-        return BufferQueue::NO_BUFFER_AVAILABLE;
+-    }
+-
+     SurfaceComposerClient::Transaction localTransaction;
+     bool applyTransaction = true;
+     SurfaceComposerClient::Transaction* t = &localTransaction;
+@@ -935,9 +920,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+                 : transaction      ? "sync transaction"
+                 : merged           ? "merged transaction"
+                 : shape != l.shape ? laneShapeChange(shape, l.shape)
+-                : !l.started && !mSurfaceControlsWithPendingCallback.empty()
+-                ? "compositor frame on its way"
+-                : nullptr;
++                                   : nullptr;
+         if (!end && !composed) {
+             if (sendOnLaneLocked(bufferItem)) {
+                 {
+@@ -951,7 +934,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+                 return OK;
+             }
+             end = "lane send failed";
+-        } else if (composed && !sendComposedLocked(bufferItem)) {
++        } else if (composed && !sendComposedLocked(buffer->getId(), bufferItem.mFrameNumber)) {
+             end = "lane send failed";
+         }
+         if (!l.bypass) l.bypass = end ? end : composed;
+@@ -965,6 +948,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+         }
+     }
+     l.composerFrame = bufferItem.mFrameNumber;
++    l.composerBuffer = buffer->getId();
+     l.composerShape = shape;
+     l.composerEligible = plain && !needsDisconnect && laneHandle(bufferItem.mGraphicBuffer);
+ 
+@@ -1921,15 +1905,6 @@ BBQLane& BLASTBufferQueue::laneLocked() {
+     return *lane;
+ }
+ 
+-bool BLASTBufferQueue::laneWaitsLocked() {
+-    BBQLane& l = laneLocked();
+-    // A frame with a merged transaction goes to the compositor anyway, and so
+-    // do frames once the wait is over, until the compositor's frames land.
+-    return l.fd.ok() && !l.started && !mSurfaceControlsWithPendingCallback.empty() &&
+-            mPendingTransactions.empty() &&
+-            systemTime(SYSTEM_TIME_MONOTONIC) - l.waitSince < kLaneStartNs;
+-}
+-
+ bool BLASTBufferQueue::sendLaneRecordLocked(uint32_t opcode, const std::vector<uint8_t>& payload,
+                                             const std::vector<int>& fds) {
+     BBQLane& l = laneLocked();
+@@ -2017,12 +1992,12 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
+     return true;
+ }
+ 
+-bool BLASTBufferQueue::sendComposedLocked(const BufferItem& item) {
++bool BLASTBufferQueue::sendComposedLocked(uint64_t buffer, uint64_t frame) {
+     // The host shows no lane frame newer than this one before a compositor
+-    // scene shows this buffer.
++    // scene shows this buffer, or at once when it already does.
+     std::vector<uint8_t> p;
+-    put64(p, item.mGraphicBuffer->getId());
+-    put64(p, item.mFrameNumber);
++    put64(p, buffer);
++    put64(p, frame);
+     return sendLaneRecordLocked(4, p, {});
+ }
+ 
+@@ -2050,9 +2025,14 @@ void BLASTBufferQueue::acceptLaneGrantLocked() {
+     l.flags = grant->flags;
+     l.shape = l.composerShape;
+     l.started = false;
+-    l.waitSince = systemTime(SYSTEM_TIME_MONOTONIC);
+     l.buffers.clear();
+     watchReleasesLocked();
++    // The compositor's last frame may still be on its way to the host: lane
++    // frames show after it, without waiting here.
++    if (!sendComposedLocked(l.composerBuffer, l.composerFrame)) {
++        closeLaneLocked(false, "lane send failed");
++        return;
++    }
+     BQA_LOGV("frame lane %u from frame %" PRIu64, grant->generation, grant->frame);
+ }
+ 
+@@ -2156,6 +2136,7 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+     t.setApplyToken(mApplyToken).apply(false, true);
+     hold->second.compositor = true;
+     l.composerFrame = item.mFrameNumber;
++    l.composerBuffer = item.mGraphicBuffer->getId();
+     l.composerShape = l.shape;
+     mAppliedLastTransaction = true;
+     mLastAppliedFrameNumber = item.mFrameNumber;
+diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
+index 0ec0c98..7e3daf4 100644
+--- a/libs/gui/include/gui/BLASTBufferQueue.h
++++ b/libs/gui/include/gui/BLASTBufferQueue.h
+@@ -366,9 +366,8 @@ private:
+     // state lives outside this class: code built against the platform's
+     // header allocates it, so its layout never changes.
+     BBQLane& laneLocked() REQUIRES(mMutex);
+-    bool laneWaitsLocked() REQUIRES(mMutex);
+     bool sendOnLaneLocked(const BufferItem& item) REQUIRES(mMutex);
+-    bool sendComposedLocked(const BufferItem& item) REQUIRES(mMutex);
++    bool sendComposedLocked(uint64_t buffer, uint64_t frame) REQUIRES(mMutex);
+     bool sendLaneRecordLocked(uint32_t opcode, const std::vector<uint8_t>& payload,
+                               const std::vector<int>& fds) REQUIRES(mMutex);
+     void pollReleaseChannelLocked() REQUIRES(mMutex);
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index 9cfe48e..9279036 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -1013,8 +1013,11 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             return e == exports.end() || !e->buffer || e->frame > h.second;
+         });
+     }
+-    // Offer each settled direct layer with a release channel a lane: the
+-    // host learns it first, then the app through its own release channel.
++    // Offer each direct layer with a release channel a lane, from its first
++    // direct scene: the host learns it first, then the app through its own
++    // release channel. A moving layer needs no wait: its geometry reaches
++    // the host in keep records, and its app sends frames that change the
++    // scene here, saying so on the lane.
+     const auto grantLanes = [&] {
+         const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
+         for (const auto& e : exports) {
+@@ -1304,7 +1307,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         mLayers = std::move(next);
+         mScene = std::move(scene);
+         mDescriptions->markShown(exports);
+-        if (frameLanes && settled) grantLanes();
++        if (frameLanes) grantLanes();
+         return true;
+     }
+     // Distinguish an explicit rejection from a lost commit acknowledgement:
+@@ -1323,7 +1326,7 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+     mLayers = std::move(next);
+     mScene = std::move(scene);
+     mDescriptions->markShown(exports);
+-    if (frameLanes && settled) grantLanes();
++    if (frameLanes) grantLanes();
+     return true;
+ }
+ 

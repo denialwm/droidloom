@@ -1,10 +1,12 @@
 //! Frame lanes: one app's plain frames for one layer, sent by the app straight
 //! to the host, without SurfaceFlinger. SurfaceFlinger opens a lane for a layer
-//! it shows directly (`layers::Request::BindLane`) and closes it when anything
-//! but the buffer changes (`RevokeLane`). The host shows a lane frame in that
-//! layer's place and gives the buffer back through the app's own buffer release
-//! channel, as SurfaceFlinger would. Every frame the host reads comes back
-//! there, shown or refused.
+//! it shows directly (`layers::Request::BindLane`) and closes it when the layer
+//! goes, changes format or must be composed (`RevokeLane`). The host shows a
+//! lane frame in that layer's place and gives the buffer back through the
+//! app's own buffer release channel, as SurfaceFlinger would. Every frame the
+//! host reads comes back there, shown or refused. A frame that carries a
+//! transaction still goes to SurfaceFlinger; the app says so on the lane
+//! (`Message::Composed`) and the lane stays open behind it.
 //!
 //! Records are `DLN1`, opcode, payload size and descriptor count, all little
 //! endian, then the payload. The app may only change its own layer's pixels,
@@ -42,6 +44,15 @@ pub enum Message {
     Frame(Frame),
     /// Forget an allocation the app no longer uses.
     Unregister(u64),
+    /// The app sent this frame to `SurfaceFlinger` instead, with a
+    /// transaction: the host shows no later lane frame before a
+    /// `SurfaceFlinger` scene shows this buffer. The lane stays open.
+    Composed {
+        /// The producer's buffer ID, as `SurfaceFlinger`'s records name it.
+        buffer: u64,
+        /// The producer's frame number.
+        frame: u64,
+    },
 }
 
 /// Host to app: the lane of this generation ended; the host read every frame
@@ -101,6 +112,13 @@ pub fn decode(bytes: &[u8], descriptors: usize) -> Result<Message, WireError> {
         3 if p.len() == 8 && descriptors == 0 && read_u64(p, 0)? != 0 => {
             Ok(Message::Unregister(read_u64(p, 0)?))
         }
+        4 if p.len() == 16 && descriptors == 0 => {
+            let (buffer, frame) = (read_u64(p, 0)?, read_u64(p, 8)?);
+            if buffer == 0 || frame == 0 {
+                return Err(WireError::Field);
+            }
+            Ok(Message::Composed { buffer, frame })
+        }
         _ => Err(WireError::Length),
     }
 }
@@ -138,6 +156,11 @@ pub fn encode(message: &Message) -> Vec<u8> {
         Message::Unregister(id) => {
             p.extend_from_slice(&id.to_le_bytes());
             (3, 0)
+        }
+        Message::Composed { buffer, frame } => {
+            p.extend_from_slice(&buffer.to_le_bytes());
+            p.extend_from_slice(&frame.to_le_bytes());
+            (4, 0)
         }
     };
     let mut bytes = header(opcode, p.len(), descriptors);
@@ -258,6 +281,22 @@ mod tests {
             "acquire fence is optional"
         );
         assert!(decode(&bytes, 1).is_err(), "the header counts descriptors");
+        let composed = Message::Composed {
+            buffer: 7,
+            frame: 43,
+        };
+        assert_eq!(decode(&encode(&composed), 0).unwrap(), composed);
+        assert!(decode(&encode(&composed), 1).is_err());
+        assert!(
+            decode(
+                &encode(&Message::Composed {
+                    buffer: 0,
+                    frame: 43
+                }),
+                0
+            )
+            .is_err()
+        );
         fenced[12..16].copy_from_slice(&2_u32.to_le_bytes());
         assert!(decode(&fenced, 2).is_err());
         let unregister = Message::Unregister(7);

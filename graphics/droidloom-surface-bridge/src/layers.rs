@@ -453,21 +453,40 @@ impl<T> Staging<T> {
     /// Put what each kept layer shows in its place: `shows` gives a layer's
     /// allocation and ticket. False when a kept layer shows nothing.
     pub fn fill_kept(&mut self, mut shows: impl FnMut(u64) -> Option<(u64, u64)>) -> bool {
+        self.fill_kept_with(|id| shows(id).map(|(buffer, ticket)| (buffer, ticket, None)))
+    }
+
+    /// As [`Self::fill_kept`], with the acquire fence of a frame that is not
+    /// shown yet; a layer filled again gives up the fence of its last fill.
+    pub fn fill_kept_with(
+        &mut self,
+        mut shows: impl FnMut(u64) -> Option<(u64, u64, Option<T>)>,
+    ) -> bool {
         let mut filled = true;
-        for ((l, _), kept) in self.layers.iter_mut().zip(&self.kept) {
+        for ((l, acquire), kept) in self.layers.iter_mut().zip(&self.kept) {
             if !kept {
                 continue;
             }
             match shows(l.id) {
-                Some((buffer, ticket)) => {
+                Some((buffer, ticket, fence)) => {
                     l.buffer = buffer;
                     l.ticket = ticket;
                     l.keep = false;
+                    *acquire = fence;
                 }
                 None => filled = false,
             }
         }
         filled
+    }
+
+    /// The layers that arrived as keep records.
+    pub fn kept_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.layers
+            .iter()
+            .zip(&self.kept)
+            .filter(|(_, kept)| **kept)
+            .map(|((l, _), _)| l.id)
     }
 
     /// The layers as the sender sent them, kept layers left out.
@@ -802,6 +821,13 @@ pub const SCENE_RETRY: i32 = -11;
 #[allow(clippy::cast_possible_truncation)] // Layer IDs split into low and high words.
 pub fn lane_shown(layer: u64, generation: u32) -> Vec<u8> {
     response(0x8008, &[layer as u32, (layer >> 32) as u32, generation])
+}
+
+/// The host ended a frame lane of this generation itself: its app closed
+/// it, or sent what the host cannot show. `SurfaceFlinger` revokes it.
+#[allow(clippy::cast_possible_truncation)] // Layer IDs split into low and high words.
+pub fn lane_ended(layer: u64, generation: u32) -> Vec<u8> {
+    response(0x8009, &[layer as u32, (layer >> 32) as u32, generation])
 }
 
 /// Scene acceptance is metadata, and must never imply producer buffer release.
@@ -1201,6 +1227,30 @@ mod tests {
         assert!(!staging.failed());
         assert!(staging.push(layer(), None));
         assert_eq!(staging.layers().len(), 1);
+    }
+
+    #[test]
+    fn a_kept_layer_filled_with_a_due_lane_frame_carries_its_fence_once() {
+        let mut staging = Staging::<u32>::default();
+        let mut keep = layer();
+        keep.id = 2;
+        keep.buffer = 0;
+        keep.ticket = 0;
+        keep.keep = true;
+        assert!(staging.push(layer(), None));
+        assert!(staging.push(keep, None));
+        assert_eq!(staging.kept_ids().collect::<Vec<_>>(), [2]);
+        // A SurfaceFlinger scene shows the lane's newer frame, behind its fence.
+        assert!(staging.fill_kept_with(|id| (id == 2).then_some((
+            1 << 63 | 6,
+            1 << 63 | 41,
+            Some(7)
+        ))));
+        assert_eq!(staging.layers()[1].1, Some(7));
+        // Tried again with what the layer shows by then: no fence is left over.
+        assert!(staging.fill_kept(|id| (id == 2).then_some((1 << 63 | 6, 1 << 63 | 41))));
+        assert_eq!(staging.layers()[1].1, None);
+        assert_eq!(staging.kept_ids().count(), 1);
     }
 
     #[test]
