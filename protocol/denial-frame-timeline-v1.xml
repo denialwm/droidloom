@@ -31,7 +31,7 @@
     released like any other.
   </description>
 
-  <interface name="denial_frame_timeline_manager_v1" version="2">
+  <interface name="denial_frame_timeline_manager_v1" version="3">
     <description summary="frame timeline factory">
       The global is optional. Clients requiring exact presentation must fail
       closed when it is absent rather than synthesize another clock.
@@ -57,7 +57,7 @@
     <request name="destroy" type="destructor"/>
   </interface>
 
-  <interface name="denial_output_frame_timeline_v1" version="2">
+  <interface name="denial_output_frame_timeline_v1" version="3">
     <description summary="demand-driven grants for one output"/>
 
     <enum name="error">
@@ -114,7 +114,7 @@
     </event>
   </interface>
 
-  <interface name="denial_surface_frame_timeline_v1" version="2">
+  <interface name="denial_surface_frame_timeline_v1" version="3">
     <description summary="exact target for an ordinary wl_surface commit">
       set_target is double-buffered surface state and applies to the next
       wl_surface.commit. It is consumed by that commit. An expired, unissued,
@@ -156,5 +156,18 @@
       </description>
       <arg name="millihertz" type="uint"/>
     </request>
+
+    <event name="cpu_floor" since="3">
+      <description summary="CPU floor for the work that makes the content">
+        The minimum CPU utilization, 0 to 1024 as Linux's sched_util_min, the
+        compositor asks for the threads that make this surface's content, or
+        zero for none. It rises while the user interacts with the surface's
+        window and while the surface, fullscreen, shows fewer frames than its
+        set_frame_rate asks for, and falls while that rate holds. A client
+        whose content another process makes passes it on to that process.
+        Sent when it changes.
+      </description>
+      <arg name="utilization" type="uint"/>
+    </event>
   </interface>
 </protocol>

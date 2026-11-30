@@ -7,6 +7,7 @@ mod clipboard;
 mod clock;
 mod colour;
 mod controllers;
+mod cpu_floor;
 mod density;
 mod exact_placement;
 mod fence_wakeup;
@@ -414,6 +415,7 @@ struct App {
     xdg_shell: XdgShell,
     insets_manager: Option<insets::DenialInsetsManagerV1>,
     frame_timeline_manager: Option<frame_timeline::Manager>,
+    cpu_floors: cpu_floor::Floors,
     clock: clock::Clock,
     viewporter: WpViewporter,
     fractional_scale_manager: WpFractionalScaleManagerV1,
@@ -644,6 +646,24 @@ impl App {
             }
             task.timeline.frame_rate_sent = rate;
         }
+    }
+
+    /// Denial asks `utilization` for the threads that draw the task whose
+    /// surface timeline is `proxy`: its app's.
+    fn cpu_floor_asked(&mut self, proxy: &frame_timeline::SurfaceTimelineProxy, utilization: u32) {
+        let Some(task) = self.tasks.values_mut().find(|task| {
+            task.timeline
+                .surface
+                .as_ref()
+                .is_some_and(|surface| surface.is(proxy))
+        }) else {
+            return;
+        };
+        if task.package == BOOTSTRAP_PACKAGE || task.timeline.cpu_floor == utilization {
+            return;
+        }
+        task.timeline.cpu_floor = utilization;
+        self.cpu_floors.set(&task.package, utilization);
     }
 
     fn output_refresh_millihz(&self, output: &wl_output::WlOutput) -> Option<u32> {
@@ -1872,6 +1892,10 @@ impl App {
         self.task_work.remove(object);
         self.activation.remove(object);
         if let Some(mut task) = self.tasks.remove(&object) {
+            // The app may live on without a window; its floor goes with it.
+            if task.timeline.cpu_floor != 0 {
+                self.cpu_floors.set(&task.package, 0);
+            }
             task.timeline.stop();
             // Before the Window drops and SCTK destroys the toplevel.
             if let Some(decoration) = task.decoration.take() {
@@ -3983,7 +4007,8 @@ fn run() -> Result<(), PresenterError> {
         compositor,
         xdg_shell,
         insets_manager: globals.bind(&qh, 1..=2, ()).ok(),
-        frame_timeline_manager: globals.bind(&qh, 1..=2, ()).ok(),
+        frame_timeline_manager: globals.bind(&qh, 1..=3, ()).ok(),
+        cpu_floors: cpu_floor::Floors::new(),
         clock: clock::Clock::new(),
         viewporter,
         fractional_scale_manager,

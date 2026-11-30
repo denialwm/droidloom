@@ -38,6 +38,7 @@ pub(super) use protocol::denial_output_frame_timeline_v1::{
     self as output_timeline, DenialOutputFrameTimelineV1 as OutputTimeline,
 };
 use protocol::denial_surface_frame_timeline_v1::DenialSurfaceFrameTimelineV1;
+pub(super) use protocol::denial_surface_frame_timeline_v1::DenialSurfaceFrameTimelineV1 as SurfaceTimelineProxy;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Identity {
@@ -140,6 +141,9 @@ impl Surface {
             self.0.set_frame_rate(millihz);
         }
     }
+    pub fn is(&self, proxy: &DenialSurfaceFrameTimelineV1) -> bool {
+        self.0 == *proxy
+    }
     pub fn target(&self, target: &Target) {
         let (epoch_hi, epoch_lo) = split_point(target.identity.epoch);
         let (sequence_hi, sequence_lo) = split_point(target.identity.sequence);
@@ -223,6 +227,8 @@ pub(super) struct Timeline {
     pub refresh_rates: Vec<u32>,
     /// The frame rate last given the surface timeline.
     pub frame_rate_sent: u32,
+    /// The CPU floor Denial last asked for the task's app.
+    pub cpu_floor: u32,
 }
 impl Timeline {
     pub fn new<D: Dispatch<DenialSurfaceFrameTimelineV1, ()> + 'static>(
@@ -595,7 +601,19 @@ fn join(hi: u32, lo: u32) -> u64 {
 }
 
 wayland_client::delegate_noop!(App: ignore Manager);
-wayland_client::delegate_noop!(App: ignore DenialSurfaceFrameTimelineV1);
+impl Dispatch<DenialSurfaceFrameTimelineV1, ()> for App {
+    fn event(
+        state: &mut Self,
+        proxy: &DenialSurfaceFrameTimelineV1,
+        event: protocol::denial_surface_frame_timeline_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let protocol::denial_surface_frame_timeline_v1::Event::CpuFloor { utilization } = event;
+        state.cpu_floor_asked(proxy, utilization);
+    }
+}
 
 // Removing an exact-mode global pauses its producers; it never selects portable
 // mode mid-stream. Output removal similarly waits for a new subscription/epoch.

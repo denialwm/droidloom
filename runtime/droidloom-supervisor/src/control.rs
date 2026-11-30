@@ -60,6 +60,9 @@ mod credential_prompt;
 #[path = "ui_mode.rs"]
 mod ui_mode;
 
+#[path = "cpu_floor.rs"]
+mod cpu_floor;
+
 #[path = "games_driver.rs"]
 mod games_driver;
 
@@ -177,6 +180,16 @@ pub enum ControlRequest {
     },
     /// Report cheap runtime figures without spawning anything in the cell.
     Stats,
+    /// Give one package's threads the CPU floor Denial asks for the window
+    /// they draw.
+    CpuFloor {
+        /// Android package name.
+        package: String,
+        /// Android user identifier.
+        user: u32,
+        /// Linux utilization floor, 0 to 1024; zero for none.
+        utilization: u32,
+    },
     /// Read one installed package's version and storage.
     ApplicationDetails {
         /// Android package name.
@@ -550,6 +563,11 @@ impl Daemon {
             ControlRequest::GamesDriver => self.games_driver(peer_uid),
             ControlRequest::SetGamesDriver { driver } => self.set_games_driver(peer_uid, driver),
             ControlRequest::Stats => self.stats(peer_uid),
+            ControlRequest::CpuFloor {
+                package,
+                user,
+                utilization,
+            } => self.cpu_floor(peer_uid, &package, user, utilization),
             ControlRequest::ApplicationDetails { package, user } => {
                 self.application_details(peer_uid, &package, user)
             }
@@ -707,7 +725,11 @@ impl Daemon {
         // whole storage gets every CPU.
         let mut command = droidloom_cpu_placement::command(&self.config.supervisor);
         command
-            .arg(if restore { "storage-restore" } else { "storage-backup" })
+            .arg(if restore {
+                "storage-restore"
+            } else {
+                "storage-backup"
+            })
             .arg("--spec")
             .arg(spec_path)
             .stderr(Stdio::inherit())
@@ -1009,6 +1031,28 @@ impl Daemon {
         let mut response = self.success(format!("cell {} is running", active.spec.id()));
         response.stats = Some(cell_stats(active.cell.host_pid(), init, active.started));
         Ok(response)
+    }
+
+    fn cpu_floor(
+        &self,
+        peer_uid: u32,
+        package: &str,
+        user: u32,
+        utilization: u32,
+    ) -> Result<ControlResponse, ControlError> {
+        validate_package(package)?;
+        validate_android_user(user)?;
+        let active = self.require_active_cell(peer_uid, None)?;
+        let init = match active.ready_init.get() {
+            Some(pid) => Some(pid),
+            None => android_init_pid(&active.spec)?,
+        }
+        .ok_or_else(|| ControlError::Invalid("Android is not running".into()))?;
+        let threads = cpu_floor::apply(init, package, user, utilization)
+            .map_err(|source| io_error("apply a CPU floor", source))?;
+        Ok(self.success(format!(
+            "{package}: CPU floor {utilization} on {threads} threads"
+        )))
     }
 
     fn application_details(
@@ -1883,9 +1927,9 @@ fn cell_stats(host_pid: u32, init: Option<u32>, started: Instant) -> CellStats {
                 .find_map(|line| line.strip_prefix("usage_usec ")?.trim().parse().ok())
         }),
         android_version: property("/system/build.prop", "ro.build.version.release"),
-        ready_ms: endpoints.zip(started_s).map(|(ready, started)| {
-            ((ready as f64 - started).max(0.0) * 1000.0) as u64
-        }),
+        ready_ms: endpoints
+            .zip(started_s)
+            .map(|(ready, started)| ((ready as f64 - started).max(0.0) * 1000.0) as u64),
         swap_bytes: number("memory.swap.current"),
         processes: processes.map(|(all, _)| all),
         threads: number("pids.current")
@@ -2128,6 +2172,16 @@ mod tests {
     fn settings_requests_parse() {
         let parse = |text: &str| serde_json::from_str::<ControlRequest>(text).unwrap();
         assert_eq!(parse(r#"{"command":"stats"}"#), ControlRequest::Stats);
+        assert_eq!(
+            parse(
+                r#"{"command":"cpu_floor","package":"com.example.game","user":0,"utilization":512}"#
+            ),
+            ControlRequest::CpuFloor {
+                package: "com.example.game".into(),
+                user: 0,
+                utilization: 512,
+            }
+        );
         assert_eq!(
             parse(r#"{"command":"application_details","package":"org.example","user":0}"#),
             ControlRequest::ApplicationDetails {
