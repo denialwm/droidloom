@@ -2458,9 +2458,11 @@ impl App {
                 task.targets_used
                     .is_some_and(|used| now >= used + IDLE_TARGETS)
             })
-            .map(|(object, task)| {
+            .filter_map(|(object, task)| {
                 task.targets_used = None;
-                *object
+                // Android dropped a closing task, and the endpoint with it:
+                // nothing more may be sent about it, its cleanup frees them.
+                (!task.closing).then_some(*object)
             })
             .collect::<Vec<_>>();
         for object in idle {
