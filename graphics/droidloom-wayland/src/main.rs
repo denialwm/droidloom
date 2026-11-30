@@ -282,6 +282,9 @@ struct TaskWindow {
     resize: resize::Pending,
     configure_serial: u32,
     refresh_millihz: u32,
+    /// The output's turn on its panel that Denial last suggested for the
+    /// window's buffers, sent with each configure as the task's hint.
+    transform: Transform,
     entered_outputs: Vec<wl_output::WlOutput>,
     presentation_output: Option<wl_output::WlOutput>,
     /// The density last sent for the task; None before the first.
@@ -691,6 +694,41 @@ impl App {
         Ok(())
     }
 
+    /// Denial suggested a new turn for the window's buffers: the output's on
+    /// its panel. A configured task gets it at once, in its configure again,
+    /// as a cadence change is sent.
+    fn update_task_transform(
+        &mut self,
+        object: TaskObjectId,
+        transform: Transform,
+    ) -> Result<(), PresenterError> {
+        let task = self
+            .tasks
+            .get_mut(&object)
+            .ok_or(PresenterError::UnknownTask(object))?;
+        if task.transform == transform {
+            return Ok(());
+        }
+        task.transform = transform;
+        if task.configure_serial == 0 {
+            return Ok(());
+        }
+        self.endpoint
+            .as_mut()
+            .ok_or(PresenterError::Configuration("endpoint disappeared"))?
+            .send_configure(
+                object,
+                task.configure_serial,
+                task.buffer_size.0,
+                task.buffer_size.1,
+                task.applied_scale_120,
+                FRACTIONAL_SCALE_DENOMINATOR,
+                transform,
+                task.refresh_millihz,
+            )?;
+        Ok(())
+    }
+
     fn update_task_refresh(&mut self, object: TaskObjectId) -> Result<(), PresenterError> {
         self.update_task_density(object)?;
         let refresh = self.task_refresh_millihz(object);
@@ -713,7 +751,7 @@ impl App {
                 task.buffer_size.1,
                 task.applied_scale_120,
                 FRACTIONAL_SCALE_DENOMINATOR,
-                Transform::Normal,
+                task.transform,
                 refresh,
             )?;
         task.refresh_millihz = refresh;
@@ -980,6 +1018,7 @@ impl App {
                 resize: resize::Pending::new(FRACTIONAL_SCALE_DENOMINATOR),
                 configure_serial: 0,
                 refresh_millihz: 60_000,
+                transform: Transform::Normal,
                 entered_outputs: Vec::new(),
                 presentation_output: None,
                 density_dpi: None,
@@ -1126,7 +1165,9 @@ impl App {
                 buffer_height,
                 scale_120,
                 FRACTIONAL_SCALE_DENOMINATOR,
-                Transform::Normal,
+                self.tasks
+                    .get(&object)
+                    .map_or(Transform::Normal, |task| task.transform),
                 refresh,
             )?;
         self.task_work.mark(object, readiness::CONFIG);
@@ -2571,9 +2612,15 @@ impl CompositorHandler for App {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _surface: &wl_surface::WlSurface,
-        _new_transform: wl_output::Transform,
+        surface: &wl_surface::WlSurface,
+        new_transform: wl_output::Transform,
     ) {
+        let Some(object) = self.task_for_surface(surface) else {
+            return;
+        };
+        if let Err(error) = self.update_task_transform(object, clockwise_turn(new_transform)) {
+            self.fail(&error);
+        }
     }
 
     fn frame(
@@ -4266,6 +4313,17 @@ fn output_scale_120(size: (u32, u32), logical: Option<(u32, u32)>, scale_factor:
             u32::try_from((pixels * 120 + logical / 2) / logical).unwrap_or(u32::MAX)
         }
         _ => u32::try_from(scale_factor.max(1)).unwrap_or(1) * FRACTIONAL_SCALE_DENOMINATOR,
+    }
+}
+
+/// Wayland's transforms turn counter-clockwise; the protocol's clockwise.
+/// A flipped output has no hint: its buffers stay upright.
+fn clockwise_turn(transform: wl_output::Transform) -> Transform {
+    match transform {
+        wl_output::Transform::_90 => Transform::Rotate270,
+        wl_output::Transform::_180 => Transform::Rotate180,
+        wl_output::Transform::_270 => Transform::Rotate90,
+        _ => Transform::Normal,
     }
 }
 

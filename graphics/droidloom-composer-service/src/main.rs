@@ -346,8 +346,25 @@ fn dispatch_event(
     event: AppliedDenialEvent,
 ) -> Result<(), String> {
     match event {
-        AppliedDenialEvent::Configure { width, height, .. } => {
+        AppliedDenialEvent::Configure {
+            width,
+            height,
+            transform,
+            ..
+        } => {
             if coordinator.is_direct_task(object) {
+                // Before the resize, so the task's layers have the new hint
+                // when the app draws at its new size.
+                let quarter_turns = transform as u32;
+                if let Err(error) = coordinator.queue_window_command(
+                    object,
+                    droidloom_task_control::TaskAction::TransformHint { quarter_turns },
+                ) {
+                    eprintln!(
+                        "Droidloom deferred Android object {} transform hint: {error}",
+                        object.0
+                    );
+                }
                 if let Err(error) = coordinator.queue_window_command(
                     object,
                     droidloom_task_control::TaskAction::Resize { width, height },

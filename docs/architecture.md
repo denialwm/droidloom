@@ -410,6 +410,26 @@ keeps it for a restarted framework; the framework creates application tasks
 with it (`Task.Builder` hunk of `0005-droidloom-authoritative-tasks.patch`). A
 window that opens on an output of another density still relaunches once.
 
+### Transform hint
+
+Android's display here is the window itself and never turns, so
+SurfaceFlinger's transform hint is always 0. On a phone held sideways, apps
+then draw upright landscape buffers that Denial must turn for the portrait
+panel, which no display plane does.
+- Denial suggests each surface its output's transform
+  (`wl_surface.preferred_buffer_transform`).
+- The presenter sends it in the task's configure, as clockwise quarter turns.
+  A change on its own resends the configure with its serial, as a cadence
+  change does.
+- Composer queues it as task command 9, before the configure's resize.
+- The framework sets it as the task surface's fixed transform hint
+  (`setFixedTransformHint`, as WindowManager does for fixed-rotation apps).
+
+Apps that follow the hint (Vulkan's pre-transform) then draw already turned.
+Their layers reach Denial with a buffer transform that cancels the output's,
+and a full-screen game can go on a display plane unturned, as on stock
+Android. Apps that ignore the hint draw as before.
+
 ### On-screen keyboard
 
 Where the compositor offers `denial_insets_manager_v1` version 2 and Android

@@ -45,6 +45,14 @@ pub enum TaskAction {
         /// Covered height in Android buffer pixels; 0 when hidden.
         height: u32,
     },
+    /// The host output turns the task's window by this many clockwise
+    /// quarter turns on its panel. The task's layers get the transform hint
+    /// that has apps draw their buffers already turned, so the host can show
+    /// them on a display plane without turning them.
+    TransformHint {
+        /// Clockwise quarter turns, 0 to 3.
+        quarter_turns: u32,
+    },
 }
 
 /// The densities a task may be given, besides 0.
@@ -95,6 +103,11 @@ impl TaskCommand {
         if let TaskAction::KeyboardInset { height } = self.action {
             if height > 16384 {
                 return Err(CodecError::InvalidValue("task command keyboard inset"));
+            }
+        }
+        if let TaskAction::TransformHint { quarter_turns } = self.action {
+            if quarter_turns > 3 {
+                return Err(CodecError::InvalidValue("task command transform hint"));
             }
         }
         Ok(())
@@ -160,6 +173,10 @@ impl CommandQueue {
             TaskAction::KeyboardInset { .. } => {
                 !(entry.command.object == command.object
                     && matches!(entry.command.action, TaskAction::KeyboardInset { .. }))
+            }
+            TaskAction::TransformHint { .. } => {
+                !(entry.command.object == command.object
+                    && matches!(entry.command.action, TaskAction::TransformHint { .. }))
             }
         });
         if self.pending.len() >= MAX_PENDING {

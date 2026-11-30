@@ -22,6 +22,7 @@ import android.os.Process;
 import android.os.SystemProperties;
 import android.os.SystemClock;
 import android.util.Slog;
+import android.view.SurfaceControl;
 import android.view.WindowInsets;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -52,6 +53,9 @@ final class DroidloomTaskBackend {
     private final IdentityHashMap<Task, Boolean> mPlacedKeepScreenOn = new IdentityHashMap<>();
     // Pixels of each task the host's on-screen keyboard covers, under mService.mGlobalLock.
     private final IdentityHashMap<Task, Integer> mKeyboardInsets = new IdentityHashMap<>();
+    // Clockwise quarter turns of each task's host output, as its fixed transform
+    // hint, under mService.mGlobalLock.
+    private final IdentityHashMap<Task, Integer> mTransformHints = new IdentityHashMap<>();
     // The bounds the host's window gave each task, under mService.mGlobalLock.
     private final IdentityHashMap<Task, Rect> mHostBounds = new IdentityHashMap<>();
     // Accessed only on mWorker. Background tasks retain their existing host window.
@@ -215,6 +219,7 @@ final class DroidloomTaskBackend {
             mIncarnations.keySet().retainAll(live.keySet());
             mCreatedOver.keySet().retainAll(live.keySet());
             mKeyboardInsets.keySet().retainAll(live.keySet());
+            mTransformHints.keySet().retainAll(live.keySet());
             mHostBounds.keySet().retainAll(live.keySet());
         }
         return tasks;
@@ -356,6 +361,10 @@ final class DroidloomTaskBackend {
                     if (command[5] < 0 || command[5] > 16384) return;
                     setHostKeyboardInset(task, (int) command[5]);
                     break;
+                case 9:
+                    if (command[5] < 0 || command[5] > 3) return;
+                    setHostTransformHint(task, (int) command[5]);
+                    break;
                 default:
                     throw new IllegalArgumentException("Unknown host window command");
             }
@@ -401,6 +410,31 @@ final class DroidloomTaskBackend {
             if (r.isVisibleRequested()) r.ensureActivityConfiguration(true /* ignoreVisibility */);
         });
         mService.mWindowManager.mWindowPlacerLocked.requestTraversal();
+    }
+
+    /**
+     * The host output turns the task's window by {@code quarterTurns} clockwise
+     * quarter turns on its panel. Android's display here is the window itself
+     * and never turns, so its transform hint is always 0 and apps draw upright
+     * buffers the host must turn. A fixed hint on the task's surface, as
+     * WindowManager sets for fixed-rotation apps, has apps that follow the
+     * hint (Vulkan's pre-transform) draw them already turned: the host can
+     * then show them on a display plane, as stock Android does. 0 leaves the
+     * display's hint.
+     */
+    private void setHostTransformHint(Task task, int quarterTurns) {
+        final Integer previous = mTransformHints.get(task);
+        if (previous != null ? previous == quarterTurns : quarterTurns == 0) return;
+        final SurfaceControl surface = task.getSurfaceControl();
+        if (surface == null) return;
+        if (quarterTurns == 0) {
+            mTransformHints.remove(task);
+            task.getPendingTransaction().unsetFixedTransformHint(surface);
+        } else {
+            mTransformHints.put(task, quarterTurns);
+            task.getPendingTransaction().setFixedTransformHint(surface, quarterTurns);
+        }
+        task.scheduleAnimation();
     }
 
     /**
