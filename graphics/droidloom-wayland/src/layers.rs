@@ -2500,6 +2500,12 @@ impl App {
             None
         };
         let ids: BTreeSet<_> = staged.iter().map(|(l, _)| l.id).collect();
+        // The lane frames this scene shows, for the one feedback it asks.
+        let mut lane_frames: Vec<(u64, u64)> = stream
+            .lane_frames
+            .iter()
+            .map(|(layer, app)| (*layer, app.frame))
+            .collect();
         if stream.clear.is_none() {
             stream.clear = Some(pixel(&self.layer_globals, qh, 0)?);
         }
@@ -2560,6 +2566,7 @@ impl App {
                             grant: target_grant.map(|g| g.identity),
                             proxy,
                             scene: scene.unwrap_or(0),
+                            lane_frames: std::mem::take(&mut lane_frames),
                             configure_serial: task.configure_serial,
                         });
                     }
@@ -2788,6 +2795,7 @@ impl App {
                     task.scene_feedback.push(SceneFeedback {
                         proxy: self.presentation_time.feedback(&root, qh)?,
                         scene: scene.unwrap_or(0),
+                        lane_frames: std::mem::take(&mut lane_frames),
                         configure_serial: task.configure_serial,
                         grant: Some(grant.identity),
                     });

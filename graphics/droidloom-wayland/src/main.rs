@@ -259,6 +259,9 @@ struct FrameFeedback {
 struct SceneFeedback {
     proxy: WpPresentationFeedback,
     scene: u64,
+    /// Layer and frame number of each frame its app sent on a frame lane
+    /// that this scene shows for the first time.
+    lane_frames: Vec<(u64, u64)>,
     configure_serial: u32,
     grant: Option<frame_timeline::Identity>,
 }
@@ -3102,6 +3105,21 @@ impl PresentationTimeHandler for App {
         }) {
             let task = self.tasks.get_mut(&object).unwrap();
             let observed = task.scene_feedback.swap_remove(index);
+            if let Ok(display_ns) = presentation_timestamp_nanos(time.tv_sec, time.tv_nsec) {
+                for &(layer, frame) in &observed.lane_frames {
+                    droidloom_syncobj::frame_trace::presentation(
+                        "lane_frame_presented",
+                        object.0,
+                        frame,
+                        layer,
+                        &[
+                            ("display_ns", display_ns),
+                            ("refresh_ns", u64::from(refresh)),
+                            ("display_sequence", sequence),
+                        ],
+                    );
+                }
+            }
             // Late feedback may belong to a previous configure or removed output.
             // The actual buffer-release path remains completely independent.
             let output = outputs
@@ -3208,6 +3226,22 @@ impl PresentationTimeHandler for App {
             };
             let frame = completed.frame;
             let timestamp_nanos = presentation_timestamp_nanos(time.tv_sec, time.tv_nsec)?;
+            let zero_copy = matches!(
+                flags,
+                WEnum::Value(kind) if kind.contains(wp_presentation_feedback::Kind::ZeroCopy)
+            );
+            droidloom_syncobj::frame_trace::presentation(
+                "frame_presented",
+                object.0,
+                frame.0,
+                completed.buffer.0,
+                &[
+                    ("display_ns", timestamp_nanos),
+                    ("refresh_ns", u64::from(refresh)),
+                    ("display_sequence", sequence),
+                    ("zero_copy", u64::from(zero_copy)),
+                ],
+            );
             let task = self.tasks.get_mut(&object).expect("task was just checked");
             if droidloom_syncobj::frame_trace::sampled(frame.0) {
                 droidloom_syncobj::frame_trace::event(
@@ -3232,10 +3266,7 @@ impl PresentationTimeHandler for App {
                 );
             }
             let refresh_period_nanos = presentation_refresh_period(refresh, advertised_refresh)?;
-            let protocol_flags = if matches!(
-                flags,
-                WEnum::Value(kind) if kind.contains(wp_presentation_feedback::Kind::ZeroCopy)
-            ) {
+            let protocol_flags = if zero_copy {
                 presentation_flag::DISPLAYED | presentation_flag::DIRECT_SCANOUT
             } else {
                 presentation_flag::DISPLAYED | presentation_flag::COMPOSITED
@@ -3273,6 +3304,15 @@ impl PresentationTimeHandler for App {
         }) {
             let task = self.tasks.get_mut(&object).unwrap();
             let completed = task.scene_feedback.swap_remove(index);
+            for &(layer, frame) in &completed.lane_frames {
+                droidloom_syncobj::frame_trace::presentation(
+                    "lane_frame_discarded",
+                    object.0,
+                    frame,
+                    layer,
+                    &[],
+                );
+            }
             task.timeline
                 .finish(completed.grant, frame_timeline::Terminal::Missed);
             self.task_work
@@ -3296,6 +3336,13 @@ impl PresentationTimeHandler for App {
             self.task_work
                 .mark(object, readiness::TIMELINE | readiness::RELEASES);
             let frame = completed.frame;
+            droidloom_syncobj::frame_trace::presentation(
+                "frame_discarded",
+                object.0,
+                frame.0,
+                completed.buffer.0,
+                &[],
+            );
             if droidloom_syncobj::frame_trace::sampled(frame.0) {
                 droidloom_syncobj::frame_trace::event(
                     "discarded",

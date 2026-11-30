@@ -297,6 +297,7 @@ fn scene_and_composed_feedback_share_idempotent_teardown_accounting() {
     let mut scenes = vec![SceneFeedback {
         proxy: fixture.feedback[0].clone(),
         scene: 77,
+        lane_frames: Vec::new(),
         configure_serial: 8,
         grant: Some(scene),
     }];

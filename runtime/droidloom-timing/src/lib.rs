@@ -4,8 +4,10 @@
 //! A process reads its diagnostics once, at the first query, so changing them
 //! takes a restart: `DROIDLOOM_TRACE` on the host and
 //! `persist.vendor.droidloom.trace` in Android, each a comma-separated list of
-//! `frames` (sampled per-frame records), `audit` (aggregates once a second) and
-//! `input` (every input event). Without them a check is one load of a constant.
+//! `frames` (sampled per-frame records), `audit` (aggregates once a second),
+//! `input` (every input event) and `presents` (every frame a compositor showed
+//! or dropped, when it showed it). Without them a check is one load of a
+//! constant.
 
 use std::io;
 mod clock;
@@ -49,6 +51,8 @@ pub enum Diagnostic {
     Audit = 2,
     /// One record per input event.
     Input = 4,
+    /// One record for every frame a compositor presented or discarded.
+    Presents = 8,
 }
 
 static DIAGNOSTICS: OnceLock<u32> = OnceLock::new();
@@ -64,6 +68,7 @@ fn parse(list: &str) -> u32 {
             "frames" => Diagnostic::Frames as u32,
             "audit" => Diagnostic::Audit as u32,
             "input" => Diagnostic::Input as u32,
+            "presents" => Diagnostic::Presents as u32,
             _ => 0,
         })
         .fold(0, |all, one| all | one)
@@ -73,7 +78,7 @@ static TRACE: OnceLock<Option<Trace>> = OnceLock::new();
 
 fn trace() -> Option<&'static Trace> {
     TRACE.get_or_init(|| {
-        if !traced(Diagnostic::Frames) {
+        if !traced(Diagnostic::Frames) && !traced(Diagnostic::Presents) {
             return None;
         }
         let (sender, receiver) = mpsc::sync_channel::<Record>(256);
@@ -131,7 +136,7 @@ fn write_record(line: &str) -> io::Result<()> {
 
 /// Whether per-frame records were enabled for this process at startup.
 pub fn enabled() -> bool {
-    trace().is_some()
+    traced(Diagnostic::Frames) && trace().is_some()
 }
 
 /// Deterministic sampling shared by Android and the host; IDs are task-scoped.
@@ -182,7 +187,10 @@ fn requested() -> String {
         // bytes, NUL terminated; the name is NUL terminated and no pointer is
         // retained.
         unsafe {
-            __system_property_get(c"persist.vendor.droidloom.trace".as_ptr(), value.as_mut_ptr());
+            __system_property_get(
+                c"persist.vendor.droidloom.trace".as_ptr(),
+                value.as_mut_ptr(),
+            );
             core::ffi::CStr::from_ptr(value.as_ptr())
         }
         .to_string_lossy()
@@ -375,6 +383,7 @@ mod tests {
     fn diagnostics_parse_from_a_list_and_ignore_unknown_names() {
         assert_eq!(parse(""), 0);
         assert_eq!(parse("input"), Diagnostic::Input as u32);
+        assert_eq!(parse("presents"), Diagnostic::Presents as u32);
         assert_eq!(
             parse("frames, audit,bogus"),
             Diagnostic::Frames as u32 | Diagnostic::Audit as u32
@@ -479,6 +488,37 @@ pub fn event(
     if sequence > MAX_RECORDS {
         return;
     }
+    queue(trace, sequence, stage, object, frame, buffer, values);
+}
+
+/// Queue a record for every frame, without sampling or a record limit, while
+/// the process traces `presents`: a frame rate is measured from all of them.
+pub fn presentation(
+    stage: &'static str,
+    object: u64,
+    frame: u64,
+    buffer: u64,
+    values: &[(&'static str, u64)],
+) {
+    if !traced(Diagnostic::Presents) {
+        return;
+    }
+    let Some(trace) = trace() else {
+        return;
+    };
+    let sequence = trace.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+    queue(trace, sequence, stage, object, frame, buffer, values);
+}
+
+fn queue(
+    trace: &Trace,
+    sequence: u64,
+    stage: &'static str,
+    object: u64,
+    frame: u64,
+    buffer: u64,
+    values: &[(&'static str, u64)],
+) {
     let mut record = Record {
         stage,
         object,

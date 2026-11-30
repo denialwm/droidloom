@@ -287,7 +287,13 @@ second on a still screen.
 Diagnostics are off by default. Each process reads them once, when it first
 checks: `DROIDLOOM_TRACE` in the host environment and
 `persist.vendor.droidloom.trace` inside Android, each a comma-separated list of
-`frames`, `audit` and `input`. A change takes a Droidloom restart. Without them
+`frames`, `audit`, `input` and `presents`. A change takes a Droidloom restart.
+
+`presents`, read by the presenter, logs one record for every frame the
+compositor presented (`frame_presented`, or `lane_frame_presented` for a frame
+its app sent on a frame lane, with its `display_ns`) or discarded
+(`frame_discarded`, `lane_frame_discarded`), unsampled, so a frame rate and its slow frames come from
+the frames the app made, not from the display's refreshes. Without them
 a check costs one load of a constant, and no diagnostic state is kept.
 
 `audit` logs aggregates at most once a second: the presenter's

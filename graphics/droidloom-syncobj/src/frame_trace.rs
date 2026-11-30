@@ -1,6 +1,6 @@
 //! Opt-in frame correlation and nonblocking GPU fence diagnostics.
 
-pub use droidloom_timing::{Diagnostic, enabled, event, now_ns, sampled, traced};
+pub use droidloom_timing::{Diagnostic, enabled, event, now_ns, presentation, sampled, traced};
 use std::io;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, BorrowedFd};
