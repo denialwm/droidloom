@@ -50,6 +50,8 @@ const LIMITED: u32 = 2;
 
 /// The primaries and transfer function of an Android dataspace, by the
 /// protocol's names. Unspecified fields read as sRGB, as Android reads them.
+/// SDR video (SMPTE 170M) shows as sRGB too, as phone display engines show
+/// it under Android: composition and a hardware plane then show it alike.
 pub(super) fn parametric(dataspace: u32) -> Option<(u32, Transfer)> {
     let standard = dataspace >> 16 & 0x3f;
     let transfer = dataspace >> 22 & 0x1f;
@@ -69,7 +71,7 @@ pub(super) fn parametric(dataspace: u32) -> Option<(u32, Transfer)> {
         0 | 2 if range == 3 => Transfer::Named(10), // ext_srgb
         0 | 2 => Transfer::Named(9),                // srgb
         1 => Transfer::Named(5),                    // ext_linear
-        3 => Transfer::Named(1),                    // SMPTE 170M video: bt1886
+        3 => Transfer::Named(9),                    // SMPTE 170M video: srgb
         4 => Transfer::Named(2),                    // gamma22
         5 => Transfer::Power(26_000),               // gamma 2.6
         6 => Transfer::Named(3),                    // gamma28
@@ -419,6 +421,8 @@ mod tests {
         assert_eq!(parametric(0x088a_0000), Some((9, Transfer::Named(9))));
         assert_eq!(parametric(0x1841_0000), Some((1, Transfer::Named(5))));
         assert_eq!(parametric(0x0000_0000), Some((1, Transfer::Named(9))));
+        // BT.709 video (V0_BT709: SMPTE 170M, limited range) shows as sRGB.
+        assert_eq!(parametric(0x10c1_0000), Some((1, Transfer::Named(9))));
         assert_eq!(
             parametric(0x0801_0000 | 5 << 22),
             Some((1, Transfer::Power(26_000)))
