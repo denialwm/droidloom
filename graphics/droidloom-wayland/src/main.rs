@@ -664,7 +664,7 @@ impl App {
         if task.headless() {
             return self.update_new_task_density(object);
         }
-        if task.configure_serial == 0 {
+        if task.configure_serial == 0 || task.closing {
             return Ok(());
         }
         let name = select_surface_output(
@@ -782,7 +782,7 @@ impl App {
             return Ok(());
         }
         task.transform = transform;
-        if task.configure_serial == 0 {
+        if task.configure_serial == 0 || task.closing {
             return Ok(());
         }
         self.endpoint
@@ -809,7 +809,7 @@ impl App {
             .tasks
             .get_mut(&object)
             .ok_or(PresenterError::UnknownTask(object))?;
-        if task.configure_serial == 0 || task.refresh_millihz == refresh {
+        if task.configure_serial == 0 || task.closing || task.refresh_millihz == refresh {
             return Ok(());
         }
         // A cadence change preserves the configure's allocation generation.
