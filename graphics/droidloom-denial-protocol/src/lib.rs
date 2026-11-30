@@ -20,7 +20,7 @@ pub const MAGIC: [u8; 4] = *b"DLOM";
 /// Protocol major implemented by this crate.
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor implemented by this crate.
-pub const PROTOCOL_MINOR: u16 = 14;
+pub const PROTOCOL_MINOR: u16 = 15;
 /// Wire version retained by existing records, including initial negotiation.
 pub const BASE_PROTOCOL_MINOR: u16 = 3;
 /// Wire version introducing task activation.
@@ -37,6 +37,8 @@ pub const MAX_PACKAGE_BYTES: usize = 255;
 pub const MAX_ERROR_BYTES: usize = 1_024;
 /// Maximum format/modifier pairs in one feedback generation.
 pub const MAX_FORMATS: usize = 256;
+/// Maximum refresh rates one `RefreshRates` names.
+pub const MAX_REFRESH_RATES: usize = 16;
 /// Maximum damage rectangles in one present.
 pub const MAX_DAMAGE_RECTS: usize = 256;
 /// Maximum task objects admitted by the v1 protocol.
@@ -84,6 +86,9 @@ pub mod capability {
     pub const TASK_FULLSCREEN: u64 = 1 << 17;
     /// The host tells each task how much of it the on-screen keyboard covers.
     pub const TASK_KEYBOARD_INSET: u64 = 1 << 18;
+    /// The host names the refresh rates a task's output switches between
+    /// without a modeset, and follows the task's `SetFrameRate`.
+    pub const REFRESH_RATES: u64 = 1 << 19;
 
     /// Capabilities required for every protocol-v1 session.
     pub const REQUIRED_V1: u64 = TASK_WINDOWS
@@ -396,6 +401,15 @@ pub enum DenialMessage {
         object: TaskObjectId,
         /// Covered height in Android buffer pixels; 0 when the keyboard is hidden.
         height: u32,
+    },
+    /// The refresh rates the task's output switches between without a
+    /// modeset, the user's rate first; empty when it shows one rate. Android
+    /// offers them as display modes and names its choice with `SetFrameRate`.
+    RefreshRates {
+        /// Task whose output this describes.
+        object: TaskObjectId,
+        /// Rates in millihertz.
+        rates: Vec<u32>,
     },
     /// Update Denial-owned system-bar and cutout insets.
     Insets {
@@ -1294,6 +1308,7 @@ const OP_SCENE_PRESENTED: u16 = 0x8010;
 const OP_FRAME_GRANT: u16 = 0x8011;
 const OP_DENSITY: u16 = 0x8012;
 const OP_KEYBOARD_INSET: u16 = 0x8013;
+const OP_REFRESH_RATES: u16 = 0x8014;
 
 /// Encode one Android-to-Denial message.
 ///
@@ -1918,6 +1933,20 @@ pub fn encode_denial(message: &DenialMessage) -> Result<EncodedPacket, WireError
             payload.u32(*height);
             (OP_KEYBOARD_INSET, valid_object(*object)?)
         }
+        DenialMessage::RefreshRates { object, rates } => {
+            if rates.len() > MAX_REFRESH_RATES || rates.contains(&0) {
+                return Err(WireError::Limit {
+                    field: "refresh rates",
+                });
+            }
+            payload.u16(u16::try_from(rates.len()).map_err(|_| WireError::Limit {
+                field: "refresh rates",
+            })?);
+            for rate in rates {
+                payload.u32(*rate);
+            }
+            (OP_REFRESH_RATES, valid_object(*object)?)
+        }
         DenialMessage::Insets {
             object,
             left,
@@ -2194,6 +2223,22 @@ pub fn decode_denial(
             }
             DenialMessage::KeyboardInset { object, height }
         }
+        OP_REFRESH_RATES => {
+            valid_object(object)?;
+            let count = usize::from(payload.u16()?);
+            if count > MAX_REFRESH_RATES {
+                return Err(WireError::Limit {
+                    field: "refresh rates",
+                });
+            }
+            let mut rates = Vec::with_capacity(count);
+            for _ in 0..count {
+                let rate = payload.u32()?;
+                nonzero("refresh rate", u64::from(rate))?;
+                rates.push(rate);
+            }
+            DenialMessage::RefreshRates { object, rates }
+        }
         OP_INSETS => {
             valid_object(object)?;
             DenialMessage::Insets {
@@ -2461,6 +2506,7 @@ fn finish_packet(
         OP_SET_PARENT => 12,
         OP_SET_FULLSCREEN => 13,
         OP_KEYBOARD_INSET => 14,
+        OP_REFRESH_RATES => 15,
         _ => BASE_PROTOCOL_MINOR,
     };
     bytes.extend_from_slice(&minor.to_le_bytes());
@@ -3165,6 +3211,10 @@ mod tests {
             DenialMessage::KeyboardInset {
                 object: OBJECT,
                 height: 780,
+            },
+            DenialMessage::RefreshRates {
+                object: OBJECT,
+                rates: vec![120_000, 90_000, 60_000],
             },
             DenialMessage::Insets {
                 object: OBJECT,

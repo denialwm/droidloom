@@ -356,6 +356,7 @@ pub struct DenialEndpoint {
     task_parents: bool,
     task_fullscreen: bool,
     task_keyboard_inset: bool,
+    refresh_rates: bool,
     tasks: BTreeMap<TaskObjectId, TaskEndpoint>,
 }
 
@@ -384,6 +385,7 @@ impl DenialEndpoint {
             task_parents: false,
             task_fullscreen: false,
             task_keyboard_inset: false,
+            refresh_rates: false,
             tasks: BTreeMap::new(),
         }
     }
@@ -959,6 +961,35 @@ impl DenialEndpoint {
         Ok(())
     }
 
+    /// Opt in when the host names the refresh rates each task's output
+    /// switches between and follows Android's `SetFrameRate`.
+    pub fn with_refresh_rates(mut self) -> Self {
+        self.refresh_rates = true;
+        self
+    }
+
+    /// Tells Android the rates `object`'s output switches between without a
+    /// modeset (mHz, the user's first; empty for one rate). Without
+    /// negotiated refresh rates this is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown tasks and propagates codec or socket failure.
+    pub fn send_refresh_rates(
+        &self,
+        object: TaskObjectId,
+        rates: &[u32],
+    ) -> Result<(), EndpointError> {
+        if self.ready && self.refresh_rates {
+            self.task(object)?;
+            self.socket.send_denial(&DenialMessage::RefreshRates {
+                object,
+                rates: rates.to_vec(),
+            })?;
+        }
+        Ok(())
+    }
+
     /// Opt in when the host gives each task its output's density.
     pub fn with_task_density(mut self) -> Self {
         self.task_density = true;
@@ -1132,10 +1163,13 @@ impl DenialEndpoint {
         self.task_parents &= capabilities & capability::TASK_PARENTS != 0;
         self.task_fullscreen &= capabilities & capability::TASK_FULLSCREEN != 0;
         self.task_keyboard_inset &= capabilities & capability::TASK_KEYBOARD_INSET != 0;
+        self.refresh_rates &= capabilities & capability::REFRESH_RATES != 0;
         self.socket.send_denial(&DenialMessage::ServerHello {
             major: PROTOCOL_MAJOR,
-            minor: if self.task_keyboard_inset {
+            minor: if self.refresh_rates {
                 PROTOCOL_MINOR
+            } else if self.task_keyboard_inset {
+                14
             } else if self.task_fullscreen {
                 13
             } else if self.task_parents {
@@ -1196,6 +1230,11 @@ impl DenialEndpoint {
                 }
                 | if self.task_keyboard_inset {
                     capability::TASK_KEYBOARD_INSET
+                } else {
+                    0
+                }
+                | if self.refresh_rates {
+                    capability::REFRESH_RATES
                 } else {
                     0
                 }
@@ -2055,7 +2094,7 @@ mod tests {
                     capabilities & capability::TASK_KEYBOARD_INSET != 0,
                     supported
                 );
-                assert_eq!(minor, if supported { PROTOCOL_MINOR } else { 6 });
+                assert_eq!(minor, if supported { 14 } else { 6 });
                 let object = TaskObjectId(1);
                 android
                     .send_android(
@@ -2077,6 +2116,69 @@ mod tests {
                         DenialMessage::KeyboardInset {
                             object,
                             height: 780
+                        }
+                    );
+                } else {
+                    assert_eq!(first, DenialMessage::DisplayPower { powered: true });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refresh_rates_flow_only_when_negotiated() {
+        for host in [false, true] {
+            for client in [false, true] {
+                let (android, mut endpoint) = pair();
+                if host {
+                    endpoint = endpoint.with_refresh_rates();
+                }
+                android
+                    .send_android(
+                        &AndroidMessage::ClientHello {
+                            min_major: 1,
+                            max_major: 1,
+                            capabilities: capability::REQUIRED_V1
+                                | if client { capability::REFRESH_RATES } else { 0 },
+                        },
+                        &[],
+                    )
+                    .unwrap();
+                endpoint.receive_action().unwrap();
+                let DenialMessage::ServerHello {
+                    minor,
+                    capabilities,
+                    ..
+                } = android.receive_denial().unwrap().message
+                else {
+                    panic!("hello");
+                };
+                let supported = host && client;
+                assert_eq!(capabilities & capability::REFRESH_RATES != 0, supported);
+                assert_eq!(minor, if supported { PROTOCOL_MINOR } else { 6 });
+                let object = TaskObjectId(1);
+                android
+                    .send_android(
+                        &AndroidMessage::CreateTask {
+                            object,
+                            display: AndroidDisplayId(1),
+                            package: "org.example.app".into(),
+                        },
+                        &[],
+                    )
+                    .unwrap();
+                endpoint.receive_action().unwrap();
+                endpoint
+                    .send_refresh_rates(object, &[120_000, 60_000])
+                    .unwrap();
+                endpoint.send_display_power(true).unwrap();
+                let first = android.receive_denial().unwrap().message;
+                if supported {
+                    assert_eq!(
+                        first,
+                        DenialMessage::RefreshRates {
+                            object,
+                            rates: vec![120_000, 60_000]
                         }
                     );
                 } else {

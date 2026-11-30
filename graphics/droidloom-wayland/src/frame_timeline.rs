@@ -134,6 +134,12 @@ impl Surface {
     ) -> Self {
         Self(manager.get_surface_timeline(surface, qh, ()))
     }
+    /// The frame rate the content is made for (mHz, zero for none).
+    pub fn set_frame_rate(&self, millihz: u32) {
+        if self.0.version() >= 2 {
+            self.0.set_frame_rate(millihz);
+        }
+    }
     pub fn target(&self, target: &Target) {
         let (epoch_hi, epoch_lo) = split_point(target.identity.epoch);
         let (sequence_hi, sequence_lo) = split_point(target.identity.sequence);
@@ -212,6 +218,11 @@ pub(super) struct Timeline {
     pub queued: Option<QueuedFrame>,
     // Frames that reached an offered grant after its latch.
     pub late: u64,
+    /// The rates the subscribed output switches between (mHz, the user's
+    /// first); empty when it shows one.
+    pub refresh_rates: Vec<u32>,
+    /// The frame rate last given the surface timeline.
+    pub frame_rate_sent: u32,
 }
 impl Timeline {
     pub fn new<D: Dispatch<DenialSurfaceFrameTimelineV1, ()> + 'static>(
@@ -405,6 +416,8 @@ impl App {
             task.timeline.subscription = None;
             task.timeline.schedule.epoch = None;
             task.timeline.schedule.last_sequence = 0;
+            // A new subscription announces its output's rates.
+            task.timeline.refresh_rates.clear();
             if let (Some(manager), Some(output)) = (&self.frame_timeline_manager, output) {
                 let proxy = manager.get_timeline(&output, qh, object);
                 task.timeline.subscription =
@@ -412,7 +425,7 @@ impl App {
             }
         }
         self.refresh_clock(qh);
-        Ok(())
+        self.update_refresh_rates()
     }
 
     pub(super) fn flush_timeline_frames(
@@ -504,6 +517,15 @@ impl Dispatch<OutputTimeline, TaskObjectId> for App {
                         .task_work
                         .mark(*object, readiness::TIMELINE | readiness::RELEASES);
                     state.clock_idle_check(now);
+                }
+                output_timeline::Event::RefreshRates { rates } => {
+                    state.tasks.get_mut(object).unwrap().timeline.refresh_rates = rates
+                        .chunks_exact(4)
+                        .filter_map(|rate| Some(u32::from_ne_bytes(rate.try_into().ok()?)))
+                        .filter(|&rate| rate != 0)
+                        .take(droidloom_denial_protocol::MAX_REFRESH_RATES)
+                        .collect();
+                    state.update_refresh_rates()?;
                 }
             }
             Ok::<(), PresenterError>(())

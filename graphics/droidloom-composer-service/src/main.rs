@@ -75,14 +75,21 @@ fn run() -> Result<(), String> {
         .with_lazy_render_targets(capabilities & capability::LAZY_RENDER_TARGETS != 0)
         .with_keep_screen_on(capabilities & capability::KEEP_SCREEN_ON != 0)
         .with_task_parents(capabilities & capability::TASK_PARENTS != 0)
-        .with_task_fullscreen(capabilities & capability::TASK_FULLSCREEN != 0);
+        .with_task_fullscreen(capabilities & capability::TASK_FULLSCREEN != 0)
+        .with_refresh_rates(capabilities & capability::REFRESH_RATES != 0);
     let session: SharedSession = Arc::new(Mutex::new(Session::default()));
     let factory_sink = sink.clone();
+    let rate_sink = sink.clone();
     let service = ComposerService::new(
         Arc::clone(&session),
         move || MinigbmBufferAdapter::new(factory_sink.clone()),
         capabilities & capability::HOST_CLOCK != 0,
-    );
+    )
+    .with_frame_rate_listener(Arc::new(move |display, millihz| {
+        if let Err(error) = rate_sink.set_frame_rate(display, millihz) {
+            eprintln!("Droidloom could not send display {display:?}'s frame rate: {error}");
+        }
+    }));
     let lifecycle = service.lifecycle();
     let coordinator = TaskCoordinator::new(sink.clone(), lifecycle.clone());
     let input = InputHandoff::new(sink.clone(), INPUT_SOCKET);
@@ -180,7 +187,8 @@ fn handshake(socket: &ProtocolSocket) -> Result<u64, String> {
                     | capability::TASK_DENSITY
                     | capability::TASK_PARENTS
                     | capability::TASK_FULLSCREEN
-                    | capability::TASK_KEYBOARD_INSET,
+                    | capability::TASK_KEYBOARD_INSET
+                    | capability::REFRESH_RATES,
             },
             &[],
         )
@@ -350,6 +358,7 @@ fn dispatch_event(
             width,
             height,
             transform,
+            modes_changed,
             ..
         } => {
             if coordinator.is_direct_task(object) {
@@ -381,7 +390,7 @@ fn dispatch_event(
                 .map_err(|error| format!("query hotplug state: {error:?}"))?
             {
                 lifecycle
-                    .refresh(display)
+                    .refresh(display, modes_changed)
                     .map_err(|error| format!("refresh task display: {error:?}"))?;
             } else {
                 lifecycle
@@ -390,6 +399,20 @@ fn dispatch_event(
             }
         }
         AppliedDenialEvent::Presented(_) => {}
+        AppliedDenialEvent::RefreshRates { modes_changed } => {
+            // SurfaceFlinger rereads the modes of a display it knows; one it
+            // does not yet gets them when it connects.
+            if modes_changed
+                && !coordinator.is_direct_task(object)
+                && lifecycle
+                    .is_connected(display)
+                    .map_err(|error| format!("query hotplug state: {error:?}"))?
+            {
+                lifecycle
+                    .refresh(display, true)
+                    .map_err(|error| format!("refresh task display modes: {error:?}"))?;
+            }
+        }
         AppliedDenialEvent::Density { dpi } => {
             if coordinator.is_direct_task(object) {
                 // Queued before the configure's resize, so Android lays the
@@ -478,6 +501,7 @@ fn task_object(message: &DenialMessage) -> Option<TaskObjectId> {
         | DenialMessage::Insets { object, .. }
         | DenialMessage::Density { object, .. }
         | DenialMessage::KeyboardInset { object, .. }
+        | DenialMessage::RefreshRates { object, .. }
         | DenialMessage::Visibility { object, .. }
         | DenialMessage::Close { object }
         | DenialMessage::BufferReleased { object, .. }

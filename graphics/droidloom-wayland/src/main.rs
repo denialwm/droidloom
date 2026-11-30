@@ -323,6 +323,11 @@ struct TaskWindow {
     keyboard_logical: u32,
     /// The covered height last sent to Android, in buffer pixels.
     keyboard_sent: Option<u32>,
+    /// The refresh rates last sent to Android (mHz, the user's first).
+    refresh_rates_sent: Vec<u32>,
+    /// The frame rate Android's display mode asks for on this object (mHz,
+    /// zero for none). The bootstrap's applies to every task without one.
+    frame_rate: u32,
     unmap_requested: bool,
     closing: bool,
 }
@@ -574,6 +579,73 @@ impl App {
         )
     }
 
+    /// The rates the task's output switches between without a modeset; the
+    /// bootstrap's are those of the task its refresh comes from.
+    fn task_refresh_rates(&self, object: TaskObjectId) -> Vec<u32> {
+        let Some(task) = self.tasks.get(&object) else {
+            return Vec::new();
+        };
+        if task.package != BOOTSTRAP_PACKAGE {
+            return task.timeline.refresh_rates.clone();
+        }
+        self.tasks
+            .iter()
+            .filter(|(_, task)| {
+                task.package != BOOTSTRAP_PACKAGE
+                    && !task.closing
+                    && !task.entered_outputs.is_empty()
+            })
+            .max_by_key(|(object, _)| self.task_refresh_millihz(**object))
+            .map(|(_, task)| task.timeline.refresh_rates.clone())
+            .unwrap_or_default()
+    }
+
+    /// Tells Android, for each configured task, the rates its output
+    /// switches between, when they changed: Android offers them as modes.
+    fn update_refresh_rates(&mut self) -> Result<(), PresenterError> {
+        let objects = self.tasks.keys().copied().collect::<Vec<_>>();
+        for object in objects {
+            let rates = self.task_refresh_rates(object);
+            let task = &self.tasks[&object];
+            if task.configure_serial == 0 || task.closing || task.refresh_rates_sent == rates {
+                continue;
+            }
+            self.endpoint
+                .as_ref()
+                .ok_or(PresenterError::Configuration("endpoint disappeared"))?
+                .send_refresh_rates(object, &rates)?;
+            self.tasks.get_mut(&object).unwrap().refresh_rates_sent = rates;
+        }
+        Ok(())
+    }
+
+    /// Gives each task's surface the frame rate Android's display mode asks
+    /// for: its own, else the bootstrap display's, which every task shares.
+    fn apply_frame_rates(&mut self) {
+        let shared = self
+            .tasks
+            .values()
+            .find(|task| task.package == BOOTSTRAP_PACKAGE)
+            .map_or(0, |task| task.frame_rate);
+        for task in self.tasks.values_mut() {
+            if task.package == BOOTSTRAP_PACKAGE {
+                continue;
+            }
+            let rate = if task.frame_rate != 0 {
+                task.frame_rate
+            } else {
+                shared
+            };
+            if task.timeline.frame_rate_sent == rate {
+                continue;
+            }
+            if let Some(surface) = task.timeline.surface.as_ref() {
+                surface.set_frame_rate(rate);
+            }
+            task.timeline.frame_rate_sent = rate;
+        }
+    }
+
     fn output_refresh_millihz(&self, output: &wl_output::WlOutput) -> Option<u32> {
         self.output_state.info(output).and_then(|info| {
             info.modes
@@ -731,6 +803,7 @@ impl App {
 
     fn update_task_refresh(&mut self, object: TaskObjectId) -> Result<(), PresenterError> {
         self.update_task_density(object)?;
+        self.update_refresh_rates()?;
         let refresh = self.task_refresh_millihz(object);
         let task = self
             .tasks
@@ -1041,10 +1114,13 @@ impl App {
                 keyboard_inset,
                 keyboard_logical: 0,
                 keyboard_sent: None,
+                refresh_rates_sent: Vec::new(),
+                frame_rate: 0,
                 unmap_requested: false,
                 closing: false,
             },
         );
+        self.apply_frame_rates();
         let formats = self.published_formats()?;
         self.endpoint
             .as_mut()
@@ -1155,6 +1231,8 @@ impl App {
         }
         self.update_task_density(object)?;
         self.update_task_keyboard_inset(object)?;
+        // Before the configure, so Android connects the display with them.
+        self.update_refresh_rates()?;
         self.endpoint
             .as_mut()
             .ok_or(PresenterError::Configuration("endpoint disappeared"))?
@@ -2064,8 +2142,20 @@ impl App {
             EndpointAction::TimelinesBound { .. }
             | EndpointAction::ConfigureAcknowledged { .. }
             | EndpointAction::SupersededPresentDiscarded { .. }
-            | EndpointAction::Pong { .. }
-            | EndpointAction::SetFrameRate { .. } => {}
+            | EndpointAction::Pong { .. } => {}
+            EndpointAction::SetFrameRate { object, millihz } => {
+                if let Some(task) = self.tasks.get_mut(&object) {
+                    if task.frame_rate != millihz {
+                        eprintln!(
+                            "Droidloom: Android's display mode asks for {} Hz ({})",
+                            f64::from(millihz) / 1000.0,
+                            task.package
+                        );
+                    }
+                    task.frame_rate = millihz;
+                    self.apply_frame_rates();
+                }
+            }
             EndpointAction::SetContentState { object, flags } => {
                 self.tasks
                     .get_mut(&object)
@@ -2126,6 +2216,17 @@ impl App {
                     .with_task_density()
                     .with_task_parents()
                     .with_task_fullscreen();
+                // Android offers the output's rates as display modes only
+                // when the compositor switches to the one it chooses.
+                let endpoint = if self
+                    .frame_timeline_manager
+                    .as_ref()
+                    .is_some_and(|manager| manager.version() >= 2)
+                {
+                    endpoint.with_refresh_rates()
+                } else {
+                    endpoint
+                };
                 // Only a compositor that reports its keyboard's height lets
                 // Android lay windows out around it.
                 let endpoint = if self
@@ -3882,7 +3983,7 @@ fn run() -> Result<(), PresenterError> {
         compositor,
         xdg_shell,
         insets_manager: globals.bind(&qh, 1..=2, ()).ok(),
-        frame_timeline_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        frame_timeline_manager: globals.bind(&qh, 1..=2, ()).ok(),
         clock: clock::Clock::new(),
         viewporter,
         fractional_scale_manager,

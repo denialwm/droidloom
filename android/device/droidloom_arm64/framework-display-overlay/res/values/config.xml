@@ -10,6 +10,13 @@
     <!-- The host draws the wallpaper; Android's never reaches a display.
          Waiting for it at boot only ends in WindowManager's 30 s timeout. -->
     <bool name="config_checkWallpaperAtBoot">false</bool>
+    <!-- A display offers the rates its host output switches between, up to
+         the user's. Android's default caps it at 60 Hz without a vote, and
+         frames that bypass SurfaceFlinger never vote by their content, so a
+         fullscreen app would drop the output to 60. No default, and no peak
+         below the user's rate: apps' votes alone pick a lower mode. -->
+    <integer name="config_defaultRefreshRate">0</integer>
+    <integer name="config_defaultPeakRefreshRate">1000</integer>
     <!-- Linux owns whole-host suspend. Android still defers its own background
          work when the host display is off; the cell has no motion sensor. -->
     <bool name="config_enableAutoPowerModes">true</bool>

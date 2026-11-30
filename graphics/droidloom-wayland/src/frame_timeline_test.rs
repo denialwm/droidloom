@@ -143,6 +143,7 @@ impl Dispatch<OutputTimeline, ()> for Client {
                     0,
                 );
             }
+            output_timeline::Event::RefreshRates { .. } => {}
         }
     }
 }

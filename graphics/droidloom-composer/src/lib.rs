@@ -253,6 +253,11 @@ pub struct Composer {
     vsync_enabled: bool,
     refresh_millihz: u32,
     last_presentation_nanos: Option<u64>,
+    /// The rates the host output switches between without a modeset (mHz,
+    /// the user's first); empty when it shows one.
+    refresh_rates: Vec<u32>,
+    /// The mode Android chose (mHz), while it is one of `modes`.
+    chosen_rate: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -579,7 +584,77 @@ impl Composer {
             vsync_enabled: false,
             refresh_millihz: 0,
             last_presentation_nanos: None,
+            refresh_rates: Vec::new(),
+            chosen_rate: None,
         }
+    }
+
+    /// Record the rates the host output switches between. Whether the modes
+    /// Android sees changed.
+    pub fn set_refresh_rates(&mut self, rates: Vec<u32>) -> bool {
+        if self.refresh_rates == rates {
+            return false;
+        }
+        let before = self.modes();
+        self.refresh_rates = rates;
+        if self
+            .chosen_rate
+            .is_some_and(|rate| !self.modes().contains(&rate))
+        {
+            self.chosen_rate = None;
+        }
+        self.modes() != before
+    }
+
+    /// The display modes Android sees, as refresh rates in mHz: the host's
+    /// rates up to the user's (Android picks the highest it is allowed while
+    /// idle, which must not overrule the user), or the configured refresh.
+    #[must_use]
+    pub fn modes(&self) -> Vec<u32> {
+        match self.refresh_rates.first() {
+            Some(&user) => self
+                .refresh_rates
+                .iter()
+                .copied()
+                .filter(|&rate| rate <= user)
+                .collect(),
+            None if self.refresh_millihz != 0 => vec![self.refresh_millihz],
+            None => Vec::new(),
+        }
+    }
+
+    /// The mode Android runs at: the one it chose, else the one nearest what
+    /// the host shows.
+    #[must_use]
+    pub fn active_rate(&self) -> Option<u32> {
+        let modes = self.modes();
+        self.chosen_rate
+            .filter(|rate| modes.contains(rate))
+            .or_else(|| {
+                modes
+                    .iter()
+                    .copied()
+                    .min_by_key(|rate| rate.abs_diff(self.refresh_millihz))
+            })
+    }
+
+    /// Android chose the mode at `rate` mHz. The frame rate to ask the host
+    /// for: zero for the user's rate.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a rate that is not one of `modes`.
+    pub fn choose_rate(&mut self, rate: u32) -> Result<u32, ComposerError> {
+        let modes = self.modes();
+        if !modes.contains(&rate) {
+            return Err(ComposerError::MissingRefreshRate);
+        }
+        self.chosen_rate = Some(rate);
+        Ok(if modes.first() == Some(&rate) {
+            0
+        } else {
+            rate
+        })
     }
 
     /// Replace format/modifier feedback received from Denial.
@@ -587,10 +662,14 @@ impl Composer {
         self.transport.replace_feedback(formats);
     }
 
-    /// Record the latest Denial configure.
-    pub fn configure(&mut self, configure: Configure) {
+    /// Record the latest Denial configure. Whether the display modes Android
+    /// sees changed: their size, or their rates.
+    pub fn configure(&mut self, configure: Configure) -> bool {
+        let size = |configure: Option<Configure>| configure.map(|c| (c.width, c.height));
+        let before = (size(self.latest_configure()), self.modes());
         self.refresh_millihz = configure.refresh_millihz;
         self.transport.configure(configure);
+        before != (size(Some(configure)), self.modes())
     }
 
     /// Return the latest host-authoritative size and refresh configuration.
@@ -1016,6 +1095,30 @@ mod tests {
             }],
             has_acquire_fence,
         }
+    }
+
+    #[test]
+    fn android_sees_the_hosts_rates_up_to_the_users_and_chooses_one() {
+        // `composer()` is configured at 60 Hz.
+        let mut composer = composer();
+        assert_eq!(composer.modes(), [60_000]);
+        assert!(composer.set_refresh_rates(vec![120_000, 144_000, 90_000, 60_000]));
+        assert!(!composer.set_refresh_rates(vec![120_000, 144_000, 90_000, 60_000]));
+        assert_eq!(composer.modes(), [120_000, 90_000, 60_000]);
+        assert_eq!(composer.active_rate(), Some(60_000));
+        assert_eq!(composer.choose_rate(120_000), Ok(0));
+        assert_eq!(composer.choose_rate(90_000), Ok(90_000));
+        assert!(composer.choose_rate(144_000).is_err());
+        // The host following the choice changes no mode.
+        assert!(!composer.configure(Configure {
+            serial: 2,
+            width: 1920,
+            height: 1200,
+            refresh_millihz: 90_000,
+        }));
+        assert_eq!(composer.active_rate(), Some(90_000));
+        assert!(composer.set_refresh_rates(vec![60_000, 90_000]));
+        assert_eq!(composer.active_rate(), Some(60_000));
     }
 
     #[test]

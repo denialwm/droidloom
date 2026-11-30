@@ -106,6 +106,13 @@ pub enum AppliedDenialEvent {
         transform: Transform,
         /// Host refresh policy in millihertz.
         refresh_millihz: u32,
+        /// Whether the display modes Android sees changed.
+        modes_changed: bool,
+    },
+    /// The host output's switchable refresh rates changed.
+    RefreshRates {
+        /// Whether the display modes Android sees changed.
+        modes_changed: bool,
     },
     /// The task's density changed with the output it is on.
     Density {
@@ -428,7 +435,7 @@ impl DenialTaskBinding {
                 refresh_millihz,
                 ..
             } => {
-                session
+                let modes_changed = session
                     .windows_mut()
                     .composer_for_display_mut(self.display)?
                     .configure(Configure {
@@ -446,7 +453,15 @@ impl DenialTaskBinding {
                     scale_denominator: *scale_denominator,
                     transform: *transform,
                     refresh_millihz: *refresh_millihz,
+                    modes_changed,
                 })
+            }
+            DenialMessage::RefreshRates { rates, .. } => {
+                let modes_changed = session
+                    .windows_mut()
+                    .composer_for_display_mut(self.display)?
+                    .set_refresh_rates(rates.clone());
+                Ok(AppliedDenialEvent::RefreshRates { modes_changed })
             }
             DenialMessage::Insets {
                 left,
@@ -537,6 +552,7 @@ fn message_object(message: &DenialMessage) -> Option<TaskObjectId> {
         | DenialMessage::Insets { object, .. }
         | DenialMessage::Density { object, .. }
         | DenialMessage::KeyboardInset { object, .. }
+        | DenialMessage::RefreshRates { object, .. }
         | DenialMessage::Visibility { object, .. }
         | DenialMessage::Close { object }
         | DenialMessage::BufferReleased { object, .. }

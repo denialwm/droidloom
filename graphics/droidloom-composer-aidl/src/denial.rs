@@ -116,6 +116,7 @@ pub struct DenialPresentationSink {
     keep_screen_on: bool,
     task_parents: bool,
     task_fullscreen: bool,
+    refresh_rates: bool,
 }
 
 impl DenialPresentationSink {
@@ -131,7 +132,42 @@ impl DenialPresentationSink {
             keep_screen_on: false,
             task_parents: false,
             task_fullscreen: false,
+            refresh_rates: false,
         }
+    }
+
+    /// Record whether this host switches refresh rates for a task's content.
+    #[must_use]
+    pub fn with_refresh_rates(mut self, enabled: bool) -> Self {
+        self.refresh_rates = enabled;
+        self
+    }
+
+    /// Tell the host the frame rate the mode Android chose for the task's
+    /// display asks for (mHz, zero for the user's rate). Only changes are
+    /// sent.
+    ///
+    /// # Errors
+    /// Returns unknown-display or transport errors; older hosts remain usable.
+    pub fn set_frame_rate(&self, display: DisplayId, millihz: u32) -> Result<(), DenialSinkError> {
+        if !self.refresh_rates {
+            return Ok(());
+        }
+        let mut tasks = self.lock_tasks()?;
+        let channel = tasks
+            .get_mut(&display)
+            .ok_or(DenialSinkError::UnknownDisplay(display))?;
+        if channel.frame_rate != millihz {
+            self.socket.send_android(
+                &AndroidMessage::SetFrameRate {
+                    object: channel.binding.object(),
+                    millihz,
+                },
+                &[],
+            )?;
+            channel.frame_rate = millihz;
+        }
+        Ok(())
     }
 
     /// Record the activation capability negotiated with this host.
@@ -330,6 +366,7 @@ impl DenialPresentationSink {
                 keep_screen_on: false,
                 parent: None,
                 fullscreen: false,
+                frame_rate: 0,
                 surfaceflinger_present_fence: None,
                 headless_completion: None,
                 android_display_extent: None,
@@ -1138,6 +1175,8 @@ struct TaskChannel {
     parent: Option<TaskObjectId>,
     /// Last fullscreen request sent to the host for this task.
     fullscreen: bool,
+    /// Last frame rate sent to the host for this task (mHz, zero for none).
+    frame_rate: u32,
     /// SurfaceFlinger's GPU completion fence awaiting Composer3 present reply.
     surfaceflinger_present_fence: Option<std::os::fd::OwnedFd>,
     /// Dedicated completion timeline and last point for frames without GPU work.
@@ -1179,6 +1218,7 @@ fn task_object(message: &DenialMessage) -> Option<TaskObjectId> {
         | DenialMessage::Insets { object, .. }
         | DenialMessage::Density { object, .. }
         | DenialMessage::KeyboardInset { object, .. }
+        | DenialMessage::RefreshRates { object, .. }
         | DenialMessage::Visibility { object, .. }
         | DenialMessage::Close { object }
         | DenialMessage::BufferReleased { object, .. }

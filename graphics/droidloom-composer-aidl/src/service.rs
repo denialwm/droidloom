@@ -65,7 +65,8 @@ use droidloom_transport::Configure;
 
 use crate::{execute_commands, NativeBufferAdapter};
 
-const CONFIG_ID: i32 = 0;
+// Every refresh rate is one config in one group: the host switches between
+// them without a modeset, so SurfaceFlinger may change them seamlessly.
 const CONFIG_GROUP: i32 = 0;
 const UNKNOWN_DPI_MILLI: i32 = -1;
 
@@ -73,6 +74,10 @@ const UNKNOWN_DPI_MILLI: i32 = -1;
 pub type SharedSession = Arc<Mutex<Session>>;
 
 type SharedCallback = Arc<Mutex<Option<Strong<dyn IComposerCallback>>>>;
+/// Told the frame rate a display's chosen mode asks the host for (mHz, zero
+/// for the user's rate) whenever Android sets its active config.
+pub type FrameRateListener = Arc<dyn Fn(DisplayId, u32) + Send + Sync>;
+type SharedFrameRateListener = Arc<Mutex<Option<FrameRateListener>>>;
 type ConnectedDisplays = Arc<Mutex<BTreeSet<DisplayId>>>;
 
 /// SurfaceFlinger wakes one period minus its default 1 ms phase offset
@@ -202,12 +207,25 @@ impl VsyncScheduler {
         let Ok(mut schedule) = self.shared.schedule.lock() else {
             return;
         };
-        let due = schedule
-            .displays
-            .iter()
-            .filter(|(_, scheduled)| periods_compatible(scheduled.period_nanos, period_nanos))
-            .map(|(display, scheduled)| (*display, timestamp_nanos, scheduled.period_nanos))
-            .collect::<Vec<_>>();
+        let mut due = Vec::new();
+        for (display, scheduled) in &mut schedule.displays {
+            if periods_compatible(scheduled.period_nanos, period_nanos) {
+                due.push((*display, timestamp_nanos, scheduled.period_nanos));
+            } else if timestamp_nanos.saturating_add(period_nanos / 2) >= scheduled.next_nanos {
+                // Android chose a mode the host does not show (yet): the
+                // grant nearest each vsync of that mode, every other grant
+                // for 60 on 120. After a gap the mode's grid restarts here.
+                let late =
+                    timestamp_nanos >= scheduled.next_nanos.saturating_add(scheduled.period_nanos);
+                scheduled.next_nanos = if late {
+                    timestamp_nanos
+                } else {
+                    scheduled.next_nanos
+                }
+                .saturating_add(scheduled.period_nanos);
+                due.push((*display, timestamp_nanos, scheduled.period_nanos));
+            }
+        }
         if due.is_empty() {
             return;
         }
@@ -694,25 +712,22 @@ impl ComposerLifecycle {
     }
 
     /// Request composition for a connected task after Denial state changes.
-    pub fn refresh(&self, display: DisplayId) -> binder::Result<()> {
+    /// `modes_changed`: the display's size or rates changed.
+    pub fn refresh(&self, display: DisplayId, modes_changed: bool) -> binder::Result<()> {
         let _gate = lock(&self.gate)?;
         if !lock(&self.connected)?.contains(&display) {
             return Err(service_error(ErrorCode::BadDisplay));
         }
-        let configure = lock(&self.session)?
-            .windows()
-            .composer_for_display(display)
-            .map_err(|_| service_error(ErrorCode::BadDisplay))?
-            .latest_configure()
-            .ok_or_else(|| service_error(ErrorCode::BadConfig))?;
-        self.vsync.update_period(display, configure_refresh_period(configure)?)?;
+        let modes = display_modes_of(&self.session, display)?;
+        self.vsync.update_period(display, modes.active_period()?)?;
         let display = i64::try_from(display.0).map_err(|_| service_error(ErrorCode::BadDisplay))?;
         if let Some(callback) = lock(&self.callback)?.as_ref() {
             // SurfaceFlinger caches physical display modes. onRefresh alone
-            // redraws layers without rereading the changed vsync period.
-            // Reannounce this existing display so it reloads the mode while
-            // preserving its identity; only changed host configures get here.
-            callback.onHotplugEvent(display, DisplayHotplugEvent::CONNECTED)?;
+            // redraws layers without rereading them. Reannounce this existing
+            // display so it reloads the modes while preserving its identity.
+            if modes_changed {
+                callback.onHotplugEvent(display, DisplayHotplugEvent::CONNECTED)?;
+            }
             callback.onRefresh(display)?;
         }
         Ok(())
@@ -751,6 +766,7 @@ where
     connected: ConnectedDisplays,
     lifecycle_gate: Arc<Mutex<()>>,
     vsync: VsyncScheduler,
+    frame_rate: SharedFrameRateListener,
     client_active: Arc<AtomicBool>,
     marker: PhantomData<fn() -> A>,
 }
@@ -772,9 +788,19 @@ where
             connected: Arc::new(Mutex::new(BTreeSet::new())),
             lifecycle_gate: Arc::new(Mutex::new(())),
             vsync,
+            frame_rate: Arc::new(Mutex::new(None)),
             client_active: Arc::new(AtomicBool::new(false)),
             marker: PhantomData,
         }
+    }
+
+    /// Tell `listener` the frame rate each mode Android chooses asks for.
+    #[must_use]
+    pub fn with_frame_rate_listener(self, listener: FrameRateListener) -> Self {
+        if let Ok(mut slot) = self.frame_rate.lock() {
+            *slot = Some(listener);
+        }
+        self
     }
 
     /// Return a cloneable task-display staging/hotplug handle before wrapping
@@ -821,6 +847,7 @@ where
             connected: Arc::clone(&self.connected),
             lifecycle_gate: Arc::clone(&self.lifecycle_gate),
             vsync: self.vsync.clone(),
+            frame_rate: Arc::clone(&self.frame_rate),
             lease: ClientLease(Arc::clone(&self.client_active)),
         };
         Ok(BnComposerClient::new_binder(
@@ -859,6 +886,7 @@ where
     connected: ConnectedDisplays,
     lifecycle_gate: Arc<Mutex<()>>,
     vsync: VsyncScheduler,
+    frame_rate: SharedFrameRateListener,
     lease: ClientLease,
 }
 
@@ -877,6 +905,40 @@ where
 }
 
 impl<A> Interface for ComposerClient<A> where A: NativeBufferAdapter + Send + 'static {}
+
+impl<A> ComposerClient<A>
+where
+    A: NativeBufferAdapter + Send + 'static,
+{
+    /// Android chose `config`: run vsync at its rate and ask the host for it.
+    fn set_active_config(&self, display: i64, config: i32) -> binder::Result<()> {
+        let display = display_id(display)?;
+        let (frame_rate, period_nanos) = {
+            let mut session = lock(&self.session)?;
+            let composer = session
+                .windows_mut()
+                .composer_for_display_mut(display)
+                .map_err(|_| service_error(ErrorCode::BadDisplay))?;
+            if composer.latest_configure().is_none() {
+                return Err(service_error(ErrorCode::BadConfig));
+            }
+            let rate = usize::try_from(config)
+                .ok()
+                .and_then(|index| composer.modes().get(index).copied())
+                .ok_or_else(|| service_error(ErrorCode::BadConfig))?;
+            let frame_rate = composer
+                .choose_rate(rate)
+                .map_err(|_| service_error(ErrorCode::BadConfig))?;
+            (frame_rate, rate_period(rate)?)
+        };
+        self.vsync.update_period(display, period_nanos)?;
+        let listener = lock(&self.frame_rate)?.clone();
+        if let Some(listener) = listener {
+            listener(display, frame_rate);
+        }
+        Ok(())
+    }
+}
 
 #[allow(deprecated)]
 impl<A> IComposerClient for ComposerClient<A>
@@ -946,8 +1008,7 @@ where
     }
 
     fn getActiveConfig(&self, display: i64) -> binder::Result<i32> {
-        configured_display(&self.session, display)?;
-        Ok(CONFIG_ID)
+        display_modes(&self.session, display)?.config(None)
     }
 
     fn getColorModes(&self, display: i64) -> binder::Result<Vec<ColorMode>> {
@@ -965,8 +1026,9 @@ where
         config: i32,
         attribute: DisplayAttribute,
     ) -> binder::Result<i32> {
-        require_config(config)?;
-        let configure = configured_display(&self.session, display)?;
+        let modes = display_modes(&self.session, display)?;
+        let rate = modes.rate(config)?;
+        let configure = modes.configure;
         match attribute {
             DisplayAttribute::WIDTH => {
                 i32::try_from(configure.width).map_err(|_| service_error(ErrorCode::BadConfig))
@@ -974,7 +1036,7 @@ where
             DisplayAttribute::HEIGHT => {
                 i32::try_from(configure.height).map_err(|_| service_error(ErrorCode::BadConfig))
             }
-            DisplayAttribute::VSYNC_PERIOD => vsync_period(configure),
+            DisplayAttribute::VSYNC_PERIOD => period_i32(rate_period(rate)?),
             DisplayAttribute::DPI_X | DisplayAttribute::DPI_Y => Ok(UNKNOWN_DPI_MILLI),
             DisplayAttribute::CONFIG_GROUP => Ok(CONFIG_GROUP),
             _ => Err(service_error(ErrorCode::BadParameter)),
@@ -987,8 +1049,10 @@ where
     }
 
     fn getDisplayConfigs(&self, display: i64) -> binder::Result<Vec<i32>> {
-        configured_display(&self.session, display)?;
-        Ok(vec![CONFIG_ID])
+        let modes = display_modes(&self.session, display)?;
+        (0..modes.rates.len())
+            .map(|index| modes.config(Some(index)))
+            .collect()
     }
 
     fn getDisplayConnectionType(&self, display: i64) -> binder::Result<DisplayConnectionType> {
@@ -1019,7 +1083,7 @@ where
     }
 
     fn getDisplayVsyncPeriod(&self, display: i64) -> binder::Result<i32> {
-        vsync_period(configured_display(&self.session, display)?)
+        period_i32(display_modes(&self.session, display)?.active_period()?)
     }
 
     fn getDisplayedContentSample(
@@ -1116,8 +1180,7 @@ where
     }
 
     fn setActiveConfig(&self, display: i64, config: i32) -> binder::Result<()> {
-        configured_display(&self.session, display)?;
-        require_config(config)
+        self.set_active_config(display, config)
     }
 
     fn setActiveConfigWithConstraints(
@@ -1126,9 +1189,16 @@ where
         config: i32,
         _constraints: &VsyncPeriodChangeConstraints,
     ) -> binder::Result<VsyncPeriodChangeTimeline> {
-        configured_display(&self.session, display)?;
-        require_config(config)?;
-        unsupported()
+        self.set_active_config(display, config)?;
+        // The next vsync already runs at the new period; the host's flip
+        // that switches needs no frame of Android's.
+        let now = i64::try_from(monotonic_timestamp_nanos()?)
+            .map_err(|_| service_error(ErrorCode::NoResources))?;
+        Ok(VsyncPeriodChangeTimeline {
+            newVsyncAppliedTimeNanos: now,
+            refreshRequired: false,
+            refreshTimeNanos: 0,
+        })
     }
 
     fn setBootDisplayConfig(&self, display: i64, _config: i32) -> binder::Result<()> {
@@ -1228,13 +1298,13 @@ where
             session
                 .set_vsync_enabled(display, enabled)
                 .map_err(service_error)?;
-            let configure = session
-                .windows()
-                .composer_for_display(display)
-                .map_err(|_| service_error(ErrorCode::BadDisplay))?
-                .latest_configure()
-                .ok_or_else(|| service_error(ErrorCode::BadConfig))?;
-            configure_refresh_period(configure)?
+            DisplayModes::of(
+                session
+                    .windows()
+                    .composer_for_display(display)
+                    .map_err(|_| service_error(ErrorCode::BadDisplay))?,
+            )?
+            .active_period()?
         };
         self.vsync.set_enabled(display, enabled, period_nanos)
     }
@@ -1270,19 +1340,28 @@ where
         display: i64,
         _max_frame_interval_ns: i32,
     ) -> binder::Result<Vec<DisplayConfiguration>> {
-        let configure = configured_display(&self.session, display)?;
-        Ok(vec![DisplayConfiguration {
-            configId: CONFIG_ID,
-            width: i32::try_from(configure.width)
-                .map_err(|_| service_error(ErrorCode::BadConfig))?,
-            height: i32::try_from(configure.height)
-                .map_err(|_| service_error(ErrorCode::BadConfig))?,
-            dpi: None,
-            configGroup: CONFIG_GROUP,
-            vsyncPeriod: vsync_period(configure)?,
-            vrrConfig: None,
-            hdrOutputType: OutputType::SDR,
-        }])
+        let modes = display_modes(&self.session, display)?;
+        let width = i32::try_from(modes.configure.width)
+            .map_err(|_| service_error(ErrorCode::BadConfig))?;
+        let height = i32::try_from(modes.configure.height)
+            .map_err(|_| service_error(ErrorCode::BadConfig))?;
+        modes
+            .rates
+            .iter()
+            .enumerate()
+            .map(|(index, &rate)| {
+                Ok(DisplayConfiguration {
+                    configId: modes.config(Some(index))?,
+                    width,
+                    height,
+                    dpi: None,
+                    configGroup: CONFIG_GROUP,
+                    vsyncPeriod: period_i32(rate_period(rate)?)?,
+                    vrrConfig: None,
+                    hdrOutputType: OutputType::SDR,
+                })
+            })
+            .collect()
     }
 
     fn notifyExpectedPresent(
@@ -1337,34 +1416,73 @@ fn require_display(session: &SharedSession, value: i64) -> binder::Result<Displa
     Ok(display)
 }
 
-fn configured_display(session: &SharedSession, value: i64) -> binder::Result<Configure> {
-    let display = display_id(value)?;
-    lock(session)?
-        .windows()
-        .composer_for_display(display)
-        .map_err(|_| service_error(ErrorCode::BadDisplay))?
-        .latest_configure()
-        .ok_or_else(|| service_error(ErrorCode::BadConfig))
+/// A configured display's modes as Android sees them: config N is
+/// `rates[N]`, the user's rate first.
+struct DisplayModes {
+    configure: Configure,
+    rates: Vec<u32>,
+    active: usize,
 }
 
-fn require_config(config: i32) -> binder::Result<()> {
-    if config == CONFIG_ID {
-        Ok(())
-    } else {
-        Err(service_error(ErrorCode::BadConfig))
+impl DisplayModes {
+    fn of(composer: &droidloom_composer::Composer) -> binder::Result<Self> {
+        let configure = composer
+            .latest_configure()
+            .ok_or_else(|| service_error(ErrorCode::BadConfig))?;
+        let rates = composer.modes();
+        if rates.is_empty() {
+            return Err(service_error(ErrorCode::BadConfig));
+        }
+        let active = composer
+            .active_rate()
+            .and_then(|rate| rates.iter().position(|&mode| mode == rate))
+            .unwrap_or(0);
+        Ok(Self {
+            configure,
+            rates,
+            active,
+        })
+    }
+
+    /// The config id of `index`, or of the active mode.
+    fn config(&self, index: Option<usize>) -> binder::Result<i32> {
+        i32::try_from(index.unwrap_or(self.active)).map_err(|_| service_error(ErrorCode::BadConfig))
+    }
+
+    fn rate(&self, config: i32) -> binder::Result<u32> {
+        usize::try_from(config)
+            .ok()
+            .and_then(|index| self.rates.get(index).copied())
+            .ok_or_else(|| service_error(ErrorCode::BadConfig))
+    }
+
+    fn active_period(&self) -> binder::Result<u64> {
+        rate_period(self.rates[self.active])
     }
 }
 
-fn vsync_period(configure: Configure) -> binder::Result<i32> {
-    i32::try_from(configure_refresh_period(configure)?)
-        .map_err(|_| service_error(ErrorCode::BadConfig))
+fn display_modes(session: &SharedSession, value: i64) -> binder::Result<DisplayModes> {
+    display_modes_of(session, display_id(value)?)
 }
 
-fn configure_refresh_period(configure: Configure) -> binder::Result<u64> {
-    if configure.refresh_millihz == 0 {
+fn display_modes_of(session: &SharedSession, display: DisplayId) -> binder::Result<DisplayModes> {
+    DisplayModes::of(
+        lock(session)?
+            .windows()
+            .composer_for_display(display)
+            .map_err(|_| service_error(ErrorCode::BadDisplay))?,
+    )
+}
+
+fn rate_period(millihz: u32) -> binder::Result<u64> {
+    if millihz == 0 {
         return Err(service_error(ErrorCode::BadConfig));
     }
-    Ok(1_000_000_000_000_u64 / u64::from(configure.refresh_millihz))
+    Ok(1_000_000_000_000_u64 / u64::from(millihz))
+}
+
+fn period_i32(nanos: u64) -> binder::Result<i32> {
+    i32::try_from(nanos).map_err(|_| service_error(ErrorCode::BadConfig))
 }
 
 #[cfg(test)]
