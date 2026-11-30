@@ -334,6 +334,106 @@ fn lane_frame_due(present_at: Option<u64>, target: Option<(u64, u64)>) -> bool {
     }
 }
 
+/// Whether a fence has signalled, without waiting.
+fn signalled(fence: BorrowedFd<'_>) -> bool {
+    let mut poll = libc::pollfd {
+        fd: fence.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, no timeout.
+    unsafe { libc::poll(&mut poll, 1, 0) == 1 }
+}
+
+/// The rhythm of a lane's frames without a desired present time.
+/// SurfaceFlinger renders at the app's rate and latches only on the vsyncs of
+/// that rate, so a frame finished a little early or late still shows on the
+/// same grid. Lanes show at Denial's every refresh: such a frame waits instead
+/// until the refresh that keeps the app's whole number of refreshes per frame,
+/// one refresh at most: the gaps come from frames the waiting itself slows,
+/// and a slow menu leaves long ones. A frame that came late moves the grid
+/// later, which gives the next ones more slack.
+///
+/// An app with no buffer left draws its next frame only once the frame
+/// waiting shows and frees the one before: that frame comes as much later as
+/// the wait. Its gap counts without the wait, or the cadence would keep the
+/// app at the rate the cadence itself imposes (30 fps for a 60 fps game on a
+/// 60 Hz output, every frame waiting a refresh).
+#[derive(Default)]
+struct Cadence {
+    arrived_ns: Option<u64>,
+    /// The last eight times between frames, oldest overwritten.
+    gaps_ns: [u64; 8],
+    gaps: usize,
+    /// When the refresh the last frame was shown for presents.
+    shown_ns: Option<u64>,
+    /// The frame waiting, and when the first refresh it waited for presents.
+    waiting: Option<(u64, u64)>,
+    /// How much later than its first refresh the last frame shown went.
+    waited_ns: u64,
+}
+
+impl Cadence {
+    /// A frame arrived; `starved`: the app had no buffer of its own left, so
+    /// it drew it only once the presenter freed one.
+    fn arrived(&mut self, now: u64, starved: bool) {
+        let waited = std::mem::take(&mut self.waited_ns);
+        if let Some(gap) = self.arrived_ns.map(|a| now.saturating_sub(a))
+            && gap < 1_000_000_000
+        {
+            let gap = if starved {
+                gap.saturating_sub(waited)
+            } else {
+                gap
+            };
+            self.gaps_ns[self.gaps % self.gaps_ns.len()] = gap;
+            self.gaps += 1;
+        }
+        self.arrived_ns = Some(now);
+    }
+
+    /// Whole refreshes per frame of the median time between frames, rounded
+    /// down: a cadence never asks for fewer frames than the app sends. A
+    /// median, as the presenter reads frames late or two at once.
+    fn refreshes(&self, period: u64) -> u64 {
+        let mut gaps = self.gaps_ns;
+        let gaps = &mut gaps[..self.gaps.min(self.gaps_ns.len())];
+        gaps.sort_unstable();
+        let Some(&median) = gaps.get(gaps.len() / 2) else {
+            return 1;
+        };
+        ((median + period / 4) / period.max(1)).max(1)
+    }
+
+    fn due(&self, frame: u64, target: Option<(u64, u64)>) -> bool {
+        match (self.shown_ns, target) {
+            (Some(shown), Some((present, period))) => {
+                present + period / 2 >= shown + self.refreshes(period) * period
+                    || self
+                        .waiting
+                        .is_some_and(|(f, first)| f == frame && present > first)
+            }
+            _ => true,
+        }
+    }
+
+    /// `frame` shows with the refresh presenting at `present`.
+    fn shown(&mut self, frame: u64, present: u64) {
+        self.waited_ns = self
+            .waiting
+            .filter(|&(f, _)| f == frame)
+            .map_or(0, |(_, first)| present.saturating_sub(first));
+        self.shown_ns = Some(present);
+    }
+
+    /// `frame` waits for a later refresh than `target`'s.
+    fn wait(&mut self, frame: u64, target: Option<(u64, u64)>) {
+        if self.waiting.is_none_or(|(f, _)| f != frame) {
+            self.waiting = Some((frame, target.map_or(0, |(present, _)| present)));
+        }
+    }
+}
+
 /// A lane's frame that a SurfaceFlinger scene shows in its kept layer's place.
 struct MergedLaneFrame {
     layer: u64,
@@ -404,6 +504,15 @@ struct FrameLane {
     composed: VecDeque<(u64, u64)>,
     /// Ticket and frame number of the last frame shown.
     shown: Option<(u64, u64)>,
+    cadence: Cadence,
+    /// The front frame waits only for its fence: the stream polls it, so the
+    /// frame goes the moment its app finishes it, still for the grant it
+    /// waited with, not a refresh later with the next grant.
+    fence_wait: bool,
+    /// Audit: the frame held for its fence and the refresh it missed.
+    fence_held: Option<(u64, u64)>,
+    /// Audit: frame numbers and when they arrived.
+    trace_arrived: VecDeque<(u64, u64)>,
 }
 
 impl FrameLane {
@@ -425,15 +534,43 @@ impl FrameLane {
         self.composed.front().is_none_or(|&(c, _)| frame < c)
     }
 
+    /// Whether `frame` is due with a grant presenting at `target`: at its
+    /// desired present time, or without one when the cadence is, or with no
+    /// grant to wait for. A frame for every refresh goes unfinished: Denial
+    /// waits for its fence, at its latch, or at the flip for a buffer on a
+    /// plane, as SurfaceFlinger latches a game's. A slower cadence waits
+    /// here until its app has finished drawing it: Denial would show a late
+    /// one a refresh after the one the cadence counts from.
+    fn due(
+        &self,
+        frame: &lane::Frame,
+        fence: Option<&OwnedFd>,
+        target: Option<(u64, u64)>,
+    ) -> bool {
+        match frame.present_at {
+            Some(_) => lane_frame_due(frame.present_at, target),
+            // Only a grant looks at a waiting frame again: with none coming,
+            // the frame goes at once and Denial waits for its fence.
+            None => target.is_none_or(|(_, period)| {
+                self.cadence.due(frame.frame, target)
+                    && (self.cadence.refreshes(period) == 1
+                        || fence.is_none_or(|f| signalled(f.as_fd())))
+            }),
+        }
+    }
+
     /// Of several due frames that may show, only the newest does; the older
     /// ones go back unshown, as `SurfaceFlinger` drops them.
-    fn drop_superseded(&mut self, target: Option<(u64, u64)>) {
-        while self.queue.get(1).is_some_and(|(next, _)| {
-            self.may_show(next.frame) && lane_frame_due(next.present_at, target)
+    fn drop_superseded(&mut self, target: Option<(u64, u64)>) -> u64 {
+        let mut dropped = 0;
+        while self.queue.get(1).is_some_and(|(next, fence)| {
+            self.may_show(next.frame) && self.due(next, fence.as_ref(), target)
         }) {
             let (frame, fence) = self.queue.pop_front().unwrap();
             self.give_back(frame, fence);
+            dropped += 1;
         }
+        dropped
     }
 
     /// A `SurfaceFlinger` scene showed `buffer` in this layer. When the app
@@ -519,6 +656,18 @@ enum Submitted {
     Later,
     Rejected,
 }
+impl Stream {
+    /// Whether a lane holds its front frame for a later refresh: grants must
+    /// go on until it shows.
+    pub(super) fn holds_lane_frame(&self) -> bool {
+        self.lanes.values().any(|lane| {
+            lane.queue.front().is_some_and(|(frame, _)| {
+                lane.cadence.waiting.is_some_and(|(f, _)| f == frame.frame)
+            })
+        })
+    }
+}
+
 pub(super) struct Stream {
     requests: SeqPacket,
     events: SeqPacket,
@@ -715,6 +864,15 @@ impl Stream {
                 self.lanes
                     .values()
                     .map(|l| (l.socket.as_fd().as_raw_fd(), readiness::REQUESTS)),
+            )
+            .chain(
+                self.lanes
+                    .values()
+                    .filter(|l| l.fence_wait)
+                    .filter_map(|l| {
+                        let (_, fence) = l.queue.front()?;
+                        Some((fence.as_ref()?.as_raw_fd(), readiness::REQUESTS))
+                    }),
             )
             .chain(self.reads.iter().flat_map(|read| {
                 let lane = self.buffers.get(&read.buffer).map(|b| &b.lanes[read.lane]);
@@ -1480,6 +1638,10 @@ impl App {
                     buffers: BTreeMap::new(),
                     queue: VecDeque::new(),
                     composed: VecDeque::new(),
+                    cadence: Cadence::default(),
+                    fence_wait: false,
+                    fence_held: None,
+                    trace_arrived: VecDeque::new(),
                     shown: None,
                 };
                 if layout.is_none() || full {
@@ -1716,7 +1878,31 @@ impl App {
                             break;
                         }
                         if lane.buffers.contains_key(&frame.buffer) {
+                            // Every buffer of the app's with the presenter:
+                            // queued, or shown and not yet released.
+                            let with_us: BTreeSet<u64> = lane
+                                .queue
+                                .iter()
+                                .map(|(f, _)| f.buffer)
+                                .chain(stream.reads.iter().filter_map(|read| {
+                                    read.app
+                                        .as_ref()
+                                        .filter(|app| Rc::ptr_eq(&app.channel, &lane.releases))
+                                        .map(|app| app.buffer)
+                                }))
+                                .chain([frame.buffer])
+                                .collect();
+                            let starved = with_us.len() >= lane.buffers.len();
+                            let now = monotonic_timestamp_nanos()?;
+                            lane.cadence.arrived(now, starved);
+                            if lane.trace_arrived.len() >= 8 {
+                                lane.trace_arrived.pop_front();
+                            }
+                            lane.trace_arrived.push_back((frame.frame, now));
                             lane.queue.push_back((frame, fence));
+                            if starved {
+                                self.lane_starved_audit();
+                            }
                         } else {
                             // Its import failed: SurfaceFlinger shows it.
                             lane.give_back(frame, fence);
@@ -1772,6 +1958,11 @@ impl App {
         object: TaskObjectId,
         stream: &mut Stream,
     ) -> Result<(), PresenterError> {
+        // A lane is polled for its fence only while this finds the fence alone
+        // holds its frame: never for a frame it no longer looks at.
+        for lane in stream.lanes.values_mut() {
+            lane.fence_wait = false;
+        }
         loop {
             let Some((serial, width, height)) = stream.last_commit.filter(|_| {
                 stream.active && stream.waiting.is_none() && stream.staged.layers().is_empty()
@@ -1791,11 +1982,31 @@ impl App {
                 // the SurfaceFlinger scene of any frame its app sent there
                 // before it. Of several due, the newest shows and the older
                 // ones go back unshown, as SurfaceFlinger drops them.
-                lane.drop_superseded(target);
-                let Some(&(frame, _)) = lane.queue.front() else {
+                let dropped = lane.drop_superseded(target);
+                self.lane_dropped_audit(dropped);
+                lane.fence_wait = false;
+                let Some((frame, fence)) = lane.queue.front() else {
                     continue;
                 };
-                if !lane.may_show(frame.frame) || !lane_frame_due(frame.present_at, target) {
+                let frame = *frame;
+                if !lane.may_show(frame.frame) {
+                    continue;
+                }
+                if !lane.due(&frame, fence.as_ref(), target) {
+                    // Audit: a frame its cadence would show, held for its fence.
+                    let fence_only = frame.present_at.is_none()
+                        && lane.cadence.due(frame.frame, target)
+                        && target.is_some();
+                    lane.cadence.wait(frame.frame, target);
+                    lane.fence_wait = fence_only;
+                    if fence_only {
+                        if lane.fence_held.is_none_or(|(f, _)| f != frame.frame) {
+                            lane.fence_held = target.map(|(present, _)| (frame.frame, present));
+                        }
+                        self.lane_fence_held_audit();
+                    } else {
+                        self.lane_held_audit();
+                    }
                     continue;
                 }
                 let id = lane.buffers.get(&frame.buffer).copied();
@@ -1810,7 +2021,24 @@ impl App {
                 match shown {
                     Some(id) => {
                         let fence = fence.as_ref().map(OwnedFd::try_clone).transpose()?;
+                        self.lane_frame_audit(
+                            frame.present_at,
+                            target,
+                            lane.cadence.shown_ns,
+                            target.map(|(_, period)| lane.cadence.refreshes(period)),
+                        );
+                        if let Some((held, missed)) = lane.fence_held.take()
+                            && held == frame.frame
+                            && let Some(Ok(Some(signal))) = fence
+                                .as_ref()
+                                .map(|f| droidloom_syncobj::frame_trace::fence_signal_ns(f.as_fd()))
+                        {
+                            self.lane_fence_signal_audit(missed as i128 - signal as i128);
+                        }
                         frames.push((layer, id, *frame, fence));
+                        if let Some((present, _)) = target {
+                            lane.cadence.shown(frame.frame, present);
+                        }
                     }
                     None => {
                         let (frame, fence) = lane.queue.pop_front().unwrap();
@@ -2702,9 +2930,84 @@ mod update_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        BTreeMap, Buffer, FrameLane, Geometry, LANE_BIT, Layer, Rc, SeqPacket, VecDeque,
+        BTreeMap, Buffer, Cadence, FrameLane, Geometry, LANE_BIT, Layer, Rc, SeqPacket, VecDeque,
         carrier_size, covered_by_opaque_layer, lane, lane_frame_due,
     };
+
+    #[test]
+    fn untimed_frames_keep_the_apps_whole_number_of_refreshes() {
+        let period = 8_333_333; // 120 Hz
+        let mut cadence = Cadence::default();
+        // Nothing shown yet, or no grant: due.
+        assert!(cadence.due(7, Some((100 * period, period))));
+        // A 60 fps app.
+        for i in 0..16 {
+            cadence.arrived(i * 16_666_667, false);
+        }
+        assert_eq!(cadence.refreshes(period), 2);
+        cadence.shown_ns = Some(100 * period);
+        assert!(cadence.due(7, None));
+        // The very next refresh waits; the one after is due, as are later ones.
+        assert!(!cadence.due(7, Some((101 * period, period))));
+        assert!(cadence.due(7, Some((102 * period, period))));
+        assert!(cadence.due(7, Some((103 * period, period))));
+        // A 45 fps app gets every second refresh, never fewer frames than it sends.
+        let mut cadence = Cadence::default();
+        for i in 0..16 {
+            cadence.arrived(i * 22_222_222, false);
+        }
+        assert_eq!(cadence.refreshes(period), 2);
+        // An app at the refresh rate never waits.
+        let mut cadence = Cadence::default();
+        for i in 0..16 {
+            cadence.arrived(i * period, false);
+        }
+        cadence.shown_ns = Some(100 * period);
+        assert!(cadence.due(7, Some((101 * period, period))));
+
+        // A slow menu taught it long gaps: a frame waits one refresh at most.
+        let mut cadence = Cadence::default();
+        for i in 0..16 {
+            cadence.arrived(i * 500_000_000, false);
+        }
+        cadence.shown_ns = Some(100 * period);
+        assert!(!cadence.due(8, Some((101 * period, period))));
+        cadence.wait(8, Some((101 * period, period)));
+        assert!(!cadence.due(8, Some((101 * period, period))));
+        assert!(cadence.due(8, Some((102 * period, period))));
+        // Another frame waits afresh.
+        assert!(!cadence.due(9, Some((102 * period, period))));
+    }
+
+    #[test]
+    fn a_starved_app_is_not_held_to_the_rate_its_waits_impose() {
+        let period = 16_666_667; // 60 Hz
+        // A 60 fps game whose loading screen ran at 30 fps.
+        let mut cadence = Cadence::default();
+        for i in 0..8 {
+            cadence.arrived(i * 2 * period, false);
+        }
+        assert_eq!(cadence.refreshes(period), 2);
+        // Each frame now waits a refresh, and the app, out of buffers, draws
+        // the next only once that frame shows: its frames come two apart.
+        let mut now = 8 * 2 * period;
+        for frame in 8..16 {
+            let first = now + period;
+            cadence.wait(frame, Some((first, period)));
+            cadence.shown(frame, first + period);
+            now += 2 * period;
+            cadence.arrived(now, true);
+        }
+        assert_eq!(cadence.refreshes(period), 1);
+        // An app that does not run out of buffers keeps its measured rate.
+        let mut cadence = Cadence::default();
+        for frame in 0..16 {
+            cadence.wait(frame, Some((frame * 2 * period, period)));
+            cadence.shown(frame, frame * 2 * period + period);
+            cadence.arrived(frame * 2 * period, false);
+        }
+        assert_eq!(cadence.refreshes(period), 2);
+    }
 
     fn fixture() -> Layer {
         Layer {
@@ -2816,6 +3119,60 @@ mod tests {
         assert!(lane_frame_due(Some(2_000_000_001), target));
     }
     #[test]
+    fn a_frame_for_every_refresh_goes_before_its_app_finishes_it() {
+        use std::io::Write as _;
+        let period = 16_666_667;
+        let lane = |refreshes: u64| {
+            let (socket, _app) = SeqPacket::pair().unwrap();
+            let (releases, _app_releases) = SeqPacket::pair().unwrap();
+            let mut cadence = Cadence::default();
+            for n in 0..9 {
+                cadence.arrived(n * refreshes * period, false);
+            }
+            cadence.shown(0, 100 * period);
+            FrameLane {
+                generation: 1,
+                socket,
+                releases: Rc::new(releases),
+                layout: Buffer {
+                    id: 0,
+                    width: 0,
+                    height: 0,
+                    fourcc: 0,
+                    modifier: 0,
+                    planes: Vec::new(),
+                },
+                buffers: BTreeMap::new(),
+                queue: VecDeque::new(),
+                composed: VecDeque::new(),
+                shown: None,
+                cadence,
+                fence_wait: false,
+                fence_held: None,
+                trace_arrived: VecDeque::new(),
+            }
+        };
+        let frame = lane::Frame {
+            buffer: 1,
+            frame: 1,
+            present_at: None,
+            damage: None,
+        };
+        // A socket's end reads only once written: a fence not yet signalled.
+        let (fence, mut producer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let fence = std::os::fd::OwnedFd::from(fence);
+        // 60 fps on 60 Hz: Denial waits for the fence, at the latch or flip.
+        let every = lane(1);
+        assert!(every.due(&frame, Some(&fence), Some((101 * period, period))));
+        // 30 fps: its refresh, but only once drawn.
+        let other = lane(2);
+        assert!(!other.due(&frame, Some(&fence), Some((101 * period, period))));
+        assert!(!other.due(&frame, Some(&fence), Some((102 * period, period))));
+        producer.write_all(&[1]).unwrap();
+        assert!(other.due(&frame, Some(&fence), Some((102 * period, period))));
+    }
+
+    #[test]
     fn lane_frames_wait_behind_a_frame_sent_to_surfaceflinger() {
         let (socket, _app) = SeqPacket::pair().unwrap();
         let (releases, app_releases) = SeqPacket::pair().unwrap();
@@ -2847,6 +3204,10 @@ mod tests {
             queue: VecDeque::from([frame(10, 1), frame(11, 2)]),
             composed: VecDeque::from([(12, 3)]),
             shown: Some((LANE_BIT | 1, 9)),
+            cadence: Cadence::default(),
+            fence_wait: false,
+            fence_held: None,
+            trace_arrived: VecDeque::new(),
         };
         lane.queue.push_back(frame(13, 4));
         assert_eq!(lane.newest(), Some(13));

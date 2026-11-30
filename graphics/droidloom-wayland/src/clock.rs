@@ -29,7 +29,7 @@ pub(super) struct Clock {
     armed: bool,
     last_frame_nanos: u64,
     /// Only with the `audit` diagnostic.
-    audit: Option<Audit>,
+    pub(super) audit: Option<Audit>,
 }
 
 impl Clock {
@@ -50,7 +50,7 @@ impl Clock {
 // after idle, frames late for their grant, and how long before the latch
 // targeted frames arrived.
 #[derive(Default)]
-struct Audit {
+pub(super) struct Audit {
     started_nanos: u64,
     grants: u64,
     frames: u64,
@@ -59,6 +59,30 @@ struct Audit {
     lead_count: u64,
     lead_total_nanos: u64,
     lead_min_nanos: Option<u64>,
+    lane_untimed: u64,
+    lane_untargeted: u64,
+    /// Desired present time less the grant's presentation target, in
+    /// refresh periods rounded to the nearest half: index 0 is -2 or less,
+    /// index 8 is +2 or more.
+    lane_offsets: [u64; 9],
+    lane_period_ns: u64,
+    /// Untimed lane frames by refreshes since the lane's last shown frame,
+    /// index 0 for none before, 5 for five or more.
+    lane_gaps: [u64; 6],
+    /// Their cadences in refreshes, the same way.
+    lane_cadences: [u64; 6],
+    lane_held: u64,
+    /// Lane frames that came with every buffer of their app's with us.
+    lane_starved: u64,
+    /// Lane frames their cadence would show, held for their fence.
+    lane_fence_held: u64,
+    /// Of those, when the fence signalled against the refresh they missed:
+    /// after it, then 0-2, 2-4, 4-8, 8-12 and 12+ ms before it.
+    lane_fence_signal: [u64; 6],
+    /// Due lane frames dropped for a newer due one.
+    lane_dropped: u64,
+    /// Grants' presentation target less their latch deadline.
+    latch_lead_total: u64,
 }
 
 impl Audit {
@@ -72,6 +96,36 @@ impl Audit {
                 self.lead_min_nanos = Some(self.lead_min_nanos.map_or(lead, |min| min.min(lead)));
             }
             None => self.untargeted += 1,
+        }
+    }
+
+    fn lane(
+        &mut self,
+        present_at: Option<u64>,
+        target: Option<(u64, u64)>,
+        shown: Option<u64>,
+        cadence: Option<u64>,
+    ) {
+        match (present_at, target) {
+            (None, _) => {
+                self.lane_untimed += 1;
+                if let Some((present, period)) = target {
+                    let gap = shown.map_or(0, |s| {
+                        (present.saturating_sub(s) + period / 2) / period.max(1)
+                    });
+                    self.lane_gaps[gap.min(5) as usize] += 1;
+                }
+                if let Some(c) = cadence {
+                    self.lane_cadences[c.min(5) as usize] += 1;
+                }
+            }
+            (Some(_), None) => self.lane_untargeted += 1,
+            (Some(at), Some((present, period))) => {
+                self.lane_period_ns = period;
+                let halves = ((at as i128 - present as i128) * 2 + period as i128 / 2)
+                    .div_euclid(period.max(1) as i128);
+                self.lane_offsets[(halves.clamp(-4, 4) + 4) as usize] += 1;
+            }
         }
     }
 
@@ -95,6 +149,21 @@ impl Audit {
                 .unwrap_or(0)
                 / 1_000,
             self.lead_min_nanos.unwrap_or(0) / 1_000,
+        );
+        eprintln!(
+            "Droidloom lane audit: untimed={} untargeted={} period_us={} offsets_half_periods(-2..+2)={:?} untimed_gaps(0..5)={:?} cadences(0..5)={:?} held={} starved={} fence_held={} fence_signal_ms(after,0-2,2-4,4-8,8-12,12+)={:?} dropped={} latch_lead_us={}",
+            self.lane_untimed,
+            self.lane_untargeted,
+            self.lane_period_ns / 1_000,
+            self.lane_offsets,
+            self.lane_gaps,
+            self.lane_cadences,
+            self.lane_held,
+            self.lane_starved,
+            self.lane_fence_held,
+            self.lane_fence_signal,
+            self.lane_dropped,
+            self.latch_lead_total.checked_div(self.grants).unwrap_or(0) / 1_000,
         );
         *self = Self {
             started_nanos: now,
@@ -137,12 +206,77 @@ impl App {
         }
     }
 
+    /// A lane frame is going into a scene for the grant presenting at
+    /// `target`. Audit only.
+    pub(super) fn lane_frame_audit(
+        &mut self,
+        present_at: Option<u64>,
+        target: Option<(u64, u64)>,
+        shown: Option<u64>,
+        cadence: Option<u64>,
+    ) {
+        if let Some(audit) = self.clock.audit.as_mut() {
+            audit.lane(present_at, target, shown, cadence);
+        }
+    }
+
+    /// A lane frame waited for its cadence. Audit only.
+    pub(super) fn lane_held_audit(&mut self) {
+        if let Some(audit) = self.clock.audit.as_mut() {
+            audit.lane_held += 1;
+        }
+    }
+
+    /// A lane frame its cadence would show waited for its fence. Audit only.
+    pub(super) fn lane_fence_held_audit(&mut self) {
+        if let Some(audit) = self.clock.audit.as_mut() {
+            audit.lane_fence_held += 1;
+        }
+    }
+
+    /// A frame held for its fence shows; `before` is how long before the
+    /// refresh it missed its fence signalled. Audit only.
+    pub(super) fn lane_fence_signal_audit(&mut self, before: i128) {
+        if let Some(audit) = self.clock.audit.as_mut() {
+            let ms = before / 1_000_000;
+            let bucket = match before {
+                ..0 => 0,
+                _ if ms < 2 => 1,
+                _ if ms < 4 => 2,
+                _ if ms < 8 => 3,
+                _ if ms < 12 => 4,
+                _ => 5,
+            };
+            audit.lane_fence_signal[bucket] += 1;
+        }
+    }
+
+    /// Due lane frames dropped for a newer one. Audit only.
+    pub(super) fn lane_dropped_audit(&mut self, dropped: u64) {
+        if let Some(audit) = self.clock.audit.as_mut() {
+            audit.lane_dropped += dropped;
+        }
+    }
+
+    /// A lane frame came with every buffer of its app's with us. Audit only.
+    pub(super) fn lane_starved_audit(&mut self) {
+        if let Some(audit) = self.clock.audit.as_mut() {
+            audit.lane_starved += 1;
+        }
+    }
+
     /// Called for each received grant: disarm once Android has gone idle.
     pub(super) fn clock_idle_check(&mut self, now: u64) {
         if !self.clock.armed {
             return;
         }
-        let idle = now.saturating_sub(self.clock.last_frame_nanos) >= IDLE_NANOS;
+        // A lane frame waiting for a later refresh shows only with a grant.
+        let idle = now.saturating_sub(self.clock.last_frame_nanos) >= IDLE_NANOS
+            && !self.tasks.values().any(|task| {
+                task.layers
+                    .as_ref()
+                    .is_some_and(|stream| stream.holds_lane_frame())
+            });
         if self.clock.audit.is_some() {
             let late = self.late_frames();
             if let Some(audit) = self.clock.audit.as_mut() {
@@ -227,6 +361,9 @@ impl Dispatch<OutputTimeline, ClockTimeline> for App {
             }
             if let Some(audit) = state.clock.audit.as_mut() {
                 audit.grants += 1;
+                audit.latch_lead_total += grant
+                    .presentation_target_ns
+                    .saturating_sub(grant.latch_deadline_ns);
             }
             state.clock_idle_check(monotonic_timestamp_nanos()?);
             Ok::<(), super::PresenterError>(())
