@@ -217,7 +217,10 @@ impl Graphics {
             return Err(format!("{renderer} has no Droidloom driver; AMD (amdgpu), Intel (i915, xe), NVIDIA (nvidia), Qualcomm Adreno (msm) and Arm Mali (panthor, panfrost) are supported"));
         }
         Ok(if renderer.native() {
-            Self { renderer: renderer.clone(), render_node: renderer.render_node.clone(), backend: GraphicsBackend::Drm }
+            // minigbm has no allocator for panfrost or panthor: a Mali takes
+            // its images from the system DMA heap.
+            let backend = if renderer.vendor() == Some(Vendor::Mali) { GraphicsBackend::DrmDmaHeap } else { GraphicsBackend::Drm };
+            Self { renderer: renderer.clone(), render_node: renderer.render_node.clone(), backend }
         } else {
             let node = supported().find(|g| g.native()).unwrap_or(renderer);
             Self { renderer: renderer.clone(), render_node: node.render_node.clone(), backend: GraphicsBackend::Forwarding }
@@ -290,10 +293,12 @@ mod tests {
 
     #[test]
     fn a_mali_renders_natively() {
-        let tablet = [gpu(128, "13000000.gpu", "panthor")];
-        let auto = Graphics::resolve(&GpuChoice::Auto, &tablet).unwrap();
-        assert_eq!((auto.render_node.as_str(), auto.backend, auto.forwarded()), ("/dev/dri/renderD128", GraphicsBackend::Drm, None));
-        assert_eq!(Graphics::resolve(&"mali".parse().unwrap(), &tablet).unwrap(), auto);
+        for driver in ["panthor", "panfrost"] {
+            let tablet = [gpu(128, "13000000.gpu", driver)];
+            let auto = Graphics::resolve(&GpuChoice::Auto, &tablet).unwrap();
+            assert_eq!((auto.render_node.as_str(), auto.backend, auto.forwarded()), ("/dev/dri/renderD128", GraphicsBackend::DrmDmaHeap, None));
+            assert_eq!(Graphics::resolve(&"mali".parse().unwrap(), &tablet).unwrap(), auto);
+        }
     }
 
     #[test]
