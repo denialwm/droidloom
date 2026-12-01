@@ -109,6 +109,9 @@ use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
     zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
 };
+use wayland_protocols::xdg::toplevel_icon::v1::client::{
+    xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1,
+};
 use wayland_protocols_wlr::output_power_management::v1::client::{
     zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
     zwlr_output_power_v1::{self, ZwlrOutputPowerV1},
@@ -426,6 +429,9 @@ struct App {
     compositor: CompositorState,
     xdg_shell: XdgShell,
     insets_manager: Option<insets::DenialInsetsManagerV1>,
+    /// Gives a window its launcher icon by name, for compositors that look
+    /// icons up by app id alone.
+    toplevel_icons: Option<XdgToplevelIconManagerV1>,
     frame_timeline_manager: Option<frame_timeline::Manager>,
     cpu_floors: cpu_floor::Floors,
     clock: clock::Clock,
@@ -1058,8 +1064,16 @@ impl App {
                     decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
                     decoration
                 });
-                window.set_title(self.titles.title(package));
+                let (title, icon) = self.titles.launcher(package);
+                window.set_title(title);
                 window.set_app_id(package.to_owned());
+                if let (Some(manager), Some(name)) = (&self.toplevel_icons, icon) {
+                    let icon = manager.create_icon(qh, ());
+                    icon.set_name(name);
+                    manager.set_icon(window.xdg_toplevel(), Some(&icon));
+                    // The toplevel keeps the icon it was given.
+                    icon.destroy();
+                }
                 window.set_min_size(Some((1, 1)));
                 if let Some(manager) = &self.insets_manager {
                     manager.set_self_managed(window.wl_surface());
@@ -3926,6 +3940,8 @@ wayland_client::delegate_noop!(App: ignore ZwlrOutputPowerManagerV1);
 wayland_client::delegate_noop!(App: ignore ZwpIdleInhibitManagerV1);
 wayland_client::delegate_noop!(App: ignore ZwpIdleInhibitorV1);
 wayland_client::delegate_noop!(App: ignore ZxdgToplevelDecorationV1);
+wayland_client::delegate_noop!(App: ignore XdgToplevelIconManagerV1);
+wayland_client::delegate_noop!(App: ignore XdgToplevelIconV1);
 
 fn main() {
     eprintln!("DROIDLOOM_DIRECT_INPUT_ABI=1;");
@@ -4063,6 +4079,7 @@ fn run() -> Result<(), PresenterError> {
         compositor,
         xdg_shell,
         insets_manager: globals.bind(&qh, 1..=2, ()).ok(),
+        toplevel_icons: globals.bind(&qh, 1..=1, ()).ok(),
         frame_timeline_manager: globals.bind(&qh, 1..=3, ()).ok(),
         cpu_floors: cpu_floor::Floors::new(),
         clock: clock::Clock::new(),

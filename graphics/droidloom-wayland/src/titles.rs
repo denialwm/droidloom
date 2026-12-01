@@ -1,8 +1,9 @@
-//! Window titles. A window is titled with its app's name, the `Name=` of the
-//! launcher entry the application catalog wrote for its package
-//! (`$XDG_DATA_HOME/applications/droidloom-*.desktop`), and with the package
-//! name when no entry names it. The app id stays the package: window rules
-//! and `StartupWMClass` match it.
+//! Window titles and icons. A window is titled with its app's name, the
+//! `Name=` of the launcher entry the application catalog wrote for its
+//! package (`$XDG_DATA_HOME/applications/droidloom-*.desktop`), and with the
+//! package name when no entry names it; its icon is that entry's `Icon=`.
+//! The app id stays the package: window rules and `StartupWMClass` match it.
+//! A compositor that finds icons by app id alone (KWin) gets the icon by name.
 
 use std::ffi::OsString;
 use std::fs;
@@ -28,16 +29,26 @@ impl Titles {
     }
 
     /// The app name for `package`, or the package itself.
+    #[cfg(test)]
     pub fn title(&self, package: &str) -> String {
-        self.applications
+        self.launcher(package).0
+    }
+
+    /// The app name for `package`, or the package itself, and its themed icon.
+    pub fn launcher(&self, package: &str) -> (String, Option<String>) {
+        match self
+            .applications
             .as_deref()
             .and_then(|folder| label(folder, package))
-            .unwrap_or_else(|| package.to_owned())
+        {
+            Some((name, icon)) => (name, icon),
+            None => (package.to_owned(), None),
+        }
     }
 }
 
-/// The name of the first managed entry for `package`, by file name.
-fn label(folder: &Path, package: &str) -> Option<String> {
+/// The name and icon of the first managed entry for `package`, by file name.
+fn label(folder: &Path, package: &str) -> Option<(String, Option<String>)> {
     let mut entries: Vec<PathBuf> = fs::read_dir(folder)
         .ok()?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -53,13 +64,16 @@ fn label(folder: &Path, package: &str) -> Option<String> {
         .find_map(|path| entry_name(&fs::read_to_string(path).ok()?, package))
 }
 
-fn entry_name(entry: &str, package: &str) -> Option<String> {
+fn entry_name(entry: &str, package: &str) -> Option<(String, Option<String>)> {
     let mut name = None;
+    let mut icon = None;
     let mut managed = false;
     let mut matches = false;
     for line in entry.lines() {
         if let Some(value) = line.strip_prefix("Name=") {
             name = Some(unescape(value));
+        } else if let Some(value) = line.strip_prefix("Icon=") {
+            icon = Some(value.to_owned()).filter(|icon| !icon.is_empty() && !icon.contains('/'));
         } else if line == "X-Droidloom-Managed=true" {
             managed = true;
         } else if let Some(value) = line.strip_prefix("X-Droidloom-Package=") {
@@ -67,6 +81,7 @@ fn entry_name(entry: &str, package: &str) -> Option<String> {
         }
     }
     name.filter(|name| managed && matches && !name.trim().is_empty())
+        .map(|name| (name, icon))
 }
 
 /// Undoes the catalog's escaping of `\\`, `\n`, `\r` and `\t`; a title is
@@ -98,7 +113,7 @@ mod tests {
 
     fn entry(name: &str, package: &str) -> String {
         format!(
-            "[Desktop Entry]\nType=Application\nName={name}\nStartupWMClass={package}\nX-Droidloom-Managed=true\nX-Droidloom-Package={package}\n"
+            "[Desktop Entry]\nType=Application\nName={name}\nIcon=droidloom-0-{package}\nStartupWMClass={package}\nX-Droidloom-Managed=true\nX-Droidloom-Package={package}\n"
         )
     }
 
@@ -127,6 +142,11 @@ mod tests {
         assert_eq!(titles.title("org.mozilla.firefox"), "Firefox Nightly");
         assert_eq!(titles.title("org.example.plain"), "org.example.plain");
         assert_eq!(titles.title("org.example.missing"), "org.example.missing");
+        assert_eq!(
+            titles.launcher("com.android.settings").1.as_deref(),
+            Some("droidloom-0-com.android.settings")
+        );
+        assert_eq!(titles.launcher("org.example.plain").1, None);
     }
 
     #[test]
