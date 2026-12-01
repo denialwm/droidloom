@@ -6,6 +6,7 @@ mod activation;
 mod clipboard;
 mod clock;
 mod colour;
+mod content_threads;
 mod controllers;
 mod cpu_floor;
 mod density;
@@ -434,6 +435,11 @@ struct App {
     toplevel_icons: Option<XdgToplevelIconManagerV1>,
     frame_timeline_manager: Option<frame_timeline::Manager>,
     cpu_floors: cpu_floor::Floors,
+    content_threads: content_threads::ContentThreads,
+    /// The task whose content threads Denial counts: the last one to ask.
+    /// An app relaunched before its old window closes has two tasks, and
+    /// only the old one's going may not stop the counting.
+    content_owner: Option<TaskObjectId>,
     clock: clock::Clock,
     viewporter: WpViewporter,
     fractional_scale_manager: WpFractionalScaleManagerV1,
@@ -681,6 +687,92 @@ impl App {
         }
         task.timeline.cpu_floor = utilization;
         self.cpu_floors.set(&task.package, utilization);
+    }
+
+    fn task_id_of_timeline(
+        &self,
+        proxy: &frame_timeline::SurfaceTimelineProxy,
+    ) -> Option<TaskObjectId> {
+        self.tasks.iter().find_map(|(object, task)| {
+            task.timeline
+                .surface
+                .as_ref()
+                .is_some_and(|surface| surface.is(proxy))
+                .then_some(*object)
+        })
+    }
+
+    /// Denial wants the threads that make the content of the task whose
+    /// surface timeline is `proxy`, or no longer does.
+    fn content_threads_wanted(
+        &mut self,
+        proxy: &frame_timeline::SurfaceTimelineProxy,
+        wanted: bool,
+    ) {
+        let Some(object) = self.task_id_of_timeline(proxy) else {
+            return;
+        };
+        let Some(task) = self.tasks.get_mut(&object) else {
+            return;
+        };
+        if task.package == BOOTSTRAP_PACKAGE || task.timeline.content_wanted == wanted {
+            return;
+        }
+        task.timeline.content_wanted = wanted;
+        let package = task.package.clone();
+        if wanted {
+            self.content_owner = Some(object);
+            self.content_threads.want(&package, true);
+        } else if self.content_owner == Some(object) {
+            self.content_owner = None;
+            self.content_threads.want(&package, false);
+        }
+    }
+
+    /// Denial asks `utilization` and `ceiling` for thread `tid` of the task
+    /// whose surface timeline is `proxy`.
+    fn thread_floor_asked(
+        &mut self,
+        proxy: &frame_timeline::SurfaceTimelineProxy,
+        tid: u32,
+        utilization: u32,
+        ceiling: u32,
+    ) {
+        let Some(object) = self
+            .task_id_of_timeline(proxy)
+            .filter(|object| self.content_owner == Some(*object))
+        else {
+            return;
+        };
+        let Some(task) = self.tasks.get(&object) else {
+            return;
+        };
+        let package = task.package.clone();
+        self.content_threads
+            .floor(&package, tid, utilization, ceiling);
+    }
+
+    /// Passes the counters droidloomd opened on to Denial.
+    fn pump_content_threads(&mut self) {
+        let handovers: Vec<_> = self.content_threads.handovers().collect();
+        for handover in handovers {
+            let Some(surface) = self
+                .content_owner
+                .and_then(|object| self.tasks.get(&object))
+                .filter(|task| task.package == handover.package && task.timeline.content_wanted)
+                .and_then(|task| task.timeline.surface.as_ref())
+            else {
+                continue;
+            };
+            for tid in handover.removed {
+                surface.remove_content_thread(tid);
+            }
+            for (tid, counters) in &handover.added {
+                for counter in counters {
+                    surface.add_content_thread(*tid, counter.as_fd());
+                }
+            }
+        }
     }
 
     fn output_refresh_millihz(&self, output: &wl_output::WlOutput) -> Option<u32> {
@@ -1910,6 +2002,10 @@ impl App {
             // The app may live on without a window; its floor goes with it.
             if task.timeline.cpu_floor != 0 {
                 self.cpu_floors.set(&task.package, 0);
+            }
+            if task.timeline.content_wanted && self.content_owner == Some(object) {
+                self.content_owner = None;
+                self.content_threads.want(&task.package, false);
             }
             task.timeline.stop();
             // Before the Window drops and SCTK destroys the toplevel.
@@ -4069,8 +4165,10 @@ fn run() -> Result<(), PresenterError> {
         xdg_shell,
         insets_manager: globals.bind(&qh, 1..=2, ()).ok(),
         toplevel_icons: globals.bind(&qh, 1..=1, ()).ok(),
-        frame_timeline_manager: globals.bind(&qh, 1..=3, ()).ok(),
+        frame_timeline_manager: globals.bind(&qh, 1..=4, ()).ok(),
         cpu_floors: cpu_floor::Floors::new(),
+        content_threads: content_threads::ContentThreads::new(),
+        content_owner: None,
         clock: clock::Clock::new(),
         viewporter,
         fractional_scale_manager,
@@ -4134,6 +4232,7 @@ fn run_presenter_loop(
         app.refresh_frame_timelines(&qh)?;
         app.flush_timeline_frames(&qh)?;
         app.pump_direct_input()?;
+        app.pump_content_threads();
         app.drain_layers(&qh, &mut layer_tasks)?;
         app.pump_text_input();
         app.clipboard.pump(&qh);

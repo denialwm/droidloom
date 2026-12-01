@@ -3,7 +3,8 @@
 //! Android's hint sessions and interaction boosts reach this service from
 //! system_server and SurfaceFlinger. `droidloom_power` turns them into
 //! utilization floors on the sessions' threads. Everything that floors no
-//! thread is reported unsupported, so clients do not wait for it.
+//! thread is reported unsupported, so clients do not wait for it. droidloomd
+//! gives the floors while it is connected, with Denial's for the same threads.
 
 #![forbid(unsafe_code)]
 
@@ -32,7 +33,7 @@ use android_hardware_power::aidl::android::hardware::power::{
     WorkDuration::WorkDuration,
 };
 use binder::{BinderFeatures, ExceptionCode, Interface, ProcessState, Status, Strong, ThreadState};
-use droidloom_power::{Controller, Hint, Policy, Scheduler, Work, cpu_capacities};
+use droidloom_power::{Controller, Hint, Policy, Relay, Scheduler, Work, cpu_capacities};
 
 const SERVICE_NAME: &str = "android.hardware.power.IPower/default";
 /// Clients batch reports no closer together than this. HWUI reports once per
@@ -94,6 +95,7 @@ impl Shared {
 
 struct Power {
     shared: Arc<Shared>,
+    relay: Option<Arc<Relay>>,
 }
 
 /// Only Android's own services may set thread floors: hint sessions come from
@@ -144,7 +146,12 @@ impl Power {
 
 impl Interface for Power {
     fn dump(&self, writer: &mut dyn Write, _args: &[&CStr]) -> Result<(), binder::StatusCode> {
-        let text = self.shared.lock().controller.dump(Instant::now());
+        let mut text = self.shared.lock().controller.dump(Instant::now());
+        text.push_str(match &self.relay {
+            Some(relay) if relay.connected() => "Floors given by droidloomd\n",
+            Some(_) => "Floors given here until droidloomd connects\n",
+            None => "Floors given here\n",
+        });
         writer
             .write_all(text.as_bytes())
             .map_err(|_| binder::StatusCode::UNKNOWN_ERROR)
@@ -372,9 +379,10 @@ fn main() {
         "Droidloom power: baseline {}, interaction {}, ceiling {}",
         policy.baseline, policy.interaction, policy.ceiling
     );
+    let relay = Relay::listen();
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
-            controller: Controller::new(policy, Scheduler::new()),
+            controller: Controller::new(policy, Scheduler::new().with_relay(relay.clone())),
             wake_at: None,
         }),
         expiry: Condvar::new(),
@@ -390,7 +398,7 @@ fn main() {
 
     ProcessState::set_thread_pool_max_thread_count(2);
     ProcessState::start_thread_pool();
-    let service = BnPower::new_binder(Power { shared }, BinderFeatures::default());
+    let service = BnPower::new_binder(Power { shared, relay }, BinderFeatures::default());
     if let Err(error) = binder::add_service(SERVICE_NAME, service.as_binder()) {
         eprintln!("Droidloom power fatal: register {SERVICE_NAME}: {error:?}");
         std::process::exit(1);

@@ -24,6 +24,10 @@
 //! bounds from the CPU capacities. Mesa's gallium driver queue performs the
 //! driver half of every GL frame, but no Android API can name it, so each
 //! session also floors the driver queue threads of its own process.
+//!
+//! droidloomd gives Denial's floors to the same app threads. While it is
+//! connected, the service's floors go there too, so each thread runs at the
+//! largest floor either asks ([`Relay`]).
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::{BTreeMap, HashMap};
@@ -32,7 +36,11 @@ use std::io;
 use std::time::{Duration, Instant};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+mod relay;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod scheduler;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use relay::Relay;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use scheduler::{Scheduler, cpu_capacities};
 
@@ -63,8 +71,9 @@ const INTERACTION_HOLD: Duration = Duration::from_millis(1500);
 /// Floor bounds derived from CPU capacities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
-    /// Floor for upcoming work of unknown size: just above the smallest tier,
-    /// so the threads leave the little CPUs.
+    /// Floor for upcoming work of unknown size: just above the little tier,
+    /// so the threads leave the little CPUs. A tier is little under half the
+    /// largest capacity; without one, half the ceiling.
     pub baseline: u32,
     /// Floor that user interaction seeds.
     pub interaction: u32,
@@ -94,8 +103,9 @@ impl Policy {
             .map_or(UTIL_MAX, |tier| tier.0);
         // schedutil requests a CPU's highest frequency at 80% of its capacity.
         let ceiling = wide * 4 / 5;
+        let largest = tiers.last().map_or(UTIL_MAX, |tier| tier.0);
         let baseline = match tiers.first() {
-            Some(&(little, _)) if tiers.len() > 1 && little < ceiling => {
+            Some(&(little, _)) if little < largest / 2 && little < ceiling => {
                 (little + UTIL_MAX / 16).min(ceiling)
             }
             _ => ceiling / 2,
@@ -635,6 +645,16 @@ mod tests {
         assert_eq!(policy.baseline, 428);
         assert_eq!(policy.interaction, 545);
         assert!(policy.baseline > 364 && policy.ceiling < 829);
+    }
+
+    #[test]
+    fn a_middle_tier_alone_is_not_little() {
+        // SM8850: six 762 CPUs at 3.63 GHz and two 1024 at 4.40 GHz. Taking the
+        // 762 tier for little put every bound at the ceiling.
+        let policy = Policy::from_capacities(&[762, 762, 762, 762, 762, 762, 1024, 1024]);
+        assert_eq!(policy.ceiling, 819);
+        assert_eq!(policy.baseline, 409);
+        assert_eq!(policy.interaction, 614);
     }
 
     #[test]

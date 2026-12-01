@@ -946,7 +946,7 @@ host-testable controller in `android/power/droidloom-power` turns sessions into
 
 | Event | Floor |
 | --- | --- |
-| Session opened, CPU_LOAD_RESET | At least the baseline, just above the smallest tier |
+| Session opened, CPU_LOAD_RESET | At least the baseline: just above the little tier, or half the ceiling without one |
 | Work over its target | Raised by half the overrun's fraction of the target, 16 to 256 units |
 | Work under 70% of its target | Decays by 4 units per report |
 | CPU_LOAD_UP / CPU_LOAD_DOWN | Plus or minus 128 |
@@ -960,7 +960,9 @@ The ceiling is 80% of the largest capacity tier with at least two CPUs:
 schedutil then runs that tier at its highest frequency. A higher floor would
 push both of an application's frame threads onto a single prime CPU. On the
 Moto (capacities 364/829/1024) baseline, interaction and ceiling are 428, 545
-and 663. A thread in several sessions takes the highest of their floors.
+and 663. A tier is little only under half the largest capacity: on SM8850
+(762/1024) there is none, and the bounds are 409, 614 and 819. A thread in
+several sessions takes the highest of their floors.
 Real-time threads never go below the kernel's RT default.
 
 Mesa's gallium driver queue (`<process>:gdrvN`) performs the driver half of
@@ -971,13 +973,22 @@ session has a floor. This is the only thread-name match.
 
 The service runs as `system` with `CAP_SYS_NICE` and `readproc`, and accepts
 sessions only from root or `system` callers, which have validated the threads.
-It works because the development cell has no user namespace, so Android's
-`CAP_SYS_NICE` is the host's. The production UID map will need a host-side
-actuator behind the same `Actuator` trait. The service advertises no message
+droidloomd gives Denial's floors to the same app threads (a window's package
+floor while the user interacts, and each game thread's floor from the cycles
+of its frames), and a thread has one floor. So droidloomd connects to the
+service's `droidloom-power` socket in the cell, and the service hands it
+every floor there instead of writing it: one record per floor, the floor as
+4 little-endian bytes and a pidfd that names the thread across the pid
+namespaces (`PIDFD_THREAD`, Linux 6.9). droidloomd gives each thread the
+largest floor asked. A new connection gets every floor in place; when the
+service goes away, droidloomd takes its floors back. Without droidloomd, or
+on a kernel without thread pidfds, the service writes floors itself, which
+works because the development cell has no user namespace, so Android's
+`CAP_SYS_NICE` is the host's. The service advertises no message
 queue channel, CPU/GPU headroom or composition data, and returns a channel
 without an event flag, which HintManagerService treats as "Binder reports".
-`dumpsys android.hardware.power.IPower/default` prints sessions, floors and
-the applied clamps.
+`dumpsys android.hardware.power.IPower/default` prints sessions, floors,
+the applied clamps and whether droidloomd gives them.
 
 ### Implementation validation on Moto
 

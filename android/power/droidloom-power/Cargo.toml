@@ -8,4 +8,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+droidloom-denial-ipc = { path = "../../../graphics/droidloom-denial-ipc" }
 libc.workspace = true

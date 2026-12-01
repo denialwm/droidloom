@@ -53,6 +53,8 @@ mod host_lock;
 
 #[path = "fprintd_relay.rs"]
 mod fprintd_relay;
+#[path = "power_relay.rs"]
+mod power_relay;
 
 #[path = "credential_prompt.rs"]
 mod credential_prompt;
@@ -189,6 +191,32 @@ pub enum ControlRequest {
         user: u32,
         /// Linux utilization floor, 0 to 1024; zero for none.
         utilization: u32,
+    },
+    /// Name one package's busy threads, and hand over cycle counters of
+    /// those the caller does not hold yet, for Denial to count a game's
+    /// frames by. The counters follow the JSON response as descriptors.
+    ContentCounters {
+        /// Android package name.
+        package: String,
+        /// Android user identifier.
+        user: u32,
+        /// Threads whose counters the caller already holds.
+        #[serde(default)]
+        known: Vec<u32>,
+    },
+    /// Give threads that `content_counters` named the CPU floor and ceiling
+    /// Denial asks for each, or, with `clear`, take every one back.
+    ThreadFloors {
+        /// Android package name.
+        package: String,
+        /// Android user identifier.
+        user: u32,
+        /// (thread, Linux utilization floor and ceiling, 0 to 1024).
+        #[serde(default)]
+        floors: Vec<(u32, u32, u32)>,
+        /// Take every thread floor back first.
+        #[serde(default)]
+        clear: bool,
     },
     /// Read one installed package's version and storage.
     ApplicationDetails {
@@ -365,6 +393,17 @@ pub struct ApplicationDetails {
     pub cache_bytes: u64,
 }
 
+/// A package's busy threads, as the host numbers them, and the cycle
+/// counters a `content_counters` response hands over: for each thread, how
+/// many descriptors follow, in this order.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ContentThreads {
+    /// The busy threads, busiest first.
+    pub busy: Vec<u32>,
+    /// (thread, descriptors that follow for it).
+    pub counters: Vec<(u32, u32)>,
+}
+
 /// One bounded control response.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -396,6 +435,10 @@ pub struct ControlResponse {
     /// Runtime figures, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<CellStats>,
+    /// A package's busy threads and the counters that follow, when
+    /// requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<ContentThreads>,
     /// One package's details, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application: Option<ApplicationDetails>,
@@ -448,6 +491,8 @@ struct ActiveCell {
     /// Tells Android's keyguard whether the host session is locked.
     _host_lock: Option<host_lock::Watch>,
     _fprintd_relay: Option<host_lock::Watch>,
+    /// Gives the floors of Android's power HAL with Denial's.
+    _power_relay: Option<host_lock::Watch>,
     /// Answers Android's credential prompts with the host's screen lock.
     _credential_prompts: Option<host_lock::Watch>,
 }
@@ -467,7 +512,27 @@ struct Daemon {
     active: Option<ActiveCell>,
     last_exit: Option<String>,
     progress: Reporter,
+    /// CPU floors by package and Android user.
+    floors: std::collections::HashMap<(String, u32), PackageFloors>,
 }
+
+/// What droidloomd knows of one package's game threads. Their floors are in
+/// `cpu_floor`'s table, with the package floor and the power HAL's.
+#[derive(Default)]
+struct PackageFloors {
+    /// Threads with a floor of their own from Denial.
+    threads: std::collections::HashSet<u32>,
+    /// The threads `content_counters` named busy last: the only ones that
+    /// take a thread floor.
+    busy: std::collections::HashSet<u32>,
+    /// Each thread's runtime when `content_counters` last looked.
+    runtimes: Option<(Instant, std::collections::HashMap<u32, u64>)>,
+}
+
+/// A thread busy for this share of the time gets a counter.
+const CONTENT_BUSY: f64 = 0.03;
+/// Threads counted at most for one package.
+const CONTENT_THREADS: usize = 16;
 
 impl Daemon {
     fn new(config: DaemonConfig) -> Self {
@@ -476,6 +541,7 @@ impl Daemon {
             active: None,
             last_exit: None,
             progress: Reporter::default(),
+            floors: std::collections::HashMap::new(),
         }
     }
 
@@ -568,6 +634,15 @@ impl Daemon {
                 user,
                 utilization,
             } => self.cpu_floor(peer_uid, &package, user, utilization),
+            ControlRequest::ContentCounters { .. } => Err(ControlError::Invalid(
+                "content counters require descriptor transport".into(),
+            )),
+            ControlRequest::ThreadFloors {
+                package,
+                user,
+                floors,
+                clear,
+            } => self.thread_floors(peer_uid, &package, user, &floors, clear),
             ControlRequest::ApplicationDetails { package, user } => {
                 self.application_details(peer_uid, &package, user)
             }
@@ -606,6 +681,7 @@ impl Daemon {
             _media: media_scan::start(&spec, spec_path, &self.config.supervisor),
             _host_lock: host_lock::start(&spec),
             _fprintd_relay: fprintd_relay::start(&spec),
+            _power_relay: power_relay::start(&spec),
             _credential_prompts: credential_prompt::start(&spec),
         });
         self.last_exit = None;
@@ -620,6 +696,7 @@ impl Daemon {
             application_icons: None,
             diagnostics: None,
             stats: None,
+            content: None,
             application: None,
             display: None,
             games_driver: None,
@@ -852,6 +929,7 @@ impl Daemon {
             application_icons: None,
             diagnostics: None,
             stats: None,
+            content: None,
             application: None,
             display: None,
             games_driver: None,
@@ -888,6 +966,7 @@ impl Daemon {
             application_icons: None,
             diagnostics: None,
             stats: None,
+            content: None,
             application: None,
             display: None,
             games_driver: None,
@@ -963,6 +1042,7 @@ impl Daemon {
             application_icons: None,
             diagnostics: None,
             stats: None,
+            content: None,
             application: None,
             display: None,
             games_driver: None,
@@ -1033,8 +1113,17 @@ impl Daemon {
         Ok(response)
     }
 
+    fn floor_init(&self, peer_uid: u32) -> Result<u32, ControlError> {
+        let active = self.require_active_cell(peer_uid, None)?;
+        match active.ready_init.get() {
+            Some(pid) => Some(pid),
+            None => android_init_pid(&active.spec)?,
+        }
+        .ok_or_else(|| ControlError::Invalid("Android is not running".into()))
+    }
+
     fn cpu_floor(
-        &self,
+        &mut self,
         peer_uid: u32,
         package: &str,
         user: u32,
@@ -1042,17 +1131,152 @@ impl Daemon {
     ) -> Result<ControlResponse, ControlError> {
         validate_package(package)?;
         validate_android_user(user)?;
-        let active = self.require_active_cell(peer_uid, None)?;
-        let init = match active.ready_init.get() {
-            Some(pid) => Some(pid),
-            None => android_init_pid(&active.spec)?,
+        if utilization > cpu_floor::UTIL_MAX {
+            return Err(ControlError::Invalid("utilization exceeds 1024".into()));
         }
-        .ok_or_else(|| ControlError::Invalid("Android is not running".into()))?;
-        let threads = cpu_floor::apply(init, package, user, utilization)
-            .map_err(|source| io_error("apply a CPU floor", source))?;
+        let init = self.floor_init(peer_uid)?;
+        let tids = cpu_floor::package_threads(init, package, user)
+            .map_err(|source| io_error("find a package's threads", source))?;
+        let mut threads = 0;
+        for tid in tids {
+            // A thread that exited meanwhile, or a realtime one, keeps what
+            // its owner chose.
+            if cpu_floor::ask(tid, cpu_floor::Asker::Package, utilization).unwrap_or(false) {
+                threads += 1;
+            }
+        }
         Ok(self.success(format!(
             "{package}: CPU floor {utilization} on {threads} threads"
         )))
+    }
+
+    /// Names `package`'s busy threads and opens cycle counters of those
+    /// not in `known`.
+    fn content_counters(
+        &mut self,
+        peer_uid: u32,
+        package: &str,
+        user: u32,
+        known: &[u32],
+    ) -> Result<(ControlResponse, Vec<std::os::fd::OwnedFd>), ControlError> {
+        validate_package(package)?;
+        validate_android_user(user)?;
+        let init = self.floor_init(peer_uid)?;
+        let now = Instant::now();
+        let runtimes: std::collections::HashMap<u32, u64> =
+            cpu_floor::package_threads(init, package, user)
+                .map_err(|source| io_error("find a package's threads", source))?
+                .into_iter()
+                .filter_map(|tid| Some((tid, cpu_floor::runtime(tid)?)))
+                .collect();
+        let floors = self.floors.entry((package.to_owned(), user)).or_default();
+        // Threads seen for the first time may carry a floor their creator
+        // handed down.
+        let new = runtimes.keys().copied().filter(|tid| {
+            floors
+                .runtimes
+                .as_ref()
+                .is_none_or(|(_, before)| !before.contains_key(tid))
+        });
+        let released = cpu_floor::release_unasked(new);
+        if released > 0 {
+            eprintln!("droidloomd: took back {released} inherited CPU floors of {package}");
+        }
+        let mut busy: Vec<(u32, f64)> = Vec::new();
+        if let Some((at, before)) = &floors.runtimes {
+            let span = now.duration_since(*at).as_nanos().max(1) as f64;
+            busy = runtimes
+                .iter()
+                .filter_map(|(tid, ran)| {
+                    let share = ran.saturating_sub(*before.get(tid)?) as f64 / span;
+                    (share >= CONTENT_BUSY).then_some((*tid, share))
+                })
+                .collect();
+            busy.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+            busy.truncate(CONTENT_THREADS);
+        }
+        floors.runtimes = Some((now, runtimes));
+        floors.busy = busy.iter().map(|(tid, _)| *tid).collect();
+        // A thread no longer busy gives its own floor back.
+        let busy_now = &floors.busy;
+        floors.threads.retain(|tid| {
+            let keep = busy_now.contains(tid);
+            if !keep {
+                let _ = cpu_floor::ask(*tid, cpu_floor::Asker::Content, 0);
+            }
+            keep
+        });
+        let pmus = cpu_floor::core_pmus();
+        let mut content = ContentThreads::default();
+        let mut descriptors = Vec::new();
+        for (tid, _) in &busy {
+            content.busy.push(*tid);
+            if known.contains(tid) {
+                continue;
+            }
+            match cpu_floor::cycle_counters(*tid, &pmus) {
+                Ok(counters) => {
+                    content.counters.push((*tid, counters.len() as u32));
+                    descriptors.extend(counters);
+                }
+                Err(error) => {
+                    eprintln!("droidloomd: no cycle counter for {package} thread {tid}: {error}");
+                }
+            }
+        }
+        let mut response = self.success(format!(
+            "{package}: {} busy threads, {} new counters",
+            content.busy.len(),
+            descriptors.len()
+        ));
+        response.content = Some(content);
+        Ok((response, descriptors))
+    }
+
+    fn thread_floors(
+        &mut self,
+        peer_uid: u32,
+        package: &str,
+        user: u32,
+        requested: &[(u32, u32, u32)],
+        clear: bool,
+    ) -> Result<ControlResponse, ControlError> {
+        validate_package(package)?;
+        validate_android_user(user)?;
+        self.require_active_cell(peer_uid, None)?;
+        if requested
+            .iter()
+            .any(|(_, floor, ceiling)| *floor.max(ceiling) > cpu_floor::UTIL_MAX)
+        {
+            return Err(ControlError::Invalid("utilization exceeds 1024".into()));
+        }
+        let floors = self.floors.entry((package.to_owned(), user)).or_default();
+        let mut applied = 0;
+        if clear {
+            for tid in std::mem::take(&mut floors.threads) {
+                let _ = cpu_floor::ask(tid, cpu_floor::Asker::Content, 0);
+            }
+            floors.busy.clear();
+            floors.runtimes = None;
+        }
+        for &(tid, floor, ceiling) in requested {
+            // Only threads droidloomd named for this package take a floor;
+            // one that has a floor may always change it.
+            if !floors.busy.contains(&tid) && !floors.threads.contains(&tid) {
+                continue;
+            }
+            if floor == 0 {
+                floors.threads.remove(&tid);
+            } else {
+                floors.threads.insert(tid);
+            }
+            if cpu_floor::ask_clamps(tid, cpu_floor::Asker::Content, floor, ceiling)
+                .unwrap_or(false)
+            {
+                applied += 1;
+            }
+        }
+        Ok(self.success(format!("{package}: {applied} thread floors")))
     }
 
     fn application_details(
@@ -1148,6 +1372,7 @@ impl Daemon {
             application_icons: None,
             diagnostics: None,
             stats: None,
+            content: None,
             application: None,
             display: None,
             games_driver: None,
@@ -1271,6 +1496,7 @@ impl Daemon {
             application_icons: None,
             diagnostics: None,
             stats: None,
+            content: None,
             application: None,
             display: None,
             games_driver: None,
@@ -1331,11 +1557,25 @@ fn run_loop(
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let mut delegated = None;
+                let mut counted = None;
                 let response = match receive_request(&mut stream) {
                     Ok((peer_uid, request, file, streaming)) => {
                         daemon.progress =
                             Reporter::new(&stream, streaming)?.with_shutdown(shutdown)?;
-                        if matches!(request, ControlRequest::WatchApplications) {
+                        if let ControlRequest::ContentCounters {
+                            package,
+                            user,
+                            known,
+                        } = &request
+                        {
+                            match daemon.content_counters(peer_uid, package, *user, known) {
+                                Ok((response, counters)) => {
+                                    counted = Some(counters);
+                                    response
+                                }
+                                Err(error) => daemon.failure(error.to_string()),
+                            }
+                        } else if matches!(request, ControlRequest::WatchApplications) {
                             match daemon.watch_applications(peer_uid) {
                                 Ok(events) => {
                                     delegated =
@@ -1353,6 +1593,8 @@ fn run_loop(
                 // Closing a diagnostic client must not tear down Android.
                 let delivered = if let Some(file) = delegated {
                     apk::send_file(&stream, 1, &file)
+                } else if let Some(counters) = counted {
+                    send_response_with(&mut stream, &response, &counters)
                 } else {
                     send_response(&mut stream, &response)
                 };
@@ -1526,6 +1768,58 @@ fn receive_request(
         ));
     }
     Ok((peer_uid, request, file, streaming))
+}
+
+/// A response whose first bytes carry `descriptors` (SCM_RIGHTS).
+fn send_response_with(
+    stream: &mut UnixStream,
+    response: &ControlResponse,
+    descriptors: &[std::os::fd::OwnedFd],
+) -> Result<(), ControlError> {
+    if descriptors.is_empty() {
+        return send_response(stream, response);
+    }
+    let mut encoded = serde_json::to_vec(response)?;
+    encoded.push(b'\n');
+    let fds: Vec<libc::c_int> = descriptors.iter().map(AsRawFd::as_raw_fd).collect();
+    let payload = std::mem::size_of_val(fds.as_slice()) as u32;
+    // SAFETY: CMSG_SPACE only computes a size.
+    let space = unsafe { libc::CMSG_SPACE(payload) } as usize;
+    // u64 words keep the control buffer aligned for cmsghdr.
+    let mut control = vec![0u64; space.div_ceil(8)];
+    // SAFETY: zero is a valid initial representation for msghdr.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    let mut vector = libc::iovec {
+        iov_base: encoded.as_mut_ptr().cast(),
+        iov_len: encoded.len(),
+    };
+    message.msg_iov = &raw mut vector;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = space;
+    // SAFETY: the control buffer is aligned and CMSG_SPACE(payload) long;
+    // every referenced object outlives the synchronous sendmsg.
+    let sent = unsafe {
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(payload) as usize;
+        std::ptr::copy_nonoverlapping(
+            fds.as_ptr(),
+            libc::CMSG_DATA(header).cast::<libc::c_int>(),
+            fds.len(),
+        );
+        libc::sendmsg(stream.as_raw_fd(), &message, libc::MSG_NOSIGNAL)
+    };
+    if sent < 0 {
+        return Err(io_error(
+            "send content counters",
+            io::Error::last_os_error(),
+        ));
+    }
+    stream
+        .write_all(&encoded[sent as usize..])
+        .map_err(|source| io_error("send lifecycle response", source))
 }
 
 fn send_response(stream: &mut UnixStream, response: &ControlResponse) -> Result<(), ControlError> {
@@ -2112,6 +2406,7 @@ mod tests {
                         application_icons: None,
                         diagnostics: None,
                         stats: None,
+                        content: None,
                         application: None,
                         display: None,
                         games_driver: None,
@@ -2180,6 +2475,25 @@ mod tests {
                 package: "com.example.game".into(),
                 user: 0,
                 utilization: 512,
+            }
+        );
+        assert_eq!(
+            parse(r#"{"command":"content_counters","package":"com.example.game","user":0}"#),
+            ControlRequest::ContentCounters {
+                package: "com.example.game".into(),
+                user: 0,
+                known: Vec::new(),
+            }
+        );
+        assert_eq!(
+            parse(
+                r#"{"command":"thread_floors","package":"com.example.game","user":0,"floors":[[41,384,448]]}"#
+            ),
+            ControlRequest::ThreadFloors {
+                package: "com.example.game".into(),
+                user: 0,
+                floors: vec![(41, 384, 448)],
+                clear: false,
             }
         );
         assert_eq!(

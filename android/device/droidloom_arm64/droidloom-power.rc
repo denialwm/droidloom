@@ -1,9 +1,12 @@
 # SYS_NICE sets utilization floors on other applications' threads. readproc
 # lets the service find each session's Mesa driver queue below /proc.
+# droidloomd connects to the socket from the host and gives the floors while
+# it is there, with Denial's for the same threads.
 service vendor.power-droidloom /vendor/bin/hw/android.hardware.power-service.droidloom
     class hal
     user system
     group system readproc
     capabilities SYS_NICE
+    socket droidloom-power seqpacket+listen 0600 system system
     interface aidl android.hardware.power.IPower/default
     stdio_to_kmsg

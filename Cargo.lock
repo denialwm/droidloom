@@ -766,6 +766,7 @@ dependencies = [
 name = "droidloom-power"
 version = "0.1.0"
 dependencies = [
+ "droidloom-denial-ipc",
  "libc",
 ]
 

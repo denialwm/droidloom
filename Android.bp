@@ -147,7 +147,7 @@ rust_library {
     crate_root: "android/power/droidloom-power/src/lib.rs",
     edition: "2024",
     vendor: true,
-    rustlibs: ["liblibc"],
+    rustlibs: ["libdroidloom_denial_ipc", "liblibc"],
 }
 
 rust_binary {

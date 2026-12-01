@@ -144,6 +144,18 @@ impl Surface {
     pub fn is(&self, proxy: &DenialSurfaceFrameTimelineV1) -> bool {
         self.0 == *proxy
     }
+    /// Hands Denial a cycle counter of thread `tid`, which makes the
+    /// content.
+    pub fn add_content_thread(&self, tid: u32, counter: std::os::fd::BorrowedFd<'_>) {
+        if self.0.version() >= 4 {
+            self.0.add_content_thread(tid, counter);
+        }
+    }
+    pub fn remove_content_thread(&self, tid: u32) {
+        if self.0.version() >= 4 {
+            self.0.remove_content_thread(tid);
+        }
+    }
     pub fn target(&self, target: &Target) {
         let (epoch_hi, epoch_lo) = split_point(target.identity.epoch);
         let (sequence_hi, sequence_lo) = split_point(target.identity.sequence);
@@ -229,6 +241,8 @@ pub(super) struct Timeline {
     pub frame_rate_sent: u32,
     /// The CPU floor Denial last asked for the task's app.
     pub cpu_floor: u32,
+    /// Whether Denial wants the threads that make the content.
+    pub content_wanted: bool,
 }
 impl Timeline {
     pub fn new<D: Dispatch<DenialSurfaceFrameTimelineV1, ()> + 'static>(
@@ -610,8 +624,16 @@ impl Dispatch<DenialSurfaceFrameTimelineV1, ()> for App {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let protocol::denial_surface_frame_timeline_v1::Event::CpuFloor { utilization } = event;
-        state.cpu_floor_asked(proxy, utilization);
+        use protocol::denial_surface_frame_timeline_v1::Event;
+        match event {
+            Event::CpuFloor { utilization } => state.cpu_floor_asked(proxy, utilization),
+            Event::ContentThreads { wanted } => state.content_threads_wanted(proxy, wanted != 0),
+            Event::ThreadFloor {
+                tid,
+                utilization,
+                ceiling,
+            } => state.thread_floor_asked(proxy, tid, utilization, ceiling),
+        }
     }
 }
 

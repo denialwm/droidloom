@@ -1,5 +1,7 @@
 //! Linux utilization clamps, driver-queue discovery and CPU capacities.
+use crate::relay::{Asked, Relay};
 use crate::{Actuator, ApplyError, UTIL_MAX};
+use std::sync::Arc;
 use std::{fs, io, mem};
 
 // Not exported by Android's libc crate.
@@ -24,10 +26,12 @@ struct SchedAttr {
     sched_util_max: u32,
 }
 
-/// Applies floors with `sched_setattr`. Policy, priority and reset-on-fork
-/// stay as the thread's owner set them.
+/// Gives floors through droidloomd while it is connected ([`Relay`]), and
+/// otherwise with `sched_setattr`. Policy, priority and reset-on-fork stay as
+/// the thread's owner set them.
 pub struct Scheduler {
     rt_default: u32,
+    relay: Option<Arc<Relay>>,
 }
 
 impl Scheduler {
@@ -37,18 +41,21 @@ impl Scheduler {
             .ok()
             .and_then(|value| value.trim().parse().ok())
             .unwrap_or(UTIL_MAX);
-        Self { rt_default }
+        Self {
+            rt_default,
+            relay: None,
+        }
     }
-}
 
-impl Default for Scheduler {
-    fn default() -> Self {
-        Self::new()
+    /// Give floors through droidloomd whenever it is connected.
+    #[must_use]
+    pub fn with_relay(mut self, relay: Option<Arc<Relay>>) -> Self {
+        self.relay = relay;
+        self
     }
-}
 
-impl Actuator for Scheduler {
-    fn apply(&mut self, tid: i32, floor: u32) -> Result<(), ApplyError> {
+    /// Write one floor here.
+    fn write(&self, tid: i32, floor: u32) -> Result<(), ApplyError> {
         // SAFETY: plain syscall on a thread ID; no memory is passed.
         let policy = unsafe { libc::sched_getscheduler(tid) };
         if policy < 0 {
@@ -77,6 +84,34 @@ impl Actuator for Scheduler {
             Ok(())
         } else {
             Err(error(io::Error::last_os_error()))
+        }
+    }
+}
+
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Actuator for Scheduler {
+    fn apply(&mut self, tid: i32, floor: u32) -> Result<(), ApplyError> {
+        let Some(relay) = &self.relay else {
+            return self.write(tid, floor);
+        };
+        match relay.ask(tid, floor) {
+            Asked::Sent => Ok(()),
+            Asked::Gone => Err(ApplyError::Gone),
+            Asked::Local(floors) => {
+                let mut result = Ok(());
+                for (other, other_floor) in floors {
+                    let written = self.write(other, other_floor);
+                    if other == tid {
+                        result = written;
+                    }
+                }
+                result
+            }
         }
     }
 
