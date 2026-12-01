@@ -11,6 +11,7 @@ import android.app.WaitResult;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Rect;
@@ -523,6 +524,46 @@ final class DroidloomTaskBackend {
         return new ComponentName(info.packageName, info.name);
     }
 
+    /**
+     * The task affinity Android reuses a task by for `component`, or null: the
+     * activity's, prefixed with its uid as ActivityRecord stores it.
+     */
+    private String taskAffinity(ComponentName component, int user) {
+        if (component == null) return null;
+        final long identity = Binder.clearCallingIdentity();
+        try {
+            final ActivityInfo info = mService.mContext.getPackageManager()
+                    .getActivityInfo(component, PackageManager.ComponentInfoFlags.of(0));
+            return ActivityRecord.computeTaskAffinity(info.taskAffinity, info.applicationInfo.uid);
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    /**
+     * A launch that brings back a task the host hid (a minimized window, the app
+     * behind on a phone) waits until its activity is visible, and a host-hidden
+     * task never is: the host shows it only once the launch publishes it. Show
+     * the tasks the launch can bring to the front first, as host focus would.
+     * Under mService.mGlobalLock.
+     */
+    private void showHostHiddenTasks(ComponentName component, String affinity, int user) {
+        if (component == null) return;
+        final int flag = TaskFragment.FLAG_FORCE_HIDDEN_FOR_TASK_ORG;
+        final List<Task> hidden = new ArrayList<>();
+        mService.mRootWindowContainer.forAllLeafTasks(task -> {
+            if ((task.mForceHiddenFlags & flag) == 0 || task.mUserId != user
+                    || task.getDisplayId() != 0 || task.realActivity == null) return;
+            if (component.equals(task.realActivity)
+                    || (affinity != null && affinity.equals(task.rootAffinity))) {
+                hidden.add(task);
+            }
+        }, true /* traverseTopToBottom */);
+        for (Task task : hidden) setHostHidden(task, false);
+    }
+
     /** Starts `intent` as a new freeform task of `owner` and publishes its window. */
     String launch(Intent intent, String owner, int user, Rect bounds) throws Exception {
         int uid = Binder.getCallingUid();
@@ -537,7 +578,11 @@ final class DroidloomTaskBackend {
         if (bounds != null) options.setLaunchBounds(bounds);
         WaitResult result = new WaitResult();
         ActivityRecord[] initial = new ActivityRecord[1];
-        synchronized (mService.mGlobalLock) { mLaunches.put(result, null); }
+        final String affinity = taskAffinity(intent.getComponent(), user);
+        synchronized (mService.mGlobalLock) {
+            showHostHiddenTasks(intent.getComponent(), affinity, user);
+            mLaunches.put(result, null);
+        }
         final Snapshot task;
         try {
             int status = mService.getActivityStartController().obtainStarter(intent, "Droidloom launch")
