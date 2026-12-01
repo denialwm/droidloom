@@ -18,6 +18,7 @@ mod input;
 mod input_time;
 mod insets;
 mod keyboard_layout;
+mod keys;
 mod layers;
 mod media;
 mod notifications;
@@ -3539,7 +3540,7 @@ impl KeyboardHandler for App {
                         object,
                         InputEvent::Key {
                             action: KeyAction::Down,
-                            keycode: event.raw_code,
+                            keycode: keys::android_code(event.raw_code, event.keysym),
                             repeat: 0,
                         },
                         time,
@@ -3567,7 +3568,7 @@ impl KeyboardHandler for App {
                         object,
                         InputEvent::Key {
                             action: KeyAction::Down,
-                            keycode: event.raw_code,
+                            keycode: keys::android_code(event.raw_code, event.keysym),
                             repeat: 1,
                         },
                         time,
@@ -3595,7 +3596,7 @@ impl KeyboardHandler for App {
                         object,
                         InputEvent::Key {
                             action: KeyAction::Up,
-                            keycode: event.raw_code,
+                            keycode: keys::android_code(event.raw_code, event.keysym),
                             repeat: 0,
                         },
                         time,
