@@ -264,11 +264,14 @@ struct FrameFeedback {
 struct SceneFeedback {
     proxy: WpPresentationFeedback,
     scene: u64,
-    /// Layer and frame number of each frame its app sent on a frame lane
-    /// that this scene shows for the first time.
-    lane_frames: Vec<(u64, u64)>,
+    /// Layer, frame and presenter arrival time (zero if unavailable).
+    lane_frames: Vec<(u64, u64, u64)>,
     configure_serial: u32,
     grant: Option<frame_timeline::Identity>,
+    // CLOCK_MONOTONIC times of the consumed grant. Zero means untargeted.
+    latch_ns: u64,
+    target_ns: u64,
+    reserved_ns: u64,
 }
 const MAX_SCENE_FEEDBACK: usize = 8;
 
@@ -3214,7 +3217,7 @@ impl PresentationTimeHandler for App {
             let task = self.tasks.get_mut(&object).unwrap();
             let observed = task.scene_feedback.swap_remove(index);
             if let Ok(display_ns) = presentation_timestamp_nanos(time.tv_sec, time.tv_nsec) {
-                for &(layer, frame) in &observed.lane_frames {
+                for &(layer, frame, arrived_ns) in &observed.lane_frames {
                     droidloom_syncobj::frame_trace::presentation(
                         "lane_frame_presented",
                         object.0,
@@ -3224,6 +3227,10 @@ impl PresentationTimeHandler for App {
                             ("display_ns", display_ns),
                             ("refresh_ns", u64::from(refresh)),
                             ("display_sequence", sequence),
+                            ("latch_ns", observed.latch_ns),
+                            ("target_ns", observed.target_ns),
+                            ("reserved_ns", observed.reserved_ns),
+                            ("arrived_ns", arrived_ns),
                         ],
                     );
                 }
@@ -3412,7 +3419,7 @@ impl PresentationTimeHandler for App {
         }) {
             let task = self.tasks.get_mut(&object).unwrap();
             let completed = task.scene_feedback.swap_remove(index);
-            for &(layer, frame) in &completed.lane_frames {
+            for &(layer, frame, _) in &completed.lane_frames {
                 droidloom_syncobj::frame_trace::presentation(
                     "lane_frame_discarded",
                     object.0,

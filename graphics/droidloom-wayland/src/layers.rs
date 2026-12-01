@@ -1976,7 +1976,8 @@ impl App {
             let target = self
                 .tasks
                 .get(&object)
-                .and_then(|t| t.timeline.next_present());
+                .and_then(|t| t.timeline.next_grant())
+                .map(|g| (g.presentation_target_ns, g.refresh_period_ns));
             for (&layer, lane) in &mut stream.lanes {
                 // A frame shows from its desired present time on, and after
                 // the SurfaceFlinger scene of any frame its app sent there
@@ -2160,7 +2161,8 @@ impl App {
             let target = self
                 .tasks
                 .get(&object)
-                .and_then(|t| t.timeline.next_present());
+                .and_then(|t| t.timeline.next_grant())
+                .map(|g| (g.presentation_target_ns, g.refresh_period_ns));
             due_kept_lane_frames(stream, target)?
         };
         let mut merged_fences: Vec<_> = merged.iter_mut().map(|m| m.fence.take()).collect();
@@ -2501,10 +2503,26 @@ impl App {
         };
         let ids: BTreeSet<_> = staged.iter().map(|(l, _)| l.id).collect();
         // The lane frames this scene shows, for the one feedback it asks.
-        let mut lane_frames: Vec<(u64, u64)> = stream
+        let mut lane_frames: Vec<_> = stream
             .lane_frames
             .iter()
-            .map(|(layer, app)| (*layer, app.frame))
+            .map(|(layer, app)| {
+                let arrived = if droidloom_timing::traced(droidloom_timing::Diagnostic::Presents) {
+                    stream
+                        .lanes
+                        .get(layer)
+                        .and_then(|lane| {
+                            lane.trace_arrived
+                                .iter()
+                                .rev()
+                                .find(|(f, _)| *f == app.frame)
+                        })
+                        .map_or(0, |&(_, ns)| ns)
+                } else {
+                    0
+                };
+                (*layer, app.frame, arrived)
+            })
             .collect();
         if stream.clear.is_none() {
             stream.clear = Some(pixel(&self.layer_globals, qh, 0)?);
@@ -2564,6 +2582,9 @@ impl App {
                         let proxy = self.presentation_time.feedback(&v.surface, qh)?;
                         task.scene_feedback.push(SceneFeedback {
                             grant: target_grant.map(|g| g.identity),
+                            latch_ns: target_grant.map_or(0, |g| g.latch_ns),
+                            target_ns: target_grant.map_or(0, |g| g.presentation_ns),
+                            reserved_ns: target_grant.map_or(0, |g| g.reserved_ns),
                             proxy,
                             scene: scene.unwrap_or(0),
                             lane_frames: std::mem::take(&mut lane_frames),
@@ -2664,6 +2685,14 @@ impl App {
                                 .checked_add(1)
                                 .ok_or(PresenterError::Configuration("layer timeline exhausted"))?;
                             if let Some(fd) = &acquire {
+                                if let Some(target) = target_grant {
+                                    // Give the producer time to finish before the host
+                                    // commits the flip for this grant.
+                                    droidloom_syncobj::dmabuf::set_fence_deadline(
+                                        fd.as_fd(),
+                                        target.latch_ns,
+                                    );
+                                }
                                 s.sync
                                     .timeline
                                     .import_acquire_fence(acquire_point, fd.as_fd())?;
@@ -2798,6 +2827,9 @@ impl App {
                         lane_frames: std::mem::take(&mut lane_frames),
                         configure_serial: task.configure_serial,
                         grant: Some(grant.identity),
+                        latch_ns: grant.latch_ns,
+                        target_ns: grant.presentation_ns,
+                        reserved_ns: grant.reserved_ns,
                     });
                 } else {
                     task.timeline

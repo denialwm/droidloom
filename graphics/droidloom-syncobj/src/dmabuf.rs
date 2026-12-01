@@ -37,6 +37,16 @@ struct SyncMergeData {
     pad: u32,
 }
 
+/// Hint when the consumer needs this producer fence. Kernels and fence types
+/// without deadline support still use the ordinary acquire wait.
+pub fn set_fence_deadline(fence: BorrowedFd<'_>, monotonic_ns: u64) {
+    // struct sync_set_deadline contains the deadline and a reserved zero u64.
+    let argument = [monotonic_ns, 0];
+    const DEADLINE: IoctlRequest = request(IOC_WRITE, SYNC_BASE, 5, size_of::<[u64; 2]>());
+    // SAFETY: the sync_file and the complete read-only UAPI payload live across the call.
+    unsafe { libc::ioctl(fence.as_raw_fd(), DEADLINE, argument.as_ptr()) };
+}
+
 /// Make `sync_file` the write fence of every plane: compositor reads wait for it.
 ///
 /// # Errors
