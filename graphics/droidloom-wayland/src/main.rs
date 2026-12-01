@@ -345,6 +345,14 @@ impl TaskWindow {
         !self.headless() && self.window.is_some() && !self.unmap_requested && !self.closing
     }
 
+    /// Since when the composition targets are idle. A composed frame waiting
+    /// for its turn on the frame timeline still holds one of them: the
+    /// endpoint counts it in flight, so releasing the pool now would fail.
+    /// It counts again once that frame is shown or dropped.
+    fn targets_idle_since(&self) -> Option<Instant> {
+        self.targets_used.filter(|_| self.timeline.queued.is_none())
+    }
+
     fn visibility(&self) -> Visibility {
         if self.suspended && self.hide_due.is_none() {
             Visibility::Hidden
@@ -2605,7 +2613,7 @@ impl App {
         }
         self.tasks
             .values()
-            .filter_map(|task| task.targets_used)
+            .filter_map(TaskWindow::targets_idle_since)
             .min()
             .map(|used| used + IDLE_TARGETS)
     }
@@ -2624,7 +2632,7 @@ impl App {
             .tasks
             .iter_mut()
             .filter(|(_, task)| {
-                task.targets_used
+                task.targets_idle_since()
                     .is_some_and(|used| now >= used + IDLE_TARGETS)
             })
             .filter_map(|(object, task)| {
