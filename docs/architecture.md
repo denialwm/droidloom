@@ -400,21 +400,28 @@ for one. A task on an output of scale 1.5 with 230 per scale gets 345 dpi, so
 its contents keep their logical size on every screen. The private protocol
 carries it as `Density` (minor 11, capability `TASK_DENSITY`), sent before the
 configure it belongs to; the framework sets it as the task's requested
-`densityDpi` override, or drops the override for 0 or the display's own
-density. The file is watched, so a change reaches open windows at once.
-Without it, a task gets 230 per unit of scale. Since a task's density
-overrides the display's, `droidloomctl dpi` writes `dpiPerScale` along with
-the display density, creating the file when missing.
+`densityDpi` override, or drops the override for 0. An override equal to the
+display's density stays, so the task keeps it when the display's changes. The
+file is watched, so a change reaches open windows at once.
+Without it, a task gets 230 per unit of scale. `droidloomctl dpi` writes
+`dpiPerScale`, creating the file when missing, and resets Android's font
+scale.
+
+Android's display takes the density of the largest output, the one the
+bootstrap canvas is: the presenter sends it on the bootstrap display's object,
+Composer queues it as task command 7, which names no task, and keeps it for a
+restarted framework, and the framework forces it as display 0's density.
+Processes without an activity (browser renderers, the GPU process, services)
+and application contexts lay out at the display's density, not a window's;
+with the display at 213 and windows at 345, Firefox drew pages at two thirds
+of their size.
 
 A window's density is known only once the window exists, after its activity
 started, and a density that arrives then is a configuration change: Android
-relaunches every activity that does not handle one. So the presenter also
-sends, on the bootstrap display's object, the density it expects for the next
-window: that of the task last given one, or of the largest output while no
-window is open. Composer queues it as task command 7, which names no task, and
-keeps it for a restarted framework; the framework creates application tasks
-with it (`Task.Builder` hunk of `0005-droidloom-authoritative-tasks.patch`). A
-window that opens on an output of another density still relaunches once.
+relaunches every activity that does not handle one. So the framework creates
+application tasks at the density it last gave a window, or the display's while
+none had one (`Task.Builder` hunk of `0005-droidloom-authoritative-tasks.patch`).
+A window that opens on an output of another density still relaunches once.
 
 ### Transform hint
 

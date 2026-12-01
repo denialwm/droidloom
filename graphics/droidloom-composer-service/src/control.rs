@@ -27,8 +27,8 @@ type ControlFailure = (ControlErrorCode, String);
 #[derive(Default)]
 struct Commands {
     queue: CommandQueue,
-    /// The last density given for new tasks, for a restarted framework.
-    new_task_density: Option<TaskCommand>,
+    /// The last display density, for a restarted framework.
+    display_density: Option<TaskCommand>,
     generation: u64,
 }
 
@@ -503,7 +503,7 @@ impl TaskCoordinator {
 
     /// The density the framework creates tasks at, carried on the bootstrap
     /// display's object. A newer one replaces it in the queue.
-    pub fn queue_new_task_density(&self, object: TaskObjectId, dpi: u32) -> Result<(), String> {
+    pub fn queue_display_density(&self, object: TaskObjectId, dpi: u32) -> Result<(), String> {
         let bootstrap = self
             .state
             .0
@@ -520,7 +520,7 @@ impl TaskCoordinator {
             task: 0,
             incarnation: 0,
             android_display: 0,
-            action: TaskAction::NewTaskDensity { dpi },
+            action: TaskAction::DisplayDensity { dpi },
         };
         let mut commands = self
             .commands
@@ -531,7 +531,7 @@ impl TaskCoordinator {
             .queue
             .push(command, Instant::now())
             .map_err(|error| error.to_string())?;
-        commands.new_task_density = Some(command);
+        commands.display_density = Some(command);
         self.commands.1.notify_all();
         Ok(())
     }
@@ -567,7 +567,7 @@ impl TaskCoordinator {
                 .0
                 .lock()
                 .map_err(|_| "task command queue lock is poisoned".to_owned())?;
-            if let Some(command) = commands.new_task_density {
+            if let Some(command) = commands.display_density {
                 commands
                     .queue
                     .push(command, Instant::now())

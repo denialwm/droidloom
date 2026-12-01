@@ -544,7 +544,7 @@ pub fn encode_response(response: &ControlResponse) -> Result<Vec<u8>, CodecError
                 TaskAction::Hide => (4, 0, 0),
                 TaskAction::Show => (5, 0, 0),
                 TaskAction::Density { dpi } => (6, dpi, 0),
-                TaskAction::NewTaskDensity { dpi } => (7, dpi, 0),
+                TaskAction::DisplayDensity { dpi } => (7, dpi, 0),
                 TaskAction::KeyboardInset { height } => (8, height, 0),
                 TaskAction::TransformHint { quarter_turns } => (9, quarter_turns, 0),
             };
@@ -637,7 +637,7 @@ pub fn decode_response(record: &[u8]) -> Result<ControlResponse, CodecError> {
                 (4, 0, 0) => TaskAction::Hide,
                 (5, 0, 0) => TaskAction::Show,
                 (6, dpi, 0) => TaskAction::Density { dpi },
-                (7, dpi, 0) => TaskAction::NewTaskDensity { dpi },
+                (7, dpi, 0) => TaskAction::DisplayDensity { dpi },
                 (8, height, 0) => TaskAction::KeyboardInset { height },
                 (9, quarter_turns, 0) => TaskAction::TransformHint { quarter_turns },
                 _ => return Err(CodecError::InvalidValue("task command action")),
@@ -948,7 +948,7 @@ mod tests {
                 task: 0,
                 incarnation: 0,
                 android_display: 0,
-                action: TaskAction::NewTaskDensity { dpi: 460 },
+                action: TaskAction::DisplayDensity { dpi: 460 },
             },
         };
         assert_eq!(

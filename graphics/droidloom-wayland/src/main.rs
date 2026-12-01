@@ -449,9 +449,8 @@ struct App {
     densities: density::Densities,
     controllers: controllers::Controllers,
     titles: titles::Titles,
-    /// The task last given a density, and the density last sent for new tasks.
-    density_task: Option<TaskObjectId>,
-    new_task_density: Option<u32>,
+    /// The density last sent for Android's display.
+    display_density: Option<u32>,
     endpoint: Option<DenialEndpoint>,
     tasks: BTreeMap<TaskObjectId, TaskWindow>,
     task_work: readiness::Tasks,
@@ -700,7 +699,7 @@ impl App {
             return Ok(());
         };
         if task.headless() {
-            return self.update_new_task_density(object);
+            return self.update_display_density(object);
         }
         if task.configure_serial == 0 || task.closing {
             return Ok(());
@@ -721,36 +720,26 @@ impl App {
             if let Some(task) = self.tasks.get_mut(&object) {
                 task.density_dpi = Some(dpi);
             }
-            self.density_task = Some(object);
         }
-        let bootstrap = self
-            .tasks
-            .iter()
-            .find_map(|(object, task)| task.headless().then_some(*object));
-        bootstrap.map_or(Ok(()), |bootstrap| self.update_new_task_density(bootstrap))
+        Ok(())
     }
 
-    /// Tells Android, on the bootstrap display's object, the density to
-    /// create tasks at, so an activity starts laid out for its window instead
-    /// of being relaunched when the window's density arrives. A new window
-    /// most likely opens where the last one got its density; with no window
-    /// open it is the density of the largest output.
-    fn update_new_task_density(&mut self, bootstrap: TaskObjectId) -> Result<(), PresenterError> {
-        let last = self
-            .density_task
-            .and_then(|object| self.tasks.get(&object))
-            .and_then(|task| task.density_dpi);
-        let Some(dpi) = last.or_else(|| self.largest_output_density()) else {
+    /// Tells Android, on the bootstrap display's object, the density of its
+    /// display: that of the largest output, the one its canvas is. Processes
+    /// without an activity (browser renderers, services) and the application
+    /// context lay out at the display's density, not a window's.
+    fn update_display_density(&mut self, bootstrap: TaskObjectId) -> Result<(), PresenterError> {
+        let Some(dpi) = self.largest_output_density() else {
             return Ok(());
         };
-        if self.new_task_density == Some(dpi) {
+        if self.display_density == Some(dpi) {
             return Ok(());
         }
         self.endpoint
             .as_ref()
             .ok_or(PresenterError::Configuration("endpoint disappeared"))?
             .send_density(bootstrap, dpi)?;
-        self.new_task_density = Some(dpi);
+        self.display_density = Some(dpi);
         Ok(())
     }
 
@@ -1036,8 +1025,8 @@ impl App {
     ) -> Result<(), PresenterError> {
         let headless = package == BOOTSTRAP_PACKAGE;
         if headless {
-            // A new Android: it has not been told a density for new tasks.
-            self.new_task_density = None;
+            // A new Android: it has not been told its display's density.
+            self.display_density = None;
         }
         if !headless && let Err(error) = self.window_policy.reload_policy() {
             eprintln!("Droidloom kept the last valid window policy: {error}");
@@ -4094,8 +4083,7 @@ fn run() -> Result<(), PresenterError> {
         densities: density::Densities::load(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME")),
         controllers: controllers::Controllers::watch(),
         titles: titles::Titles::new(env::var_os("XDG_DATA_HOME"), env::var_os("HOME")),
-        density_task: None,
-        new_task_density: None,
+        display_density: None,
         endpoint: None,
         tasks: BTreeMap::new(),
         task_work: readiness::Tasks::default(),

@@ -144,18 +144,15 @@ public final class DroidloomFrameworkControl {
                 int dpi = request.getInt("dpi");
                 if (dpi < 72) throw new IllegalArgumentException("Invalid display density");
                 // The size is the density alone: a font scale left from Android's settings goes.
-                boolean changed = Settings.System.getFloatForUser(
-                        service.mContext.getContentResolver(), Settings.System.FONT_SCALE, 1f, 0) != 1f;
-                if (changed) {
+                // The density itself is the host's: droidloomctl writes it per unit of output
+                // scale, and the presenter gives the display and each window theirs.
+                if (Settings.System.getFloatForUser(
+                        service.mContext.getContentResolver(), Settings.System.FONT_SCALE, 1f, 0) != 1f) {
                     Settings.System.putFloatForUser(
                             service.mContext.getContentResolver(), Settings.System.FONT_SCALE, 1f, 0);
                     service.updateFontScaleIfNeeded(0);
+                    restartForSize();
                 }
-                if (service.mWindowManager.getBaseDisplayDensity(0) != dpi) {
-                    service.mWindowManager.setForcedDisplayDensityForUser(0, dpi, 0);
-                    changed = true;
-                }
-                if (changed) restartForSize();
                 return "dpi=" + dpi;
             }
             case 3: return DroidloomApplicationCatalog.listApplications(service.mContext, 0).toString();

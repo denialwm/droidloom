@@ -154,8 +154,8 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         user: u32,
     },
-    /// Persist Android's density, warming the runtime if needed: the
-    /// built-in display's, and every window's per unit of output scale.
+    /// Persist Android's density per unit of output scale, for its display
+    /// and every window, warming the runtime if needed.
     Dpi {
         /// Android density in dots per inch at output scale 1.
         dpi: u32,
@@ -402,7 +402,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("neither XDG_CONFIG_HOME nor HOME is an absolute path")?;
         set_dpi_per_scale(&file, dpi)?;
         response.message = format!(
-            "{}; windows get {dpi} dpi per unit of output scale ({})",
+            "{}; Android's display and windows get {dpi} dpi per unit of output scale ({})",
             response.message,
             file.display()
         );

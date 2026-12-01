@@ -1135,12 +1135,12 @@ impl Daemon {
             .expect("density configuration ensured an active cell");
         let init_pid = active.ready_init(&self.progress)?;
         self.progress
-            .report("Android is ready. Applying display density (up to 120 seconds)...");
+            .report("Android is ready. Resetting its font scale (up to 120 seconds)...");
         set_dpi_in_cell(init_pid, dpi, &self.progress)?;
         Ok(ControlResponse {
             ok: true,
             state: CellState::Running,
-            message: format!("set persistent Android display density to {dpi} dpi"),
+            message: "reset Android's font scale".to_owned(),
             host_pid: Some(active.cell.host_pid()),
             launch: None,
             applications: None,

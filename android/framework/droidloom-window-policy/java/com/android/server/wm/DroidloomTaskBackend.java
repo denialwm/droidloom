@@ -47,7 +47,8 @@ final class DroidloomTaskBackend {
     // A new system_server in the same boot must not reuse earlier incarnations.
     private long mNextIncarnation = SystemClock.elapsedRealtimeNanos();
     private Task mHostFocused;
-    // The density the host expects to give the next window; 0 is the display's own.
+    // The density the host last gave a window, which the next one most
+    // likely gets too; 0 is the display's own.
     private int mNewTaskDensity;
     // Tasks with a shown FLAG_KEEP_SCREEN_ON window, as of the last surface placement.
     private final IdentityHashMap<Task, Boolean> mKeepScreenOn = new IdentityHashMap<>();
@@ -304,10 +305,10 @@ final class DroidloomTaskBackend {
     private void applyCommand(long[] command) {
         if (command.length != 7) return;
         if (command[4] == 7) {
-            // For the tasks to come: it names none.
+            // For the display: it names no task.
             if (command[1] != 0 || command[2] != 0 || command[3] != 0
                     || (command[5] != 0 && (command[5] < 72 || command[5] > 1280))) return;
-            synchronized (mService.mGlobalLock) { mNewTaskDensity = (int) command[5]; }
+            setDisplayDensity((int) command[5]);
             return;
         }
         if (command[1] <= 0 || command[1] > Integer.MAX_VALUE
@@ -392,15 +393,33 @@ final class DroidloomTaskBackend {
     }
 
     /**
+     * The display's density is that of the host's largest output. Processes
+     * without an activity, such as browser renderers and services, and the
+     * application context lay out at it rather than at a window's, so it
+     * must match the windows' or web pages render too small. 0 is Android's
+     * own. Tasks keep their own density: theirs is always an override.
+     */
+    private void setDisplayDensity(int dpi) {
+        final WindowManagerService wm = mService.mWindowManager;
+        if (dpi == 0) {
+            if (wm.getBaseDisplayDensity(0) != wm.getInitialDisplayDensity(0)) {
+                wm.clearForcedDisplayDensityForUser(0, 0);
+            }
+        } else if (wm.getBaseDisplayDensity(0) != dpi) {
+            wm.setForcedDisplayDensityForUser(0, dpi, 0);
+        }
+    }
+
+    /**
      * Lays the task out at the density of the host output its window is on,
-     * so it keeps its size in that output's units on every screen. 0, or the
-     * display's own density, drops the override. Activities that do not
-     * handle density changes relaunch, as for any configuration change.
+     * so it keeps its size in that output's units on every screen. 0 drops
+     * the override. An override equal to the display's density stays, so the
+     * task keeps it when the display's changes. Activities that do not handle
+     * density changes relaunch, as for any configuration change.
      */
     private void setHostDensity(Task task, int dpi) {
-        final int inherited = task.getParent().getConfiguration().densityDpi;
-        final int wanted = dpi == 0 || dpi == inherited
-                ? Configuration.DENSITY_DPI_UNDEFINED : dpi;
+        if (dpi != 0) mNewTaskDensity = dpi;
+        final int wanted = dpi == 0 ? Configuration.DENSITY_DPI_UNDEFINED : dpi;
         final Configuration requested = task.getRequestedOverrideConfiguration();
         if (requested.densityDpi == wanted) return;
         final Configuration changed = new Configuration(requested);

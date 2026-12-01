@@ -426,9 +426,9 @@ fn dispatch_event(
                         object.0
                     );
                 }
-            } else if let Err(error) = coordinator.queue_new_task_density(object, dpi) {
-                // On the bootstrap display: the density tasks are created at.
-                eprintln!("Droidloom deferred the density of new tasks: {error}");
+            } else if let Err(error) = coordinator.queue_display_density(object, dpi) {
+                // On the bootstrap display: Android's display density.
+                eprintln!("Droidloom deferred the display density: {error}");
             }
         }
         AppliedDenialEvent::KeyboardInset { height } => {
