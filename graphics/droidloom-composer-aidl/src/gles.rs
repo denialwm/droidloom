@@ -315,11 +315,9 @@ impl LayerCompositor {
             glUniform1i(self.texture_uniform, 0);
         }
 
-        // SurfaceFlinger continues to describe layer geometry in the display
-        // space announced at hotplug even after Denial resizes the containing
-        // native window and supplies a differently sized render target. Map
-        // that stable Android space over the complete current target instead
-        // of interpreting Android coordinates as target pixels.
+        // SurfaceFlinger describes layer geometry in the display space of the
+        // latest configure. Map that space over the complete current target
+        // instead of interpreting Android coordinates as target pixels.
         let (display_width, display_height) = display_extent;
         if display_width == 0 || display_height == 0 {
             return Err(GlesError("invalid Android display extent"));

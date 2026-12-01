@@ -486,7 +486,7 @@ impl DenialPresentationSink {
             ..
         } = &event
         {
-            pin_android_display_extent(&mut task.android_display_extent, *width, *height)?;
+            set_android_display_extent(&mut task.android_display_extent, *width, *height)?;
             task.target_demand.configure(*serial);
         }
         if let DenialMessage::BufferReleased { frame, buffer, .. } = message {
@@ -1181,9 +1181,9 @@ struct TaskChannel {
     surfaceflinger_present_fence: Option<std::os::fd::OwnedFd>,
     /// Dedicated completion timeline and last point for frames without GPU work.
     headless_completion: Option<(AndroidTaskTimelines, u64)>,
-    /// SurfaceFlinger display space pinned by the first hotplug configure.
-    /// Denial may resize or scale the target independently, while Android
-    /// layer frames remain in this stable coordinate space.
+    /// SurfaceFlinger's display space: the latest configure's size. A
+    /// configure that changes the size re-announces the display, and
+    /// SurfaceFlinger then lays its layers out in the new space.
     android_display_extent: Option<(u32, u32)>,
     /// Latest geometry generation and its one outstanding allocation request.
     target_demand: RenderTargetDemand,
@@ -1234,7 +1234,7 @@ fn task_object(message: &DenialMessage) -> Option<TaskObjectId> {
     }
 }
 
-fn pin_android_display_extent(
+fn set_android_display_extent(
     extent: &mut Option<(u32, u32)>,
     width: u32,
     height: u32,
@@ -1244,26 +1244,26 @@ fn pin_android_display_extent(
             "invalid Android display extent".to_owned(),
         ));
     }
-    extent.get_or_insert((width, height));
+    *extent = Some((width, height));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::pin_android_display_extent;
+    use super::set_android_display_extent;
 
     #[test]
-    fn android_display_extent_remains_the_hotplug_size() {
+    fn android_display_extent_follows_a_rotated_host() {
         let mut extent = None;
-        pin_android_display_extent(&mut extent, 480, 800).expect("initial configure");
-        pin_android_display_extent(&mut extent, 1264, 2684).expect("host-scale configure");
-        assert_eq!(extent, Some((480, 800)));
+        set_android_display_extent(&mut extent, 1920, 1200).expect("initial configure");
+        set_android_display_extent(&mut extent, 1200, 1920).expect("rotated configure");
+        assert_eq!(extent, Some((1200, 1920)));
     }
 
     #[test]
     fn android_display_extent_rejects_empty_configures() {
         let mut extent = None;
-        assert!(pin_android_display_extent(&mut extent, 0, 800).is_err());
+        assert!(set_android_display_extent(&mut extent, 0, 800).is_err());
         assert_eq!(extent, None);
     }
 }
