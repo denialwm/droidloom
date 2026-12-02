@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.droidloom.pacingprobe"
+    android:versionCode="1"
+    android:versionName="1">
+  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+  <uses-feature android:name="android.hardware.vulkan.level" android:version="0" android:required="true" />
+  <application
+      android:label="Pacing probe"
+      android:hasCode="false"
+      android:extractNativeLibs="true">
+    <activity
+        android:name="android.app.NativeActivity"
+        android:exported="true"
+        android:launchMode="singleTask"
+        android:screenOrientation="sensorLandscape"
+        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+      <meta-data android:name="android.app.lib_name" android:value="pacingprobe" />
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Build the pacing probe APK (arm64) with the Android SDK and NDK in the
+# Flutter engine fork. Prints the APK's path.
+#
+#   build            ->  ~/.cache/droidloom/pacing-probe/pacing-probe.apk
+#
+# Install with `droidloomctl install APK` on the phone.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+sdk=${ANDROID_SDK:-/mnt/exty/denial-flutter-fork-3.44.7/engine/src/flutter/third_party/android_tools/sdk}
+ndk=$(ls -d "$sdk"/ndk/* | sort -V | tail -1)
+tools="$sdk/build-tools/$(ls "$sdk/build-tools" | sort -V | tail -1)"
+jar="$sdk/platforms/android-34/android.jar"
+cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang"
+glslc="$ndk/shader-tools/linux-x86_64/glslc"
+glue="$ndk/sources/android/native_app_glue"
+out=${PACING_PROBE_OUT:-$HOME/.cache/droidloom/pacing-probe}
+
+rm -rf "$out/gen" "$out/apk"
+mkdir -p "$out/gen" "$out/apk/lib/arm64-v8a"
+for s in vert frag; do
+  "$glslc" -O -mfmt=c -o "$out/gen/probe.$s.inc" "$here/shaders/probe.$s"
+done
+"$cc" -O2 -Wall -Wextra -Wno-unused-parameter -shared -fPIC \
+  -I"$glue" -I"$out/gen" -u ANativeActivity_onCreate \
+  -o "$out/apk/lib/arm64-v8a/libpacingprobe.so" \
+  "$here/src/main.c" "$glue/android_native_app_glue.c" \
+  -landroid -lnativewindow -llog -lvulkan
+
+"$tools/aapt2" link -o "$out/unsigned.apk" --manifest "$here/AndroidManifest.xml" -I "$jar"
+(cd "$out/apk" && zip -qr "$out/unsigned.apk" lib)
+"$tools/zipalign" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
+key="$out/debug.keystore"
+[ -f "$key" ] || keytool -genkeypair -keystore "$key" -storepass android -keypass android \
+  -alias probe -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=pacing probe" >/dev/null 2>&1
+"$tools/apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android \
+  --out "$out/pacing-probe.apk" "$out/aligned.apk"
+rm -f "$out/unsigned.apk" "$out/aligned.apk" "$out/pacing-probe.apk.idsig"
+echo "$out/pacing-probe.apk"
