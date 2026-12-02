@@ -142,6 +142,16 @@ Host to app:
 - `Revoked` (0x8002): the lane of this generation ended. The presenter shuts
   the socket for reading first and hands back every frame still in it, so a
   frame the app sends later fails and goes through SF.
+- `Vsync` (0x8003): a frame grant the lane's task was offered: latch,
+  presentation target and refresh period, `CLOCK_MONOTONIC` nanoseconds. Sent
+  for 250 ms after the lane's last frame. It is the app's vsync
+  ([architecture](architecture.md#vsync), patch 0047).
+- `Presented` (0x8004): the display showed a lane frame: frame number, the
+  latch of its grant (zero without one), the presentation time from Denial's
+  feedback, and the refresh period. BBQ puts them in the frame's timestamps
+  ([patch 0048](../android/surfaceflinger/0048-droidloom-lane-present-times.patch)).
+  A scene that carries lane frames always asks presentation feedback, within
+  the eight a task may have outstanding.
 
 No SF callback wakes BBQ for lane releases, so while a lane is open or the
 host holds its frames, the per-process lane thread reads the release channel
@@ -206,15 +216,19 @@ show when it is retried.
 
 ### What stays with SF
 
-Window-manager transactions, layer geometry, input window information,
-Choreographer vsync and frame-rate votes are unchanged. Choreographer's vsync
-still comes from SF's `EventThread`, one small wakeup per frame for apps that
-use it. Delivering Denial's grants to the app on the lane as well would remove
-it; that is decided after stage 1 is measured.
+Window-manager transactions, layer geometry, input window information and
+frame-rate votes are unchanged. Choreographer's vsync comes from SF's
+`EventThread` only for apps without a lane: an app with one wakes for Denial's
+grants, which the lane brings it ([architecture](architecture.md#vsync)). SF
+still tells such an app its frame interval, one vsync a second.
 
-Lane frames take no transaction callback, so Android's frame timeline, jank
-statistics, frame timestamps and `dumpsys` frame data go blind for laned
-layers. While a layer has a lane, SF keeps its last latched buffer.
+Lane frames take no transaction callback. Their frame timestamps, which apps
+read through EGL and Vulkan and frame pacing libraries measure, come from the
+host instead: the `Presented` record carries the display's time. SF's own
+frame timeline and jank statistics record no frames at all (patch 0043), and
+HWUI's frame statistics (`dumpsys gfxinfo`), which wait for SF's surface
+statistics, stay blind for laned layers. While a layer has a lane, SF keeps
+its last latched buffer.
 
 Both patches change `libgui`, so the runtime overlays `/system/lib64/libgui.so`
 with SurfaceFlinger. Code in the base image allocates `BLASTBufferQueue` from
@@ -317,7 +331,7 @@ With no frames and no composition, SF is cut down to what Android needs:
   Layer caching was already off.
 
 What remains is the layer tree, input window information, displays,
-Choreographer vsync and frame-rate selection.
+Choreographer vsync for apps without a lane and frame-rate selection.
 
 ## Stage 4: decide on our own SF
 

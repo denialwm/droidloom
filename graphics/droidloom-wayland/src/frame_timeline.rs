@@ -527,13 +527,23 @@ impl Dispatch<OutputTimeline, TaskObjectId> for App {
                 event @ output_timeline::Event::Grant { .. } => {
                     let grant = wire_grant(event)?;
                     let now = monotonic_timestamp_nanos()?;
-                    state
-                        .tasks
-                        .get_mut(object)
-                        .unwrap()
-                        .timeline
-                        .schedule
-                        .offer(grant, now);
+                    let task = state.tasks.get_mut(object).unwrap();
+                    task.timeline.schedule.offer(grant, now);
+                    // The grant is also the vsync of the apps that send this
+                    // task's frames on lanes.
+                    if let Some(stream) = task.layers.as_ref()
+                        && task
+                            .timeline
+                            .next_grant()
+                            .is_some_and(|offered| offered.identity == grant.identity)
+                    {
+                        stream.lanes_vsync(
+                            now,
+                            grant.latch_deadline_ns,
+                            grant.presentation_target_ns,
+                            grant.refresh_period_ns,
+                        );
+                    }
                     state
                         .task_work
                         .mark(*object, readiness::TIMELINE | readiness::RELEASES);

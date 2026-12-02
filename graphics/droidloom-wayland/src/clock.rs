@@ -17,7 +17,7 @@ use super::{
     select_surface_output, wl_output,
 };
 
-const IDLE_NANOS: u64 = 250_000_000;
+pub(super) const IDLE_NANOS: u64 = 250_000_000;
 const AUDIT_NANOS: u64 = 1_000_000_000;
 
 /// User data of the clock subscription.

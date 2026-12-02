@@ -18,6 +18,13 @@ phase and the drift. SF schedules by work durations: apps wake 9.33 ms before
 SF (`debug.sf.late.app.duration`), 15.67 ms during early scheduling. Unset early
 durations follow the late ones (SurfaceFlinger patch 0022).
 
+An app with a frame lane is not on that chain: it wakes for Denial's grant
+itself, one of its frame intervals before the grant's latch (patch 0047):
+16.67 ms for a 60 fps game. The 9.33 ms app duration was sized for HWUI at
+120 Hz and is half a frame to a 60 fps game; nx809j's stock Android gives
+apps 13.67 ms. A whole frame per frame needs no property and follows the
+app's rate.
+
 Options, smallest first:
 
 1. Size the app duration (done). On aston, HWUI's vsync-to-GPU-done time was
@@ -26,7 +33,8 @@ Options, smallest first:
    without waiting for SF vsync. SF renders nothing on that path; Denial paces.
    This removes the extra stage instead of shrinking it.
    Built as the frame lane in [SurfaceFlinger as a shell](surfaceflinger-shell.md),
-   not yet measured.
+   not yet measured. The lane also carries the app's vsync and the frame's
+   presentation time, so neither clocked stage of SF is on a lane frame's way.
 3. Carry Android's expected present time to Denial, so a frame aimed further
    ahead targets the matching grant.
 

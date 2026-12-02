@@ -1,0 +1,95 @@
+Subject: [PATCH] Droidloom: lane frames take the host's presentation time
+
+A frame the host took on a frame lane never reaches SurfaceFlinger, so
+no transaction callback gave the queue its timestamps: the app read no
+presentation time for it through EGL or Vulkan, and frame pacing that
+measures them ran blind. The host now says on the lane when the display
+showed each lane frame. The queue's frame event history takes that time
+as the frame's display present time, the latch of the frame's grant as
+its latch and composition start, and the display's refresh as the
+compositor timing. A frame shown without a grant counts as latched a
+refresh before it showed.
+
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 1441a1c..ce918cb 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -168,6 +168,23 @@ void BLASTBufferItemConsumer::updateFrameTimestamps(
+                                           compositorTiming);
+ }
+ 
++// Droidloom: the host showed a lane frame. SurfaceFlinger never had it, so
++// the frame's timestamps come from the host: its latch for the latch and the
++// start of composition, which the host has none of, and the display's time.
++void BLASTBufferItemConsumer::lanePresented(uint64_t frameNumber, nsecs_t latchTime,
++                                            nsecs_t presentTime, nsecs_t period) {
++    Mutex::Autolock lock(mMutex);
++    if (!mCurrentlyConnected) return;
++    CompositorTiming timing;
++    timing.deadline = latchTime + period;
++    timing.interval = period;
++    timing.presentLatency = presentTime - latchTime;
++    mFrameEventHistory.addLatch(frameNumber, latchTime);
++    mFrameEventHistory.addPreComposition(frameNumber, latchTime);
++    mFrameEventHistory.addPostComposition(frameNumber, FenceTime::NO_FENCE,
++                                          std::make_shared<FenceTime>(presentTime), timing);
++}
++
+ void BLASTBufferItemConsumer::getConnectionEvents(uint64_t frameNumber, bool* needsDisconnect) {
+     bool disconnect = false;
+     Mutex::Autolock lock(mMutex);
+@@ -271,7 +288,9 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+ // frame also goes to the compositor, which composes from its own copy; the
+ // buffer comes back once both have released it.
+ // The host also says on the lane each frame grant of its compositor's, the
+-// vsync of this process while it has the lane (DisplayEventDispatcher.cpp).
++// vsync of this process while it has the lane (DisplayEventDispatcher.cpp),
++// and when the display showed each lane frame, which the frame's timestamps
++// take.
+ // Who still reads a frame sent on the lane: the host, and the compositor when
+ // the frame went there too after the lane ended.
+ struct BBQLaneHold {
+@@ -356,9 +375,10 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
+ // their way there.
+ constexpr uint64_t kLaneBehind = 4;
+ constexpr uint32_t kLaneRevoked = 0x8002;
+-// Host to app: a frame grant (latch, presentation, period). Nanoseconds,
+-// CLOCK_MONOTONIC.
+-constexpr uint32_t kLaneVsync = 0x8003;
++// Host to app: a frame grant (latch, presentation, period), and a lane frame
++// the display showed (frame, its grant's latch or zero, presentation,
++// period). Nanoseconds, CLOCK_MONOTONIC.
++constexpr uint32_t kLaneVsync = 0x8003, kLanePresented = 0x8004;
+ // Acquired-buffer counts of the host's releases: a lane frame shown or refused.
+ constexpr uint32_t kLaneShown = UINT32_MAX, kLaneRefused = UINT32_MAX - 1;
+ 
+@@ -2230,6 +2250,15 @@ void BLASTBufferQueue::readLane(uint64_t token) {
+             gui::droidloom::setLaneVsync(l.token, {at[0], at[1], at[2]});
+             continue;
+         }
++        if (record && n == 48 && word[1] == kLanePresented) {
++            int64_t value[4];
++            memcpy(value, bytes + 16, sizeof(value));
++            const nsecs_t period = value[3] > 0 ? value[3] : CompositorTiming::kDefaultVsyncPeriod;
++            mBufferItemConsumer->lanePresented(static_cast<uint64_t>(value[0]),
++                                               value[1] > 0 ? value[1] : value[2] - period,
++                                               value[2], period);
++            continue;
++        }
+         const bool revoked = record && n == 24 && word[1] == kLaneRevoked;
+         // A revoke of an earlier lane of this queue is stale.
+         if (revoked && word[4] != l.generation) continue;
+diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
+index 7e3daf4..43d3096 100644
+--- a/libs/gui/include/gui/BLASTBufferQueue.h
++++ b/libs/gui/include/gui/BLASTBufferQueue.h
+@@ -58,6 +58,9 @@ public:
+                                CompositorTiming compositorTiming, nsecs_t latchTime,
+                                nsecs_t dequeueReadyTime) EXCLUDES(mMutex);
+     void getConnectionEvents(uint64_t frameNumber, bool* needsDisconnect) EXCLUDES(mMutex);
++    // Droidloom: the host's presentation of a frame it took on a frame lane.
++    void lanePresented(uint64_t frameNumber, nsecs_t latchTime, nsecs_t presentTime,
++                       nsecs_t period) EXCLUDES(mMutex);
+ 
+     void resizeFrameEventHistory(size_t newSize);
+ 

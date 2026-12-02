@@ -8,6 +8,11 @@
 //! transaction still goes to SurfaceFlinger; the app says so on the lane
 //! (`Message::Composed`) and the lane stays open behind it.
 //!
+//! The host also tells the app, on the lane, each frame grant of the
+//! compositor's (`VSYNC`), which paces the app in place of
+//! `SurfaceFlinger`'s vsync, and when the display showed each lane frame
+//! (`PRESENTED`).
+//!
 //! Records are `DLN1`, opcode, payload size and descriptor count, all little
 //! endian, then the payload. The app may only change its own layer's pixels,
 //! which it can already do through SurfaceFlinger.
@@ -59,6 +64,11 @@ pub enum Message {
 /// the app sent on it. The app sends the last frame it sent on the lane
 /// through `SurfaceFlinger` unless a newer one went there.
 pub const REVOKED: u32 = 0x8002;
+/// Host to app: a frame grant of the compositor's, the app's vsync while it
+/// draws on the lane.
+pub const VSYNC: u32 = 0x8003;
+/// Host to app: the display showed a lane frame.
+pub const PRESENTED: u32 = 0x8004;
 /// Acquired-buffer count of a release for a frame the host showed.
 pub const SHOWN: u32 = u32::MAX;
 /// Acquired-buffer count of a release for a frame the host never showed: the
@@ -173,6 +183,27 @@ pub fn revoked(generation: u32) -> Vec<u8> {
     let mut bytes = header(REVOKED, 8, 0);
     bytes.extend_from_slice(&generation.to_le_bytes());
     bytes.extend_from_slice(&0_u32.to_le_bytes());
+    bytes
+}
+
+/// A frame grant: `CLOCK_MONOTONIC` times by which a frame must reach the
+/// compositor and at which the display then shows it, and the refresh period.
+pub fn vsync(latch_ns: u64, present_ns: u64, period_ns: u64) -> Vec<u8> {
+    let mut bytes = header(VSYNC, 24, 0);
+    for value in [latch_ns, present_ns, period_ns] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// The display showed `frame` at `present_ns`, at a refresh of `period_ns`
+/// (zero when the compositor did not say). `latch_ns` is the latch of the
+/// frame's grant, zero for a frame shown without one.
+pub fn presented(frame: u64, latch_ns: u64, present_ns: u64, period_ns: u64) -> Vec<u8> {
+    let mut bytes = header(PRESENTED, 32, 0);
+    for value in [frame, latch_ns, present_ns, period_ns] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
     bytes
 }
 
@@ -361,5 +392,29 @@ mod tests {
         let revoked = revoked(3);
         assert_eq!(read_u32(&revoked, 4).unwrap(), REVOKED);
         assert_eq!(read_u32(&revoked, 16).unwrap(), 3);
+    }
+
+    #[test]
+    fn host_timing_records_carry_whole_nanoseconds() {
+        let vsync = vsync(5_000_000_000, 5_016_666_667, 16_666_667);
+        assert_eq!(vsync.len(), 40);
+        assert_eq!(
+            [read_u32(&vsync, 4).unwrap(), read_u32(&vsync, 8).unwrap()],
+            [VSYNC, 24]
+        );
+        assert_eq!(read_u64(&vsync, 16).unwrap(), 5_000_000_000);
+        assert_eq!(read_u64(&vsync, 24).unwrap(), 5_016_666_667);
+        assert_eq!(read_u64(&vsync, 32).unwrap(), 16_666_667);
+        let presented = presented(42, 5_000_000_000, 5_016_700_000, 16_666_667);
+        assert_eq!(presented.len(), 48);
+        assert_eq!(
+            [
+                read_u32(&presented, 4).unwrap(),
+                read_u32(&presented, 8).unwrap()
+            ],
+            [PRESENTED, 32]
+        );
+        assert_eq!(read_u64(&presented, 16).unwrap(), 42);
+        assert_eq!(read_u64(&presented, 32).unwrap(), 5_016_700_000);
     }
 }

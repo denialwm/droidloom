@@ -1,0 +1,404 @@
+Subject: [PATCH] Droidloom: the host's frame grants are a lane app's vsync
+
+An app's Choreographer woke for SurfaceFlinger's vsync, which is the
+host compositor's frame grant after Composer, SurfaceFlinger's vsync
+predictor and EventThread. For an app that sends its frames to the host
+on a frame lane, none of them is on the frame's way. The host now sends
+each grant down the lane, and a display event dispatcher with a looper
+wakes its client by a timer of its own, one of the client's frame
+intervals before the latch of the first grant the client can still
+make: a whole frame to make each frame, as on a display of its own.
+SurfaceFlinger's app duration is sized for UI work at the highest
+refresh and stays with SurfaceFlinger's vsync. Latches after the newest
+grant's are taken from its grid.
+
+SurfaceFlinger's vsync paces the client until the first grant and once
+the grants stop, 250 ms after the app's last lane frame. Once a second
+the dispatcher still asks SurfaceFlinger one vsync, which the client
+does not see, to learn the frame interval SurfaceFlinger gives the app.
+A client of SurfaceFlinger's own vsync source and a dispatcher without
+a looper keep SurfaceFlinger's vsync. The wakes carry no vsync ID:
+SurfaceFlinger shows a frame without one as soon as it comes.
+
+The dispatcher's state lives beside it, as a queue's lane does: code in
+the base image allocates dispatchers with the unpatched layout.
+
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 6a7aaf5..1441a1c 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -270,6 +270,8 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+ // lane frame, that
+ // frame also goes to the compositor, which composes from its own copy; the
+ // buffer comes back once both have released it.
++// The host also says on the lane each frame grant of its compositor's, the
++// vsync of this process while it has the lane (DisplayEventDispatcher.cpp).
+ // Who still reads a frame sent on the lane: the host, and the compositor when
+ // the frame went there too after the lane ended.
+ struct BBQLaneHold {
+@@ -354,6 +356,9 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
+ // their way there.
+ constexpr uint64_t kLaneBehind = 4;
+ constexpr uint32_t kLaneRevoked = 0x8002;
++// Host to app: a frame grant (latch, presentation, period). Nanoseconds,
++// CLOCK_MONOTONIC.
++constexpr uint32_t kLaneVsync = 0x8003;
+ // Acquired-buffer counts of the host's releases: a lane frame shown or refused.
+ constexpr uint32_t kLaneShown = UINT32_MAX, kLaneRefused = UINT32_MAX - 1;
+ 
+@@ -2097,6 +2102,7 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+     l.composed = 0;
+     l.bypass = nullptr;
+     LaneWatcher::get().remove(l.fd.get(), l.token);
++    gui::droidloom::endLaneVsync(l.token);
+     l.fd.reset();
+     l.token = 0;
+     l.started = false;
+@@ -2217,7 +2223,14 @@ void BLASTBufferQueue::readLane(uint64_t token) {
+         if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+         uint32_t word[5] = {};
+         if (n >= 20) memcpy(word, bytes, sizeof(word));
+-        const bool revoked = n == 24 && memcmp(bytes, "DLN1", 4) == 0 && word[1] == kLaneRevoked;
++        const bool record = n >= 20 && memcmp(bytes, "DLN1", 4) == 0;
++        if (record && n == 40 && word[1] == kLaneVsync) {
++            nsecs_t at[3];
++            memcpy(at, bytes + 16, sizeof(at));
++            gui::droidloom::setLaneVsync(l.token, {at[0], at[1], at[2]});
++            continue;
++        }
++        const bool revoked = record && n == 24 && word[1] == kLaneRevoked;
+         // A revoke of an earlier lane of this queue is stale.
+         if (revoked && word[4] != l.generation) continue;
+         if (n > 0 && !revoked) BQA_LOGE("frame lane: unexpected host record");
+diff --git a/libs/gui/DisplayEventDispatcher.cpp b/libs/gui/DisplayEventDispatcher.cpp
+index 0ae192a..c426023 100644
+--- a/libs/gui/DisplayEventDispatcher.cpp
++++ b/libs/gui/DisplayEventDispatcher.cpp
+@@ -17,11 +17,21 @@
+ #define LOG_TAG "DisplayEventDispatcher"
+ #define ATRACE_TAG ATRACE_TAG_GRAPHICS
+ 
++#include <sys/timerfd.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <atomic>
+ #include <cinttypes>
+ #include <cstdint>
++#include <mutex>
++#include <unordered_map>
+ 
++#include <android-base/thread_annotations.h>
++#include <android-base/unique_fd.h>
+ #include <gui/DisplayEventDispatcher.h>
+ #include <gui/DisplayEventReceiver.h>
++#include <private/gui/DroidloomFrameLane.h>
+ #include <utils/Log.h>
+ #include <utils/Looper.h>
+ #include <utils/Timers.h>
+@@ -39,6 +49,74 @@ static const size_t EVENT_BUFFER_SIZE = 100;
+ 
+ static constexpr nsecs_t WAITING_FOR_VSYNC_TIMEOUT = ms2ns(300);
+ 
++// Droidloom: lane vsync.
++//
++// While the process has a frame lane, the host sends it each frame grant of
++// its compositor's (BLASTBufferQueue::readLane). A dispatcher with a looper
++// then wakes its client by a timer of its own, one of the client's frame
++// intervals before the latch of the first grant the client can still make: the wake
++// SurfaceFlinger's vsync gives it, without Composer, the vsync predictor and
++// EventThread between the grant and the client. SurfaceFlinger's vsync paces
++// the client until the first grant and once the grants stop, and still says
++// at which rate the client runs.
++namespace {
++
++std::mutex gLaneMutex;
++// Whether a lane ever brought a grant: all a process without lanes pays.
++std::atomic<bool> gLaneVsyncSeen{false};
++uint64_t gLaneVsyncSource GUARDED_BY(gLaneMutex) = 0;
++gui::droidloom::LaneVsync gLaneVsync GUARDED_BY(gLaneMutex);
++
++// The next grant is a period late: the host stopped sending them.
++bool laneVsyncFresh(nsecs_t now) REQUIRES(gLaneMutex) {
++    return gLaneVsync.period > 0 && now < gLaneVsync.latch + gLaneVsync.period;
++}
++
++constexpr nsecs_t kLaneRateCheck = s2ns(1);
++
++struct LaneTimer {
++    // A dispatcher may die undisposed and another take its address.
++    wp<DisplayEventDispatcher> owner;
++    base::unique_fd fd;
++    // What SurfaceFlinger's last vsync said: the client's frame interval,
++    // zero until one came and for a client of SurfaceFlinger's own vsync
++    // source, which stays there.
++    nsecs_t frameInterval = 0;
++    PhysicalDisplayId displayId;
++    // When SurfaceFlinger last said that or was asked a vsync only to say
++    // it, and whether that answer is still to come.
++    nsecs_t rateChecked = 0;
++    bool rateAnswerDue = false;
++    // The last wake delivered, and the armed one: zero for none.
++    nsecs_t lastWake = 0;
++    nsecs_t wake = 0;
++    nsecs_t latch = 0;
++    nsecs_t present = 0;
++    nsecs_t interval = 0;
++};
++std::unordered_map<const DisplayEventDispatcher*, LaneTimer> gLaneTimers GUARDED_BY(gLaneMutex);
++
++} // namespace
++
++namespace gui::droidloom {
++
++void setLaneVsync(uint64_t lane, const LaneVsync& vsync) {
++    if (vsync.period <= 0 || vsync.latch <= 0 || vsync.present < vsync.latch) return;
++    std::lock_guard lock(gLaneMutex);
++    // Two lanes may be on outputs with different refreshes.
++    if (lane != gLaneVsyncSource && laneVsyncFresh(systemTime(SYSTEM_TIME_MONOTONIC))) return;
++    gLaneVsyncSource = lane;
++    gLaneVsync = vsync;
++    gLaneVsyncSeen.store(true, std::memory_order_relaxed);
++}
++
++void endLaneVsync(uint64_t lane) {
++    std::lock_guard lock(gLaneMutex);
++    if (lane == gLaneVsyncSource) gLaneVsync = {};
++}
++
++} // namespace gui::droidloom
++
+ DisplayEventDispatcher::DisplayEventDispatcher(const sp<Looper>& looper,
+                                                EventRegistrationFlags eventRegistration,
+                                                const sp<IBinder>& layerHandle)
+@@ -74,6 +152,134 @@ void DisplayEventDispatcher::dispose() {
+     if (!mReceiver.initCheck() && mLooper != nullptr) {
+         mLooper->removeFd(mReceiver.getFd());
+     }
++
++    if (gLaneVsyncSeen.load(std::memory_order_relaxed)) {
++        std::lock_guard lock(gLaneMutex);
++        if (const auto it = gLaneTimers.find(this); it != gLaneTimers.end()) {
++            if (it->second.fd.ok() && mLooper != nullptr) mLooper->removeFd(it->second.fd.get());
++            gLaneTimers.erase(it);
++        }
++    }
++}
++
++// Arms the wake for the client's next frame from the newest grant. False
++// leaves the frame to SurfaceFlinger's vsync.
++bool DisplayEventDispatcher::scheduleLaneVsync() {
++    if (mLooper == nullptr || !gLaneVsyncSeen.load(std::memory_order_relaxed)) return false;
++
++    const nsecs_t now = systemTime(SYSTEM_TIME_MONOTONIC);
++    {
++        std::lock_guard lock(gLaneMutex);
++        LaneTimer& timer = gLaneTimers[this];
++        if (timer.owner.promote() == nullptr) {
++            timer = LaneTimer{.owner = wp<DisplayEventDispatcher>::fromExisting(this)};
++        }
++        // A wake the client did not wait for is void.
++        timer.wake = 0;
++        if (!laneVsyncFresh(now) || timer.frameInterval <= 0) return false;
++
++        // The client runs at the lane's refresh, or at the whole number of
++        // refreshes nearest the interval SurfaceFlinger gives it.
++        const nsecs_t period = gLaneVsync.period;
++        const nsecs_t interval =
++                std::max<nsecs_t>(1, (timer.frameInterval + period / 2) / period) * period;
++        // The client gets one whole frame interval to make a frame, as on a
++        // display of its own: SurfaceFlinger's app duration is sized for UI
++        // work at the highest refresh, not for a game's frame.
++        //
++        // The first latch the client can make with that interval, a
++        // frame after its last wake and never before the newest grant's: the
++        // host gives a frame no earlier grant. Later latches than that
++        // grant's are on its grid, where the grants to come will be. A grant
++        // that moves the grid, as the host does when the lane's buffer enters
++        // or leaves a direct plane, moves the wake after this one.
++        const nsecs_t earliest =
++                std::max(now, timer.lastWake + interval - period / 2) + interval;
++        const nsecs_t ahead =
++                std::max<nsecs_t>(0, earliest - gLaneVsync.latch + period - 1) / period;
++        const nsecs_t latch = gLaneVsync.latch + ahead * period;
++        const nsecs_t wake = latch - interval;
++
++        if (!timer.fd.ok()) {
++            timer.fd.reset(timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC));
++            if (!timer.fd.ok() ||
++                mLooper->addFd(timer.fd.get(), 0, Looper::EVENT_INPUT,
++                               sp<DisplayEventDispatcher>::fromExisting(this), nullptr) < 0) {
++                timer.fd.reset();
++                return false;
++            }
++        }
++        const itimerspec at = {.it_interval = {},
++                               .it_value = {.tv_sec = static_cast<time_t>(wake / s2ns(1)),
++                                            .tv_nsec = static_cast<long>(wake % s2ns(1))}};
++        if (timerfd_settime(timer.fd.get(), TFD_TIMER_ABSTIME, &at, nullptr) != 0) return false;
++        timer.wake = wake;
++        timer.latch = latch;
++        timer.present = gLaneVsync.present + ahead * period;
++        timer.interval = interval;
++
++        if (now - timer.rateChecked < kLaneRateCheck) return true;
++        timer.rateChecked = now;
++        timer.rateAnswerDue = true;
++    }
++    mReceiver.requestNextVsync();
++    return true;
++}
++
++// The looper's callback for a descriptor other than the receiver's: the lane
++// timer, when it is this dispatcher's.
++bool DisplayEventDispatcher::laneWake(int fd) {
++    nsecs_t wake;
++    PhysicalDisplayId displayId;
++    VsyncEventData vsyncEventData = {};
++    {
++        std::lock_guard lock(gLaneMutex);
++        const auto it = gLaneTimers.find(this);
++        if (it == gLaneTimers.end() || it->second.fd.get() != fd) return false;
++        LaneTimer& timer = it->second;
++        uint64_t expirations;
++        (void)TEMP_FAILURE_RETRY(read(fd, &expirations, sizeof(expirations)));
++        wake = std::exchange(timer.wake, 0);
++        if (wake == 0 || !mWaitingForVsync) return true;
++        timer.lastWake = wake;
++        displayId = timer.displayId;
++        // SurfaceFlinger gave these frames no vsync ID: it shows what comes
++        // of them through it at once, as it shows any frame without one.
++        vsyncEventData.frameInterval = timer.interval;
++        vsyncEventData.frameTimelinesLength = VsyncEventData::kFrameTimelinesCapacity;
++        for (int64_t i = 0; i < VsyncEventData::kFrameTimelinesCapacity; i++) {
++            vsyncEventData.frameTimelines[i] =
++                    {.vsyncId = gui::FrameTimelineInfo::INVALID_VSYNC_ID,
++                     .deadlineTimestamp = timer.latch + i * timer.interval,
++                     .expectedPresentationTime = timer.present + i * timer.interval};
++        }
++    }
++    mWaitingForVsync = false;
++    dispatchVsync(wake, displayId, ++mLastVsyncCount, vsyncEventData);
++    return true;
++}
++
++// A vsync of SurfaceFlinger's came. False when the client must not see it:
++// its frame has a lane wake, or the vsync only answers a rate check.
++bool DisplayEventDispatcher::compositorVsync(nsecs_t timestamp, PhysicalDisplayId displayId,
++                                             const VsyncEventData& vsyncEventData) {
++    if (!gLaneVsyncSeen.load(std::memory_order_relaxed)) return true;
++    std::lock_guard lock(gLaneMutex);
++    const auto it = gLaneTimers.find(this);
++    if (it == gLaneTimers.end()) return true;
++    LaneTimer& timer = it->second;
++    // SurfaceFlinger's own vsync source leaves no time between a frame's
++    // deadline and its presentation.
++    const auto& preferred = vsyncEventData.frameTimelines[vsyncEventData.preferredFrameTimelineIndex];
++    timer.frameInterval = preferred.deadlineTimestamp < preferred.expectedPresentationTime
++            ? vsyncEventData.frameInterval
++            : 0;
++    timer.displayId = displayId;
++    timer.rateChecked = timestamp;
++    const bool answer = std::exchange(timer.rateAnswerDue, false);
++    if (timer.wake != 0 || (answer && !mWaitingForVsync)) return false;
++    timer.lastWake = timestamp;
++    return true;
+ }
+ 
+ status_t DisplayEventDispatcher::scheduleVsync() {
+@@ -85,11 +291,18 @@ status_t DisplayEventDispatcher::scheduleVsync() {
+         PhysicalDisplayId vsyncDisplayId;
+         uint32_t vsyncCount;
+         VsyncEventData vsyncEventData;
+-        if (processPendingEvents(&vsyncTimestamp, &vsyncDisplayId, &vsyncCount, &vsyncEventData)) {
++        if (processPendingEvents(&vsyncTimestamp, &vsyncDisplayId, &vsyncCount, &vsyncEventData) &&
++            compositorVsync(vsyncTimestamp, vsyncDisplayId, vsyncEventData)) {
+             ALOGE("dispatcher %p ~ last event processed while scheduling was for %" PRId64 "", this,
+                   ns2ms(static_cast<nsecs_t>(vsyncTimestamp)));
+         }
+ 
++        if (scheduleLaneVsync()) {
++            mWaitingForVsync = true;
++            mLastScheduleVsyncTime = systemTime(SYSTEM_TIME_MONOTONIC);
++            return OK;
++        }
++
+         status_t status = mReceiver.requestNextVsync();
+         if (status) {
+             ALOGW("Failed to request next vsync, status=%d", status);
+@@ -110,7 +323,11 @@ int DisplayEventDispatcher::getFd() const {
+     return mReceiver.getFd();
+ }
+ 
+-int DisplayEventDispatcher::handleEvent(int, int events, void*) {
++int DisplayEventDispatcher::handleEvent(int fd, int events, void*) {
++    if (fd >= 0 && fd != mReceiver.getFd() && laneWake(fd)) {
++        return 1; // keep the callback
++    }
++
+     if (events & (Looper::EVENT_ERROR | Looper::EVENT_HANGUP)) {
+         ALOGE("Display event receiver pipe was closed or an error occurred.  "
+               "events=0x%x",
+@@ -130,7 +347,8 @@ int DisplayEventDispatcher::handleEvent(int, int events, void*) {
+     PhysicalDisplayId vsyncDisplayId;
+     uint32_t vsyncCount;
+     VsyncEventData vsyncEventData;
+-    if (processPendingEvents(&vsyncTimestamp, &vsyncDisplayId, &vsyncCount, &vsyncEventData)) {
++    if (processPendingEvents(&vsyncTimestamp, &vsyncDisplayId, &vsyncCount, &vsyncEventData) &&
++        compositorVsync(vsyncTimestamp, vsyncDisplayId, vsyncEventData)) {
+         ALOGV("dispatcher %p ~ Vsync pulse: timestamp=%" PRId64
+               ", displayId=%s, count=%d, vsyncId=%" PRId64,
+               this, ns2ms(vsyncTimestamp), to_string(vsyncDisplayId).c_str(), vsyncCount,
+diff --git a/libs/gui/include/gui/DisplayEventDispatcher.h b/libs/gui/include/gui/DisplayEventDispatcher.h
+index 8adaa5d..822ffa3 100644
+--- a/libs/gui/include/gui/DisplayEventDispatcher.h
++++ b/libs/gui/include/gui/DisplayEventDispatcher.h
+@@ -77,5 +77,14 @@ private:
+ 
+     void populateFrameTimelines(const DisplayEventReceiver::Event& event,
+                                 VsyncEventData* outVsyncEventData) const;
++
++    // Droidloom: vsync from the host's frame grants while the process has a
++    // frame lane; see "Lane vsync" in DisplayEventDispatcher.cpp. Its state
++    // lives beside the dispatcher: platform code built against the unpatched
++    // header allocates dispatchers, so their layout stays as it was.
++    bool scheduleLaneVsync();
++    bool laneWake(int fd);
++    bool compositorVsync(nsecs_t timestamp, PhysicalDisplayId displayId,
++                         const VsyncEventData& vsyncEventData);
+ };
+ } // namespace android
+diff --git a/libs/gui/include/private/gui/DroidloomFrameLane.h b/libs/gui/include/private/gui/DroidloomFrameLane.h
+index 0b1699c..02ee157 100644
+--- a/libs/gui/include/private/gui/DroidloomFrameLane.h
++++ b/libs/gui/include/private/gui/DroidloomFrameLane.h
+@@ -4,6 +4,8 @@
+ #include <android-base/unique_fd.h>
+ #include <gui/BufferReleaseChannel.h>
+ 
++#include <utils/Timers.h>
++
+ #include <cstdint>
+ #include <optional>
+ 
+@@ -31,4 +33,20 @@ status_t writeLaneGrant(const BufferReleaseChannel::ProducerEndpoint& channel, i
+ // unread one.
+ std::optional<LaneGrant> takeLaneGrant(const BufferReleaseChannel::ConsumerEndpoint& channel);
+ 
++// A frame grant of the host compositor's, as a lane brings it: a frame that
++// reaches the host by `latch` shows at `present`; `period` is the display's
++// refresh. All CLOCK_MONOTONIC nanoseconds.
++struct LaneVsync {
++    nsecs_t latch = 0;
++    nsecs_t present = 0;
++    nsecs_t period = 0;
++};
++
++// The grants are the vsync of a process with a lane: its display event
++// dispatchers wake for them, without SurfaceFlinger (DisplayEventDispatcher.cpp).
++// `lane` names the lane that read the grant; the process follows one lane
++// while that lane's grants come.
++void setLaneVsync(uint64_t lane, const LaneVsync& vsync);
++void endLaneVsync(uint64_t lane);
++
+ } // namespace android::gui::droidloom

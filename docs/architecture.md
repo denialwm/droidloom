@@ -473,7 +473,36 @@ display takes, and forwards each grant to Composer (`FrameGrant`, protocol
 as a vsync, moved early by SurfaceFlinger's 1 ms phase offset plus a 2 ms
 budget. SurfaceFlinger's predictor fits Denial's phase-locked grid, and its
 frame wakes 2 ms before Denial latches, so it is targeted at that latch.
-Grants for other periods are not delivered.
+Grants for other periods are not delivered. An app wakes
+`debug.sf.late.app.duration` (9.33 ms) before SurfaceFlinger does.
+
+An app that sends its frames on a [frame lane](surfaceflinger-shell.md) takes
+its vsync from the grants themselves, which is the one clock between Denial
+and that app: Composer, SurfaceFlinger's predictor and `EventThread` are not
+on the way. The presenter sends each grant its task is offered down the
+task's lanes, for 250 ms after a lane's last frame. In the app, the display
+event dispatcher behind `Choreographer` (Java and NDK, any thread with a
+looper) arms a timer of its own for one of its client's frame intervals
+before the latch of the first grant the client can still make, a frame after
+its last wake: a whole frame to make each frame, as on a display of its own.
+`debug.sf.late.app.duration` stays with SurfaceFlinger's vsync. A latch after the newest grant's is taken from that grant's grid, as at
+120 Hz and above the grant for it comes later than the wake. The wake follows
+whatever latch the grant names: when Denial latches the task's buffer late
+for a direct plane, the app wakes that much later, and a change of the rule
+moves the wakes after the one already armed. SurfaceFlinger's vsync paces the app
+until the first grant and once they stop, and once a second the dispatcher
+still asks it one vsync, which the app does not see, for the frame interval
+SurfaceFlinger gives the app; the app runs at the whole number of the lane's
+refreshes nearest that interval. These wakes carry no vsync ID, so a frame
+the app sends through SurfaceFlinger meanwhile is shown as soon as it comes.
+HWUI's render thread and `Choreographer.getSfInstance()` stay on
+SurfaceFlinger's vsync
+([patch 0047](../android/surfaceflinger/0047-droidloom-lane-vsync.patch)).
+
+When Denial moves a grant's latch, for a buffer that enters or leaves a direct
+plane, the vsync Composer reports moves with it and can lie in the future.
+SurfaceFlinger's predictor takes samples off its grid only once its own are
+200 ms old, so its frames and the apps it paces keep the old phase that long.
 
 Every timeline subscription is armed only while Android draws. After 250 ms
 without a frame the presenter disarms them all at once; Denial, the presenter,

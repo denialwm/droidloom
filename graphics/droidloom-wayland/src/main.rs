@@ -3218,6 +3218,17 @@ impl PresentationTimeHandler for App {
             let observed = task.scene_feedback.swap_remove(index);
             if let Ok(display_ns) = presentation_timestamp_nanos(time.tv_sec, time.tv_nsec) {
                 for &(layer, frame, arrived_ns) in &observed.lane_frames {
+                    if time.clk_id == libc::CLOCK_MONOTONIC as u32
+                        && let Some(stream) = task.layers.as_ref()
+                    {
+                        stream.lane_presented(
+                            layer,
+                            frame,
+                            observed.latch_ns,
+                            display_ns,
+                            u64::from(refresh),
+                        );
+                    }
                     droidloom_syncobj::frame_trace::presentation(
                         "lane_frame_presented",
                         object.0,

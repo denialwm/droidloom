@@ -657,6 +657,42 @@ enum Submitted {
     Rejected,
 }
 impl Stream {
+    /// A frame grant this stream's task was offered: the vsync of every app
+    /// that draws on a lane of it, and of none that has stopped, so a lane's
+    /// socket holds few of them however long its app does not read. One an
+    /// app cannot take now is worthless later.
+    pub(super) fn lanes_vsync(&self, now: u64, latch_ns: u64, present_ns: u64, period_ns: u64) {
+        let record = lane::vsync(latch_ns, present_ns, period_ns);
+        for lane in self.lanes.values() {
+            if lane
+                .cadence
+                .arrived_ns
+                .is_some_and(|arrived| now.saturating_sub(arrived) < crate::clock::IDLE_NANOS)
+            {
+                let _ = lane.socket.send_record(&record, &[]);
+            }
+        }
+    }
+
+    /// The display showed `layer`'s lane frame `frame`: its app's frame
+    /// timestamps take the time, as they take `SurfaceFlinger`'s for the
+    /// frames it presents.
+    pub(super) fn lane_presented(
+        &self,
+        layer: u64,
+        frame: u64,
+        latch_ns: u64,
+        present_ns: u64,
+        period_ns: u64,
+    ) {
+        if let Some(lane) = self.lanes.get(&layer) {
+            let _ = lane.socket.send_record(
+                &lane::presented(frame, latch_ns, present_ns, period_ns),
+                &[],
+            );
+        }
+    }
+
     /// Whether a lane holds its front frame for a later refresh: grants must
     /// go on until it shows.
     pub(super) fn holds_lane_frame(&self) -> bool {
@@ -2479,13 +2515,16 @@ impl App {
         // may be fully occluded, so asking for its feedback could be discarded
         // even while the game is displayed. Never force unchanged children to
         // commit solely for timing, and bound callbacks independently of credits.
+        // A scene with lane frames is observed too: their apps are told when
+        // the display showed them.
         let feedback_layer = if target_grant.is_some()
-            || scene.is_some()
-                && task.scene_feedback.len() < MAX_SCENE_FEEDBACK
-                && self
-                    .endpoint
-                    .as_ref()
-                    .is_some_and(|e| e.scene_presentation())
+            || task.scene_feedback.len() < MAX_SCENE_FEEDBACK
+                && (!stream.lane_frames.is_empty()
+                    || scene.is_some()
+                        && self
+                            .endpoint
+                            .as_ref()
+                            .is_some_and(|e| e.scene_presentation()))
         {
             staged
                 .iter()
