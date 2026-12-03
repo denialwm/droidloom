@@ -376,6 +376,7 @@ pub fn assemble_artifacts(
             "vendor/bin/hw/android.hardware.graphics.composer3-service.droidloom",
             "bin/android.hardware.graphics.composer3-service.droidloom",
         ),
+        ("system/bin/installd", "bin/installd"),
         ("system/framework/services.jar", "framework/services.jar"),
         (
             "system/app/DroidloomIME/DroidloomIME.apk",

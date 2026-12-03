@@ -20,6 +20,7 @@ pub const TARGETS: &[&str] = &[
     "init_second_stage",
     "netd",
     "vold",
+    "installd",
     "libbinder",
     "servicemanager",
     "libmeminfo",
@@ -434,6 +435,10 @@ const PATCHES: &[(&str, &str)] = &[
     (
         "frameworks/native",
         "android/aosp-patches/0023-egl-multifile-cache-value-size.patch",
+    ),
+    (
+        "frameworks/native",
+        "android/aosp-patches/0040-installd-ignore-shared-folders.patch",
     ),
     (
         "",

@@ -54,6 +54,10 @@
       "target": "/system/bin/vold"
     },
     {
+      "source": "/usr/lib/droidloom/current/bin/installd",
+      "target": "/system/bin/installd"
+    },
+    {
       "source": "/usr/lib/droidloom/current/lib64/libbinder.so",
       "target": "/system/lib64/libbinder.so"
     },

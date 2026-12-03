@@ -1,0 +1,25 @@
+Subject: [PATCH] Droidloom: app storage is not a shared host folder
+
+installd maps each disk to one storage mount and keeps the last one listed.
+The shared host folders are mounts below the emulated volume, so uninstall
+cleaned Movies, and the app data stayed on disk.
+
+diff --git a/cmds/installd/InstalldNativeService.cpp b/cmds/installd/InstalldNativeService.cpp
+index 21dbf89..3b4921a 100644
+--- a/cmds/installd/InstalldNativeService.cpp
++++ b/cmds/installd/InstalldNativeService.cpp
+@@ -4239,7 +4239,13 @@ binder::Status InstalldNativeService::invalidateMounts() {
+         if (android::base::GetBoolProperty(kFuseProp, false)) {
+             const std::regex kMntFuseRe =
+                     std::regex(R"(^/mnt/pass_through/(0|[0-9]+/[A-Z0-9]{4}-[A-Z0-9]{4}).*)");
+-            if (std::regex_match(target, kMntFuseRe)) {
++            // Droidloom: the user's host folders are mounted below the emulated
++            // volume, often from the same disk. Only the volume itself holds app
++            // storage; a folder listed here would take its place, and app cleanup
++            // would look for Android/data in it.
++            const std::regex kHostFolderRe =
++                    std::regex(R"(^/mnt/pass_through/[0-9]+/emulated/.+)");
++            if (std::regex_match(target, kMntFuseRe) && !std::regex_match(target, kHostFolderRe)) {
+                 LOG(DEBUG) << "Found storage mount " << source << " at " << target;
+                 mStorageMounts[source] = target;
+             }
