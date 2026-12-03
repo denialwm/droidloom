@@ -580,6 +580,7 @@ impl DenialPresentationSink {
                 reserved: false,
                 busy: false,
                 revoked: false,
+                retired: false,
             },
         );
         Ok(())
@@ -596,6 +597,7 @@ impl DenialPresentationSink {
             .values_mut()
             .find(|task| task.binding.object() == object)
             .ok_or(DenialSinkError::UnknownObject(object))?;
+        retire_pool(&mut task.render_targets, buffer);
         let target = task
             .render_targets
             .get_mut(&buffer)
@@ -614,7 +616,7 @@ impl DenialPresentationSink {
             if !task
                 .render_targets
                 .values()
-                .any(|target| !target.revoked && target.configure_serial == serial)
+                .any(|target| target.selectable(serial))
             {
                 task.target_demand.pool_released(serial);
             }
@@ -646,12 +648,7 @@ impl DenialPresentationSink {
         let target = task
             .render_targets
             .values_mut()
-            .find(|target| {
-                target.configure_serial == newest_serial
-                    && !target.reserved
-                    && !target.busy
-                    && !target.revoked
-            })
+            .find(|target| target.selectable(newest_serial) && !target.reserved && !target.busy)
             .ok_or(DenialSinkError::NoRenderTarget(display))?;
         let plane_fds = target
             .plane_fds
@@ -1081,7 +1078,7 @@ impl DenialPresentationSink {
         let has_pool = task
             .render_targets
             .values()
-            .any(|target| !target.revoked && target.configure_serial == serial);
+            .any(|target| target.selectable(serial));
         if let Some(serial) = task
             .target_demand
             .request(self.lazy_render_targets, has_pool)
@@ -1112,12 +1109,7 @@ impl PresentationSink for DenialPresentationSink {
         let target = task
             .render_targets
             .values_mut()
-            .find(|target| {
-                target.configure_serial == newest_serial
-                    && !target.reserved
-                    && !target.busy
-                    && !target.revoked
-            })
+            .find(|target| target.selectable(newest_serial) && !target.reserved && !target.busy)
             .ok_or(ErrorCode::NoResources)?;
         let plane_fds = target
             .plane_fds
@@ -1199,6 +1191,33 @@ struct HostRenderTarget {
     /// Denial retired this generation while a render or displayed frame still
     /// owned it. The cache entry is removed at the corresponding safe point.
     revoked: bool,
+    /// The host released this target's pool while its frame was displayed. Its
+    /// own revoke follows once a newer frame replaces that one.
+    retired: bool,
+}
+
+impl HostRenderTarget {
+    /// Belongs to the pool composition draws into, busy or not.
+    fn selectable(&self, serial: u32) -> bool {
+        self.configure_serial == serial && !self.revoked && !self.retired
+    }
+}
+
+/// The host releases a pool whole, but revokes a displayed target only once a
+/// newer frame replaces it. The first revoke retires the rest of the pool, so
+/// that the displayed target does not pass for a pool still in use. Its own
+/// late revoke leaves a newer pool of the same configure alone.
+fn retire_pool(targets: &mut BTreeMap<BufferId, HostRenderTarget>, revoked: BufferId) {
+    let Some(serial) = targets
+        .get(&revoked)
+        .filter(|target| !target.retired)
+        .map(|target| target.configure_serial)
+    else {
+        return;
+    };
+    for target in targets.values_mut() {
+        target.retired |= target.configure_serial == serial;
+    }
 }
 
 fn cancel_prepared(
@@ -1250,7 +1269,50 @@ fn set_android_display_extent(
 
 #[cfg(test)]
 mod tests {
-    use super::set_android_display_extent;
+    use std::collections::BTreeMap;
+
+    use droidloom_transport::{BufferId, BufferMetadata, FormatModifier};
+
+    use super::{HostRenderTarget, retire_pool, set_android_display_extent};
+
+    fn target(id: u64, busy: bool) -> (BufferId, HostRenderTarget) {
+        let metadata = BufferMetadata {
+            id: BufferId(id),
+            width: 1,
+            height: 1,
+            format: FormatModifier {
+                fourcc: 0,
+                modifier: 0,
+            },
+            planes: Vec::new(),
+        };
+        let target = HostRenderTarget {
+            configure_serial: 4,
+            metadata,
+            plane_fds: Vec::new(),
+            reserved: false,
+            busy,
+            revoked: false,
+            retired: false,
+        };
+        (BufferId(id), target)
+    }
+
+    #[test]
+    fn a_released_pool_leaves_no_target_behind_the_displayed_frame() {
+        let mut targets = BTreeMap::from([target(1, true), target(2, false), target(3, false)]);
+        for idle in [BufferId(2), BufferId(3)] {
+            retire_pool(&mut targets, idle);
+            targets.remove(&idle);
+        }
+        assert!(!targets.values().any(|target| target.selectable(4)));
+
+        // The next composition gets a new pool; the old frame's target goes late.
+        targets.extend([target(5, true), target(6, false)]);
+        retire_pool(&mut targets, BufferId(1));
+        targets.remove(&BufferId(1));
+        assert!(targets.values().all(|target| target.selectable(4)));
+    }
 
     #[test]
     fn android_display_extent_follows_a_rotated_host() {
