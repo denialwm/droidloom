@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::GraphicsBackend;
 
+/// The first NVIDIA driver whose DRM device has timeline sync objects, which
+/// GPU forwarding fences every frame with.
+const NVIDIA: u32 = 555;
+
 /// A GPU with a render node.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostGpu {
@@ -24,7 +28,8 @@ pub struct HostGpu {
     /// PCI address, e.g. `0000:04:00.0`, or for an Adreno or a Mali its
     /// platform device, e.g. `ae01000.display-controller`.
     pub device: String,
-    /// Kernel driver, e.g. `amdgpu`.
+    /// Kernel driver, e.g. `amdgpu`; an NVIDIA driver too old to forward
+    /// carries its version, e.g. `nvidia 550.163.01`.
     pub driver: String,
 }
 
@@ -48,10 +53,13 @@ impl HostGpu {
             let (Ok(device), Ok(driver)) = (std::fs::canonicalize(&device), std::fs::canonicalize(device.join("driver"))) else {
                 continue;
             };
+            let version = std::fs::read_to_string(driver.join("module/version")).unwrap_or_default();
             let (Some(device), Some(driver)) = (device.file_name().and_then(|p| p.to_str()), driver.file_name().and_then(|d| d.to_str())) else {
                 continue;
             };
-            let gpu = Self { render_node: format!("/dev/dri/{name}"), device: device.into(), driver: driver.into() };
+            let major = version.split('.').next().and_then(|major| major.parse::<u32>().ok());
+            let driver = if driver == "nvidia" && major.is_some_and(|major| major < NVIDIA) { format!("nvidia {}", version.trim()) } else { driver.to_owned() };
+            let gpu = Self { render_node: format!("/dev/dri/{name}"), device: device.into(), driver };
             if is_pci_address(device) || matches!(gpu.vendor(), Some(Vendor::Qualcomm | Vendor::Mali)) {
                 gpus.push(gpu);
             }
@@ -214,7 +222,7 @@ impl Graphics {
         };
         let renderer = renderer.ok_or_else(|| format!("no GPU matches {choice}; found: {}", found()))?;
         if renderer.vendor().is_none() {
-            return Err(format!("{renderer} has no Droidloom driver; AMD (amdgpu), Intel (i915, xe), NVIDIA (nvidia), Qualcomm Adreno (msm) and Arm Mali (panthor, panfrost) are supported"));
+            return Err(format!("{renderer} has no Droidloom driver; AMD (amdgpu), Intel (i915, xe), NVIDIA (nvidia {NVIDIA} or newer), Qualcomm Adreno (msm) and Arm Mali (panthor, panfrost) are supported"));
         }
         Ok(if renderer.native() {
             // minigbm has no allocator for panfrost or panthor: a Mali takes
@@ -281,6 +289,28 @@ mod tests {
                 gpu(133, "13000000.gpu", "panthor")
             ]
         );
+    }
+
+    #[test]
+    fn an_nvidia_driver_without_timelines_is_left_alone() {
+        let sys = tempfile::tempdir().unwrap();
+        let driver = sys.path().join("nvidia");
+        let device = sys.path().join("0000:04:00.0");
+        std::fs::create_dir_all(driver.join("module")).unwrap();
+        std::fs::create_dir_all(&device).unwrap();
+        std::os::unix::fs::symlink(&driver, device.join("driver")).unwrap();
+        std::fs::create_dir_all(sys.path().join("drm/renderD128")).unwrap();
+        std::os::unix::fs::symlink(&device, sys.path().join("drm/renderD128/device")).unwrap();
+        let listed = |version: &str| {
+            std::fs::write(driver.join("module/version"), version).unwrap();
+            HostGpu::list(&sys.path().join("drm")).unwrap()
+        };
+        assert_eq!(listed("570.86.16\n"), [gpu(128, "0000:04:00.0", "nvidia")]);
+        let mut old = listed("550.163.01\n");
+        let error = Graphics::resolve(&"04:00.0".parse().unwrap(), &old).unwrap_err();
+        assert!(error.contains("nvidia 550.163.01"), "{error}");
+        old.push(gpu(129, "0000:0a:00.0", "amdgpu"));
+        assert_eq!(Graphics::resolve(&GpuChoice::Auto, &old).unwrap().renderer, old[1]);
     }
 
     #[test]

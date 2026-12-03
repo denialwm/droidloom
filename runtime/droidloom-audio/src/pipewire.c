@@ -189,10 +189,14 @@ int dl_pw_open(uint32_t direction, uint32_t rate, uint32_t channels, uint32_t by
     info.position[0] = channels == 1 ? SPA_AUDIO_CHANNEL_MONO : SPA_AUDIO_CHANNEL_FL;
     if (channels == 2) info.position[1] = SPA_AUDIO_CHANNEL_FR;
     const struct spa_pod *params[] = { spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info) };
+    // Before PipeWire 1.6 the converter takes the buffers first and refuses them
+    // while they have no memory. It reads their address on every cycle, so there
+    // PipeWire allocates and add_buffer() puts the shared memory in its place.
+    enum pw_stream_flags allocate = pw_check_library_version(1, 6, 0) ? PW_STREAM_FLAG_ALLOC_BUFFERS : 0;
     // Refill when a buffer is recycled, before the queue empties. The bounded
     // producer otherwise sleeps until an underrun asks for more data.
     int result = pw_stream_connect(p->stream, direction == 1 ? PW_DIRECTION_OUTPUT : PW_DIRECTION_INPUT,
-        PW_ID_ANY, PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_ALLOC_BUFFERS |
+        PW_ID_ANY, PW_STREAM_FLAG_AUTOCONNECT | allocate |
         PW_STREAM_FLAG_ASYNC | PW_STREAM_FLAG_EARLY_PROCESS | PW_STREAM_FLAG_INACTIVE, params, 1);
     if (result < 0) { dl_pw_destroy(p); return result; }
     result = pw_thread_loop_start(p->loop);
