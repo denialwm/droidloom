@@ -113,6 +113,10 @@ pub fn apex_output_for_product(name: &str, product: &str) -> Option<PathBuf> {
 }
 const PATCHES: &[(&str, &str)] = &[
     (
+        "build/soong",
+        "android/aosp-patches/0041-soong-analysis-memory-limit.patch",
+    ),
+    (
         "build/make",
         "android/aosp-patches/0017-build-hwui-vulkan-unset.patch",
     ),
@@ -1135,6 +1139,9 @@ pub fn build_targets(
         .env("JAVA_HOME", source.join("prebuilts/jdk/jdk21/linux-x86"))
         .env("ALLOW_MISSING_DEPENDENCIES", "true")
         .env("SOONG_INCREMENTAL_ANALYSIS", "false")
+        // Soong's analysis takes 13 GB when nothing stops it; about half of
+        // that is in use.
+        .env("GOMEMLIMIT", "8GiB")
         // Links reuse the LTO backend output of unchanged modules: surfaceflinger
         // relinks in 4 s instead of 30 s. Soong caps the cache at 10 GB.
         .env("USE_THINLTO_CACHE", "true")
@@ -1313,9 +1320,14 @@ fn mirror_directory(source: &Path, destination: &Path) -> Result<()> {
     // Compare contents and timestamp changed copies at projection time instead.
     run(Command::new("rsync")
         .args(["-a", "--checksum", "--no-times", "--delete"])
+        .arg("--delete-excluded")
+        .args(LINUX_ONLY.map(|name| format!("--exclude=/{name}")))
         .arg(format!("{}/", source.display()))
         .arg(destination))
 }
+/// Host programs kept beside Android's graphics code. A source file added to
+/// the Android tree makes Soong analyze all of Android again.
+const LINUX_ONLY: [&str; 2] = ["droidloom-wayland", "droidloom-denial-endpoint"];
 #[cfg(test)]
 mod tests {
     use super::*;

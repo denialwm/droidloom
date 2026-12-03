@@ -1,0 +1,20 @@
+Subject: [PATCH] soong: keep the analysis within GOMEMLIMIT
+
+soong_build starts with an empty environment, so a limit set for the build never
+reached it and the analysis took 13 GB.
+
+--- a/ui/build/soong.go
++++ b/ui/build/soong.go
+@@ -231,6 +231,12 @@
+ 		invocationEnv["GODEBUG"] = "asyncpreemptoff=1"
+ 	}
+ 
++	// soong_build starts with an empty environment. Let Go's collector keep the
++	// analysis within the memory the build may use.
++	if limit := os.Getenv("GOMEMLIMIT"); limit != "" {
++		invocationEnv["GOMEMLIMIT"] = limit
++	}
++
+ 	var allArgs []string
+ 	allArgs = append(allArgs, pb.specificArgs...)
+ 
