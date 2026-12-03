@@ -328,6 +328,14 @@ fn package_layout(
             "90-droidloom-installed.hook",
             "usr/share/libalpm/hooks/90-droidloom-installed.hook",
         ),
+        (
+            "droidloom.menu",
+            "etc/xdg/menus/applications-merged/droidloom.menu",
+        ),
+        (
+            "droidloom.directory",
+            "usr/share/desktop-directories/droidloom.directory",
+        ),
         ("README.md", "usr/share/doc/droidloom/README.md"),
     ] {
         copy(&repo.join("packaging/arch").join(from), &runtime.join(to))?;

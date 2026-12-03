@@ -407,6 +407,9 @@ pub fn reconcile(
     summary.entries_removed += remove_stale(&paths.icons, "png", &live_icons)?;
     let encoded = serde_json::to_vec_pretty(&current)?;
     let _ = write_if_changed(&paths.manifest, &encoded)?;
+    if summary.changed() {
+        refresh_icon_theme(&paths.icons);
+    }
     Ok(summary)
 }
 
@@ -634,7 +637,7 @@ fn with_launch_resolution(desktop: String, resolution: &str) -> String {
 fn desktop_entry(application: &AndroidApplication, user: u32, icon: Option<&str>) -> String {
     let icon = icon.unwrap_or("application-x-executable");
     format!(
-        "[Desktop Entry]\nType=Application\nVersion=1.0\nName={}\nComment=Android application via Droidloom\nTryExec=/usr/bin/droidloomctl\nExec=/usr/bin/droidloomctl launch {} --component {} --user {}\nIcon={}\nTerminal=false\nStartupNotify=true\nStartupWMClass={}\nX-Droidloom-Managed=true\nX-Droidloom-Package={}\nX-Droidloom-Component={}\nX-Droidloom-User={}\n",
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName={}\nComment=Android application via Droidloom\nTryExec=/usr/bin/droidloomctl\nExec=/usr/bin/droidloomctl launch {} --component {} --user {}\nIcon={}\nTerminal=false\nStartupNotify=true\nCategories=X-Droidloom;\nStartupWMClass={}\nX-Droidloom-Managed=true\nX-Droidloom-Package={}\nX-Droidloom-Component={}\nX-Droidloom-User={}\n",
         escape_desktop_value(&application.name),
         application.package,
         application.component,
@@ -681,6 +684,20 @@ fn read_manifest(path: &Path) -> Result<Manifest, CatalogError> {
         return Ok(Manifest::default());
     }
     Ok(manifest)
+}
+
+/// GTK desktops read a theme's icon cache, and look for new icons, only by the
+/// theme folder's own time. Writing into `128x128/apps` leaves that unchanged,
+/// so new icons stayed unseen. Without it they appear at the next login.
+fn refresh_icon_theme(icons: &Path) {
+    let Some(theme) = icons.ancestors().nth(2) else {
+        return;
+    };
+    if let Err(error) = fs::File::open(theme)
+        .and_then(|directory| directory.set_modified(std::time::SystemTime::now()))
+    {
+        eprintln!("droidloom-applications: icon theme not refreshed: {error}");
+    }
 }
 
 fn create_directory(path: &Path) -> Result<(), CatalogError> {
@@ -834,6 +851,18 @@ mod tests {
             root.join("data/icons/hicolor/128x128/apps"),
             root.join("state/droidloom/application-catalog-v1.json"),
         )
+    }
+
+    #[test]
+    fn new_icons_mark_the_icon_theme_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let theme = root.path().join("hicolor");
+        let icons = theme.join("128x128/apps");
+        fs::create_dir_all(&icons).unwrap();
+        let past = std::time::SystemTime::UNIX_EPOCH;
+        fs::File::open(&theme).unwrap().set_modified(past).unwrap();
+        super::refresh_icon_theme(&icons);
+        assert!(fs::metadata(&theme).unwrap().modified().unwrap() > past);
     }
 
     #[test]
