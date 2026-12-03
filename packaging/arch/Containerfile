@@ -6,6 +6,8 @@ RUN ["rustup", "default", "1.93.0"]
 RUN ["chmod", "-R", "a+rX", "/opt/rustup"]
 RUN ["pacman", "-S", "--needed", "--noconfirm", "clang", "glslang"]
 RUN ["pacman", "-Syu", "--needed", "--noconfirm", "libpipewire"]
+# The .deb and .rpm packages are made from the finished pacman packages.
+RUN ["pacman", "-Syu", "--needed", "--noconfirm", "dpkg", "rpm-tools", "createrepo_c"]
 ENV CARGO_HOME=/build/cargo-home
 ENV RUSTUP_TOOLCHAIN=1.93.0
 WORKDIR /source

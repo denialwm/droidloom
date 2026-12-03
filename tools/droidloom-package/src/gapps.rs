@@ -97,7 +97,7 @@ fn gapps_tool(repo: &Path) -> Command {
     command
 }
 
-fn download(url: &str, path: &Path) -> Result<bool> {
+pub(crate) fn download(url: &str, path: &Path) -> Result<bool> {
     let partial = path.with_extension("partial");
     let status = Command::new("curl")
         .args([

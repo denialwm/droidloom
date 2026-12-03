@@ -64,7 +64,7 @@ enum Command {
         #[arg(long, default_value = DEFAULT_CELL_SPEC)]
         spec: PathBuf,
     },
-    /// Update a source installation, or show pacman package-update instructions.
+    /// Update a source installation.
     Update {
         /// Discard updater-owned build outputs before rebuilding.
         #[arg(long)]
@@ -270,7 +270,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Command::Gpu { .. } => unreachable!("handled by package setup"),
             Command::Update { clean, build_only } => {
                 if PathBuf::from("/usr/share/droidloom/package.json").is_file() {
-                    return Err("Droidloom is managed by pacman. Install the new package pair with sudo pacman -U, or build it with cargo run --locked -j 1 -p droidloom-package -- build. Sudo is needed only to replace package-owned system files and update pacman's database.".into());
+                    return Err("Droidloom came as a package; your package manager updates it.".into());
                 }
                 let mut command = droidloom_cpu_placement::command("/usr/bin/droidloom-update");
                 if clean {
@@ -528,7 +528,7 @@ fn set_dpi_per_scale(file: &std::path::Path, dpi: u32) -> Result<(), Box<dyn std
 /// GPU choice is package setup's: it rewrites the root-owned configuration.
 fn gpu(choice: Option<&droidloom_supervisor::host_gpu::GpuChoice>) -> Result<(), Box<dyn std::error::Error>> {
     if !PathBuf::from("/usr/share/droidloom/package.json").is_file() {
-        return Err("choosing the GPU needs the pacman package; a source installation reads \"gpu\" from /etc/droidloom/cell.json at droidloomctl update".into());
+        return Err("choosing the GPU needs the installed package; a source installation reads \"gpu\" from /etc/droidloom/cell.json at droidloomctl update".into());
     }
     let mut command = droidloom_cpu_placement::command("/usr/lib/droidloom/droidloom-package-helper");
     command.arg("gpu");
@@ -563,6 +563,12 @@ fn session_lifecycle(
         }
     }
     let mut operation = operation;
+    if operation != "stop"
+        && env::var_os("WAYLAND_DISPLAY").is_none()
+        && env::var_os("XDG_SESSION_TYPE").is_some_and(|session| session == "x11")
+    {
+        return Err("this desktop session uses X11, and Android's windows need Wayland; log out and choose a Wayland session at the login screen".into());
+    }
     if operation != "stop" {
         let runtime =
             PathBuf::from(env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is missing")?);

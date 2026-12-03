@@ -430,6 +430,7 @@ pub fn start_development_cell(
     crate::user_folders::prepare(spec)
         .map_err(|source| io_error("prepare the user's folders for Android", source))?;
     validate_development_inputs(spec)?;
+    load_binder();
     crate::host_storage::open_metadata(&spec.data_dir)
         .map_err(|source| io_error("open Android metadata storage", source))?;
     prepare_host_directories(spec)?;
@@ -605,6 +606,8 @@ fn signal_process(pid: u32, signal: libc::c_int) -> Result<(), DevelopmentError>
     }
 }
 
+/// A user namespace that maps the folders' owner to Android's. The supervisor
+/// writes the maps itself: newuidmap allows only the ids /etc/subuid gives.
 fn start_idmap_namespace(
     spec: &CellSpec,
     shared: &[crate::SharedStorageDirectory],
@@ -614,99 +617,42 @@ fn start_idmap_namespace(
     let Some(first) = shared.first() else {
         return Ok(None);
     };
-    let uid_mapping = format!("{}:{android_uid}:1", spec.host_uid);
-    let gid_mapping = format!("{}:{ANDROID_MEDIA_RW_ID}:1", first.host_gid);
+    let uid_map = format!("{} {android_uid} 1\n", spec.host_uid);
     // Linux checks the creator's fsuid AND fsgid before applying setgid
     // inheritance. MediaProvider's primary GID must therefore be mapped too;
     // the collection's setgid bit still gives files the normal host group.
-    let primary_gid_mapping = format!("{}:{android_uid}:1", spec.subordinate_gids.start);
+    let gid_map = format!(
+        "{} {ANDROID_MEDIA_RW_ID} 1\n{} {android_uid} 1\n",
+        first.host_gid, spec.subordinate_gids.start
+    );
     let parent_pid = unsafe { libc::getpid() };
-    let mut command = droidloom_cpu_placement::command("unshare");
-    command
-        .args(["--user", "--map-users"])
-        .arg(&uid_mapping)
-        .arg("--map-groups")
-        .arg(&gid_mapping)
-        .arg("--map-groups")
-        .arg(&primary_gid_mapping)
-        .args(["sleep", "infinity"]);
+    let mut command = droidloom_cpu_placement::command("sleep");
+    command.arg("infinity");
     unsafe {
         command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                || libc::unshare(libc::CLONE_NEWUSER) != 0
+            {
                 return Err(io::Error::last_os_error());
             }
             if libc::getppid() != parent_pid {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "Droidloom lifecycle owner exited while creating storage idmap",
-                ));
+                return Err(io::Error::from_raw_os_error(libc::EINTR));
             }
             Ok(())
         });
     }
+    // spawn() returns once the child has executed sleep in its new namespace.
     let mut child = command
         .spawn()
         .map_err(|source| io_error("create shared-storage idmap namespace", source))?;
-    if wait_for_idmap_namespace(
-        &mut child,
-        (spec.host_uid, first.host_gid),
-        android_uid,
-        spec.subordinate_gids.start,
-        proc_root,
-    )? {
-        Ok(Some(child))
-    } else {
-        stop_idmap_namespace(&mut child)?;
-        Err(DevelopmentError::InvalidInput(
-            "shared-storage idmap namespace did not become ready".into(),
-        ))
-    }
-}
-
-fn wait_for_idmap_namespace(
-    child: &mut Child,
-    filesystem_owner: (u32, u32),
-    android_uid: u32,
-    primary_host_gid: u32,
-    proc_root: &Path,
-) -> Result<bool, DevelopmentError> {
     let proc = proc_root.join(child.id().to_string());
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|source| io_error("poll shared-storage idmap namespace", source))?
-        {
-            return Err(DevelopmentError::Command {
-                program: "unshare --user for shared storage".into(),
-                status,
-            });
+    for (name, map) in [("uid_map", uid_map), ("gid_map", gid_map)] {
+        if let Err(source) = fs::write(proc.join(name), map) {
+            stop_idmap_namespace(&mut child)?;
+            return Err(io_error("map the shared folders' owner to Android's", source));
         }
-        let user_ready = idmap_file_matches(&proc.join("uid_map"), filesystem_owner.0, android_uid);
-        let group_ready =
-            idmap_file_matches(
-                &proc.join("gid_map"),
-                filesystem_owner.1,
-                ANDROID_MEDIA_RW_ID,
-            ) && idmap_file_matches(&proc.join("gid_map"), primary_host_gid, android_uid);
-        if user_ready && group_ready {
-            return Ok(true);
-        }
-        thread::sleep(Duration::from_millis(10));
     }
-    Ok(false)
-}
-
-fn idmap_file_matches(path: &Path, inside: u32, outside: u32) -> bool {
-    fs::read_to_string(path).is_ok_and(|contents| {
-        contents.lines().any(|line| {
-            let ids = line
-                .split_ascii_whitespace()
-                .filter_map(|field| field.parse::<u32>().ok())
-                .collect::<Vec<_>>();
-            ids == [inside, outside, 1]
-        })
-    })
+    Ok(Some(child))
 }
 
 fn stop_idmap_namespace(child: &mut Child) -> Result<(), DevelopmentError> {
@@ -1956,9 +1902,12 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
             .map_err(|source| io_error("create standard device link", source))?;
     }
 
-    mount_filesystem("binder", &dev.join("binderfs"), "")?;
+    let binderfs = binderfs_available();
+    if binderfs {
+        mount_filesystem("binder", &dev.join("binderfs"), "")?;
+    }
     let control = dev.join("binderfs/binder-control");
-    for name in ["binder", "hwbinder", "vndbinder"] {
+    for name in BINDER_DEVICES {
         let binder = dev.join("binderfs").join(name);
         match fs::symlink_metadata(&binder) {
             Ok(metadata) if metadata.file_type().is_char_device() => {}
@@ -1968,8 +1917,12 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
                     binder.display()
                 )));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && binderfs => {
                 add_binder_device(&control, name)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let (major, minor) = host_binder_device(name)?;
+                make_device_node(&binder, "c", major, minor, "666")?;
             }
             Err(source) => return Err(io_error("stat Binder device", source)),
         }
@@ -2406,6 +2359,47 @@ fn make_device_node(
     }
     // mknod applies the umask; set the exact mode as mknod -m did.
     set_mode(path, mode)
+}
+
+const BINDER_DEVICES: [&str; 3] = ["binder", "hwbinder", "vndbinder"];
+
+fn binderfs_available() -> bool {
+    fs::read_to_string("/proc/filesystems")
+        .is_ok_and(|text| text.lines().any(|line| line.trim_start_matches("nodev").trim() == "binder"))
+}
+
+/// The number of a Binder device the driver made, on a kernel without binderfs
+/// (Debian). The whole host shares these three.
+fn host_binder_device(name: &str) -> Result<(u32, u32), DevelopmentError> {
+    fs::read_to_string(format!("/sys/class/misc/{name}/dev"))
+        .ok()
+        .and_then(|text| {
+            let (major, minor) = text.trim().split_once(':')?;
+            Some((major.parse().ok()?, minor.parse().ok()?))
+        })
+        .ok_or_else(|| {
+            DevelopmentError::InvalidInput(format!(
+                "the kernel has no binderfs and no {name} device; Droidloom needs the binder_linux module, loaded with devices={}",
+                BINDER_DEVICES.join(",")
+            ))
+        })
+}
+
+/// Some distributions ship Binder as a module, and mounting binderfs does not
+/// load it.
+fn load_binder() {
+    if binderfs_available() || host_binder_device(BINDER_DEVICES[0]).is_ok() {
+        return;
+    }
+    let result = droidloom_cpu_placement::command("modprobe")
+        .arg("binder_linux")
+        .arg(format!("devices={}", BINDER_DEVICES.join(",")))
+        .status();
+    match result {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("droidloom-supervisor: modprobe binder_linux: {status}"),
+        Err(error) => eprintln!("droidloom-supervisor: modprobe binder_linux: {error}"),
+    }
 }
 
 #[repr(C)]

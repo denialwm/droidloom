@@ -22,6 +22,8 @@ pub enum Action {
     /// Put droidloom-gapps beside each architecture's packages, built again
     /// only when the Android base moved (DROIDLOOM_GAPPS names the inputs).
     Gapps,
+    /// Make the x86_64 Debian and RPM packages from the pacman packages.
+    Distros,
     /// Write the Pages databases and installer from the current package pairs.
     Prepare,
     /// Upload immutable package archives before deploying the Pages database.
@@ -121,6 +123,9 @@ pub fn execute(action: Action) -> Result<()> {
     if let Action::Gapps = action {
         return super::gapps::release(&repo);
     }
+    if let Action::Distros = action {
+        return super::distros::release(&repo);
+    }
     // Every architecture ships the same release, or none does.
     let mut releases = Vec::new();
     for architecture in Architecture::ALL {
@@ -185,7 +190,7 @@ pub fn execute(action: Action) -> Result<()> {
                 ),
             )?;
         }
-        Action::Gapps => unreachable!(),
+        Action::Gapps | Action::Distros => unreachable!(),
         Action::Publish => {
             let metadata = gh()
                 .args(["api", "repos/denialwm/droidloom/releases/tags/packages"])

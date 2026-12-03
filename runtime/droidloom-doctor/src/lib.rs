@@ -461,25 +461,30 @@ fn check_namespaces(view: &HostView) -> Check {
 }
 
 fn check_binderfs(view: &HostView, kernel: &KernelConfig) -> Check {
+    let has = |option| matches!(kernel.get(option), ConfigValue::BuiltIn | ConfigValue::Module);
     let listed = filesystem_is_listed(view, "binder");
-    let configured = matches!(
-        kernel.get("CONFIG_ANDROID_BINDERFS"),
-        ConfigValue::BuiltIn | ConfigValue::Module
-    );
-    let pass = listed || configured;
-    let mut evidence = vec![kernel.evidence("CONFIG_ANDROID_BINDERFS")];
-    evidence.push(format!(
-        "binderfs is {} in /proc/filesystems",
-        if listed { "listed" } else { "not listed" }
-    ));
+    // Without binderfs the runtime uses the driver's own three devices.
+    let devices = view.exists("/sys/class/misc/binder/dev");
+    let pass = listed
+        || devices
+        || has("CONFIG_ANDROID_BINDERFS")
+        || has("CONFIG_ANDROID_BINDER_IPC");
     check(
         "kernel.binderfs",
-        "Private Binder filesystem",
+        "Android Binder",
         if pass { CheckStatus::Pass } else { CheckStatus::Fail },
         true,
-        evidence,
+        vec![
+            kernel.evidence("CONFIG_ANDROID_BINDER_IPC"),
+            kernel.evidence("CONFIG_ANDROID_BINDERFS"),
+            format!(
+                "binderfs is {} in /proc/filesystems; the kernel {} a binder device",
+                if listed { "listed" } else { "not listed" },
+                if devices { "has" } else { "has no" }
+            ),
+        ],
         (!pass).then(|| {
-            "Enable CONFIG_ANDROID_BINDER_IPC and CONFIG_ANDROID_BINDERFS; the runtime will create private binder, hwbinder, and vndbinder devices."
+            "Use a kernel with CONFIG_ANDROID_BINDER_IPC, built in or as the binder_linux module, which the runtime loads itself."
                 .to_owned()
         }),
     )

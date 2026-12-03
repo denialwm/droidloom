@@ -28,6 +28,7 @@ mod readiness;
 mod resize;
 mod scroll;
 mod text_input;
+mod title_bar;
 mod titles;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -77,6 +78,7 @@ use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
+use smithay_client_toolkit::shm::Shm;
 use thiserror::Error;
 use wayland_client::globals::{BindError, registry_queue_init};
 use wayland_client::protocol::{
@@ -285,6 +287,8 @@ struct TaskWindow {
     /// Asks Denial to draw the titlebar. Held here, not by SCTK, so it can be
     /// destroyed before the toplevel as xdg-decoration requires.
     decoration: Option<ZxdgToplevelDecorationV1>,
+    /// Ours, where the compositor has no titlebar to draw.
+    title_bar: Option<title_bar::TitleBar>,
     viewport: Option<WpViewport>,
     fractional_scale: Option<WpFractionalScaleV1>,
     sync_surface: Option<WpLinuxDrmSyncobjSurfaceV1>,
@@ -431,6 +435,8 @@ struct App {
     dmabuf_state: DmabufState,
     feedback: Option<DmabufFeedback>,
     compositor: CompositorState,
+    shm: Shm,
+    title_bars: Option<title_bar::TitleBars>,
     xdg_shell: XdgShell,
     insets_manager: Option<insets::DenialInsetsManagerV1>,
     /// Gives a window its launcher icon by name, for compositors that look
@@ -1126,6 +1132,7 @@ impl App {
         if !headless && let Err(error) = self.window_policy.reload_policy() {
             eprintln!("Droidloom kept the last valid window policy: {error}");
         }
+        let mut title_bar = None;
         let (window, decoration, viewport, fractional_scale, sync_surface, keyboard_inset) =
             if headless {
                 (None, None, None, None, None, None)
@@ -1133,7 +1140,7 @@ impl App {
                 let surface = self.compositor.create_surface(qh);
                 // The compositor draws the titlebar that moves the window: the
                 // whole surface belongs to the Android app. One without
-                // xdg-decoration leaves the window undecorated. The decoration is
+                // xdg-decoration gets a title bar of ours above that surface. The decoration is
                 // ours rather than SCTK's: SCTK destroys it only when its last
                 // Window clone drops, after we have destroyed the toplevel.
                 let window = self
@@ -1149,6 +1156,10 @@ impl App {
                     decoration
                 });
                 let (title, icon) = self.titles.launcher(package);
+                title_bar = self
+                    .title_bars
+                    .as_ref()
+                    .and_then(|bars| bars.create(&window, &self.shm, &title, qh));
                 window.set_title(title);
                 window.set_app_id(package.to_owned());
                 if let (Some(manager), Some(name)) = (&self.toplevel_icons, icon) {
@@ -1212,6 +1223,7 @@ impl App {
                 input_route: None,
                 window,
                 decoration,
+                title_bar,
                 viewport,
                 fractional_scale,
                 sync_surface,
@@ -1319,6 +1331,11 @@ impl App {
         let scale_120 = configure.scale_120;
         let buffer_width = scale_dimension(width, scale_120)?;
         let buffer_height = scale_dimension(height, scale_120)?;
+        if let Some(task) = self.tasks.get_mut(&object)
+            && let (Some(bar), Some(window)) = (&mut task.title_bar, &task.window)
+        {
+            bar.fit(window, configure.size, scale_120);
+        }
         let needs_configure = {
             let task = self
                 .tasks
@@ -2012,6 +2029,7 @@ impl App {
             }
             task.timeline.stop();
             // Before the Window drops and SCTK destroys the toplevel.
+            task.title_bar = None;
             if let Some(decoration) = task.decoration.take() {
                 decoration.destroy();
             }
@@ -2088,6 +2106,7 @@ impl App {
         // destroy the role explicitly and let the remaining surface/buffer
         // objects drain independently. xdg-decoration requires the
         // decoration to go first; Smithay disconnects us otherwise.
+        task.title_bar = None;
         if let Some(decoration) = task.decoration.take() {
             decoration.destroy();
         }
@@ -3024,12 +3043,22 @@ impl WindowHandler for App {
         let task = &self.tasks[&object];
         let package = task.package.clone();
         let previous = task.resize.logical_size(task.logical_size);
-        let requested_width = configure.new_size.0.map(NonZeroU32::get);
-        let requested_height = configure.new_size.1.map(NonZeroU32::get);
+        let mut bounds = configure.suggested_bounds;
+        let (requested_width, requested_height) =
+            match self.tasks.get_mut(&object).and_then(|task| task.title_bar.as_mut()) {
+                Some(bar) => {
+                    let content = bar.content(&configure);
+                    bounds = bounds.map(|bounds| bar.bounds(bounds));
+                    content
+                }
+                None => (
+                    configure.new_size.0.map(NonZeroU32::get),
+                    configure.new_size.1.map(NonZeroU32::get),
+                ),
+            };
         let size = previous.map_or_else(
             || {
-                let bounds = configure
-                    .suggested_bounds
+                let bounds = bounds
                     .and_then(|(width, height)| LogicalSize::new(width, height).ok());
                 self.window_policy.resolve_initial(
                     &package,
@@ -3516,8 +3545,7 @@ impl SeatHandler for App {
                 })
                 .map_err(|error| error.to_string()),
             Capability::Pointer if self.pointer.is_none() => self
-                .seat_state
-                .get_pointer(qh, &seat)
+                .open_pointer(qh, &seat)
                 .map(|pointer| {
                     self.input_timestamps.pointer(&pointer, qh);
                     self.pointer = Some(pointer);
@@ -3571,6 +3599,7 @@ impl SeatHandler for App {
                 self.retire_contacts(None);
                 self.input_timestamps.remove(input_time::Device::Pointer);
                 self.pointer = None;
+                self.forget_title_bar_pointer();
             }
             Capability::Touch
                 if self
@@ -3768,8 +3797,8 @@ impl KeyboardHandler for App {
 impl PointerHandler for App {
     fn pointer_frame(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
         _pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
@@ -3791,6 +3820,9 @@ impl PointerHandler for App {
             | PointerEventKind::Release { serial, .. } = event.kind
             {
                 self.clipboard.serial(serial);
+            }
+            if self.title_bar_event(conn, qh, _pointer, event) {
+                continue;
             }
             let object = self.task_for_surface(&event.surface);
             match event.kind {
@@ -3886,8 +3918,8 @@ impl PointerHandler for App {
 impl TouchHandler for App {
     fn down(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
         _touch: &wl_touch::WlTouch,
         _serial: u32,
         time: u32,
@@ -3900,6 +3932,10 @@ impl TouchHandler for App {
         }
         if id < 0 || self.touch_contacts.contains_key(&id) {
             self.retire_contacts(None);
+        }
+        let finger = (_serial, time, id);
+        if self.title_bar_touched(conn, qh, _touch, &surface, finger, position) {
+            return;
         }
         let Some(object) = self.task_for_surface(&surface) else {
             return;
@@ -3931,14 +3967,17 @@ impl TouchHandler for App {
 
     fn up(
         &mut self,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
+        conn: &Connection,
+        qh: &QueueHandle<Self>,
         _touch: &wl_touch::WlTouch,
         _serial: u32,
         time: u32,
         id: i32,
     ) {
         if self.touch.as_ref() != Some(_touch) {
+            return;
+        }
+        if self.title_bar_released(conn, qh, _touch, (_serial, time, id)) {
             return;
         }
         let Some(contact) = self.touch_contacts.remove(&id) else {
@@ -4126,6 +4165,10 @@ fn run() -> Result<(), PresenterError> {
     let qh = event_queue.handle();
     let compositor = CompositorState::bind(&globals, &qh)?;
     let xdg_shell = XdgShell::bind(&globals, &qh)?;
+    let title_bars = ProvidesBoundGlobal::<ZxdgDecorationManagerV1, 1>::bound_global(&xdg_shell)
+        .is_err()
+        .then(|| title_bar::TitleBars::new(&globals, &qh))
+        .flatten();
     let viewporter: WpViewporter = globals.bind(&qh, 1..=1, ())?;
     let fractional_scale_manager: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, ())?;
     let dmabuf_state = DmabufState::new(&globals, &qh);
@@ -4180,6 +4223,8 @@ fn run() -> Result<(), PresenterError> {
         dmabuf_state,
         feedback: None,
         compositor,
+        shm: Shm::bind(&globals, &qh)?,
+        title_bars,
         xdg_shell,
         insets_manager: globals.bind(&qh, 1..=2, ()).ok(),
         toplevel_icons: globals.bind(&qh, 1..=1, ()).ok(),

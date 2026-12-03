@@ -1,0 +1,2 @@
+# Android's images are loop devices; file managers would list each as a drive.
+SUBSYSTEM=="block", KERNEL=="loop*", ATTR{loop/backing_file}=="/usr/lib/droidloom/*|*.apex", ENV{UDISKS_IGNORE}="1"

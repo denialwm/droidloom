@@ -40,9 +40,9 @@ pub(super) fn install(pid: u32, user: u32, mut file: File) -> Result<(), Control
 }
 
 fn install_command(pid: u32, user: u32, bytes: u64) -> Command {
-    let mut command = droidloom_cpu_placement::command("/usr/bin/timeout");
+    let mut command = droidloom_cpu_placement::command("timeout");
     command
-        .args(["--kill-after=5s", "110s", "/usr/bin/nsenter", "--target"])
+        .args(["--kill-after=5s", "110s", "nsenter", "--target"])
         .arg(pid.to_string())
         .args([
             "--mount",
@@ -296,7 +296,7 @@ mod tests {
         file.write_all(b"PK\x03\x04test payload").unwrap();
         file.seek(SeekFrom::Start(0)).unwrap();
         let output = diagnostics::capture_with_stdin(
-            &mut droidloom_cpu_placement::command("/usr/bin/cat"),
+            &mut droidloom_cpu_placement::command("cat"),
             Stdio::from(file),
         )
         .unwrap();

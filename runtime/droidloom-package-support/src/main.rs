@@ -1,4 +1,4 @@
-//! Package setup and pacman lifecycle integration. No shell interpreter is used.
+//! Package setup, and what a package manager runs around a transaction. No shell interpreter is used.
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,6 +18,9 @@ const SPEC: &str = "/etc/droidloom/cell.json";
 const STATE: &str = "/etc/droidloom/package-state.json";
 const ENVIRONMENT: &str = "/etc/droidloom/runtime.env";
 const RULE: &str = "/etc/polkit-1/rules.d/49-droidloom.rules";
+/// This helper runs as root for a desktop user, so it finds programs here and
+/// never in the caller's PATH. The last two directories are NixOS's.
+const PATH: &str = "/usr/bin:/usr/sbin:/run/wrappers/bin:/run/current-system/sw/bin";
 const HELPER: &str = "/usr/lib/droidloom/droidloom-package-helper";
 const RECIPE: &str = "/usr/share/droidloom/cell-template.json";
 const VERSION: &str = "/usr/share/droidloom/package.json";
@@ -26,7 +29,7 @@ const GAPPS: &str = "/usr/lib/droidloom/addons/gapps";
 #[derive(Parser)]
 #[command(
     version,
-    about = "Configure and maintain a pacman-managed Droidloom installation"
+    about = "Configure and maintain a packaged Droidloom installation"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -91,7 +94,7 @@ fn user(uid: u32) -> Result<User> {
     if uid == 0 {
         return Err("Droidloom's desktop owner must be an ordinary user".into());
     }
-    let record = Command::new("/usr/bin/getent")
+    let record = Command::new("getent")
         .args(["passwd", &uid.to_string()])
         .output()?;
     if !record.status.success() {
@@ -110,7 +113,7 @@ fn user(uid: u32) -> Result<User> {
 }
 fn require_root() -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
-        return Err("this operation writes root-owned Droidloom configuration or controls its system service; run through pacman or the authenticated setup operation".into());
+        return Err("this operation writes root-owned Droidloom configuration or controls its system service; run through the package manager or the authenticated setup operation".into());
     }
     Ok(())
 }
@@ -308,7 +311,7 @@ fn prepare() -> Result<()> {
     eprintln!(
         "That system service needs root to create Android namespaces, mount the image files, and configure Droidloom's network connection."
     );
-    run(Command::new("/usr/bin/pkexec")
+    run(Command::new("pkexec")
         .arg(HELPER)
         .args(["setup", "--uid"])
         .arg(uid.to_string())
@@ -360,7 +363,7 @@ fn setup(
         spec["gapps_dir"] = json!(GAPPS);
     } else if spec.get("gapps_dir").is_none() && Path::new(GAPPS).is_dir() {
         println!(
-            "Google apps are installed but not active: Android already started on {} without them, and they need storage where Android never started. To start over with them, stop Droidloom, move that folder aside (it is kept as it is), then run: sudo pacman -S droidloom-gapps",
+            "Google apps are installed but not active: Android already started on {} without them, and they need storage where Android never started. To start over with them, stop Droidloom, move that folder aside (it is kept as it is), then reinstall droidloom-gapps",
             data.display()
         );
     }
@@ -421,7 +424,7 @@ fn gpu(choice: Option<GpuChoice>) -> Result<()> {
     }
     eprintln!("GPU choice {choice}: {graphics}.");
     eprintln!("Administrator authentication is needed to write {SPEC} and {ENVIRONMENT}.");
-    run(Command::new("/usr/bin/pkexec")
+    run(Command::new("pkexec")
         .arg(HELPER)
         .args(["setup", "--uid"])
         .arg(uid.to_string())
@@ -430,22 +433,11 @@ fn gpu(choice: Option<GpuChoice>) -> Result<()> {
     println!("Restart Droidloom to use it: droidloomctl restart");
     Ok(())
 }
-/// runuser is /usr/bin/runuser on Arch Linux but /usr/sbin/runuser on Debian
-/// and Ubuntu, which have not merged sbin into bin. This helper runs as root,
-/// so it takes runuser only from these two system paths, never from PATH.
-fn runuser() -> Result<&'static str> {
-    for path in ["/usr/bin/runuser", "/usr/sbin/runuser"] {
-        if Path::new(path).is_file() {
-            return Ok(path);
-        }
-    }
-    Err("runuser is in neither /usr/bin nor /usr/sbin".into())
-}
 fn user_command(uid: u32, executable: &str) -> Result<Command> {
     let account = user(uid)?;
-    let mut command = Command::new(runuser()?);
+    let mut command = Command::new("runuser");
     command
-        .args(["-u", &account.name, "--", "/usr/bin/env"])
+        .args(["-u", &account.name, "--", "env"])
         .arg(format!("XDG_RUNTIME_DIR=/run/user/{uid}"))
         .arg(format!(
             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"
@@ -462,7 +454,7 @@ fn stop_runtime(spec: Option<&Value>) -> Result<()> {
         .and_then(|v| u32::try_from(v).ok())
     {
         if Path::new(&format!("/run/user/{uid}/bus")).exists() {
-            run(user_command(uid, "/usr/bin/systemctl")?.args([
+            run(user_command(uid, "systemctl")?.args([
                 "--user",
                 "stop",
                 "droidloom.service",
@@ -470,8 +462,8 @@ fn stop_runtime(spec: Option<&Value>) -> Result<()> {
             ]))?;
         }
     }
-    run(Command::new("/usr/bin/systemctl").args(["stop", "droidloomd.service"]))?;
-    let result = Command::new("/usr/bin/systemctl")
+    run(Command::new("systemctl").args(["stop", "droidloomd.service"]))?;
+    let result = Command::new("systemctl")
         .args([
             "show",
             "--property=ActiveState",
@@ -493,8 +485,8 @@ fn before(remove: bool) -> Result<()> {
         if let Some(value) = optional_json(Path::new(STATE))? {
             let state: SetupState = serde_json::from_value(value)?;
             let account = user(state.uid)?;
-            run(Command::new(runuser()?)
-                .args(["-u", &account.name, "--", "/usr/bin/env"])
+            run(Command::new("runuser")
+                .args(["-u", &account.name, "--", "env"])
                 .arg(format!("XDG_DATA_HOME={}", state.data_home.display()))
                 .arg(format!("XDG_STATE_HOME={}", state.state_home.display()))
                 .args(["/usr/bin/droidloom-applications", "--remove-managed"]))?;
@@ -544,6 +536,8 @@ fn execute() -> Result<()> {
     }
 }
 fn main() {
+    // SAFETY: no other thread exists yet.
+    unsafe { std::env::set_var("PATH", PATH) };
     if let Err(error) = execute() {
         eprintln!("Droidloom package setup failed: {error}");
         std::process::exit(1);

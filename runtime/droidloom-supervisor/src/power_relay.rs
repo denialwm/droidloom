@@ -107,6 +107,8 @@ async fn relay(link: &Async<SeqPacket>, given: &mut HashSet<u32>) -> Result<(), 
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
                 given.remove(&tid);
             }
+            // A kernel without uclamp has no floors to give.
+            Err(error) if error.raw_os_error() == Some(libc::EOPNOTSUPP) => {}
             Err(error) => eprintln!("power relay: floor {floor} for thread {tid}: {error}"),
         }
     }

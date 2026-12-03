@@ -17,9 +17,9 @@ pub(super) fn collect(
     crashes: bool,
 ) -> Result<String, ControlError> {
     collect_with(package, user, lines, crashes, |args| {
-        let mut command = droidloom_cpu_placement::command("/usr/bin/timeout");
+        let mut command = droidloom_cpu_placement::command("timeout");
         command
-            .args(["--kill-after=1s", "10s", "/usr/bin/nsenter", "--target"])
+            .args(["--kill-after=1s", "10s", "nsenter", "--target"])
             .arg(pid.to_string())
             .args([
                 "--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--root", "--wd",
@@ -278,8 +278,8 @@ mod tests {
 
     #[test]
     fn timed_out_commands_report_failure() {
-        let mut command = droidloom_cpu_placement::command("/usr/bin/timeout");
-        command.args(["--kill-after=0.1s", "0.1s", "/usr/bin/sleep", "5"]);
+        let mut command = droidloom_cpu_placement::command("timeout");
+        command.args(["--kill-after=0.1s", "0.1s", "sleep", "5"]);
         let started = std::time::Instant::now();
         let error = capture(&mut command).unwrap_err().to_string();
         assert!(error.contains("Android looks stuck"));

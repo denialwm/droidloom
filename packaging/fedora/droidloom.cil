@@ -1,0 +1,4 @@
+; droidloomd runs as unconfined_service_t. Android's service managers are the
+; binder context managers, and its file labels are written from the host.
+(allow unconfined_service_t self (binder (call transfer set_context_mgr impersonate)))
+(allow unconfined_service_t self (capability2 (mac_admin)))

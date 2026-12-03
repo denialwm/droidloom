@@ -20,7 +20,9 @@ use crate::CellSpec;
 pub(crate) const ENDPOINT: &str = "10.177.0.2:5555";
 pub(crate) const DIRECTORY: &str = "adb";
 pub(crate) const KEYS_FILE: &str = "keys";
-const ADB: &str = "/usr/bin/adb";
+const ADB: &str = "adb";
+/// Where the owner's tools are; the last directory is NixOS's.
+const TOOL_PATH: &str = "/usr/bin:/bin:/run/current-system/sw/bin";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_OUTPUT: u64 = 8192;
@@ -149,7 +151,7 @@ impl AdbClient {
         // owner. Use the normal user's default local server and key location.
         command
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", TOOL_PATH)
             .env("HOME", &self.home)
             .env("USER", &self.name)
             .env("LOGNAME", &self.name)
@@ -198,7 +200,7 @@ impl AdbClient {
         }
         // Spawn via the user's manager: a daemon forked directly by droidloomd
         // stays in its cgroup and systemd kills it when Droidloom stops.
-        let mut command = self.owner_command(Path::new("/usr/bin/systemd-run"));
+        let mut command = self.owner_command(Path::new("systemd-run"));
         command
             .env("XDG_RUNTIME_DIR", format!("/run/user/{}", self.uid))
             .env(
@@ -230,7 +232,7 @@ impl AdbClient {
         command.args([
             "/usr/bin/env",
             "-i",
-            "PATH=/usr/bin:/bin",
+            &format!("PATH={TOOL_PATH}"),
             "HOME=${HOME}",
             "USER=${USER}",
             "LOGNAME=${LOGNAME}",
@@ -437,7 +439,7 @@ impl AdbConnection {
     /// ADB package there is nothing to prepare; an unusable home directory
     /// disables only ADB, not Android boot.
     pub(crate) fn prepare(spec: &CellSpec) -> io::Result<Option<AdbClient>> {
-        if !Path::new(ADB).is_file() {
+        if !TOOL_PATH.split(':').any(|directory| Path::new(directory).join(ADB).is_file()) {
             return Ok(None);
         }
         let client = AdbClient::for_uid(spec.host_uid)?;

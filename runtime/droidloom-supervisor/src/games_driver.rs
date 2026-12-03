@@ -44,9 +44,9 @@ fn driver_of(switch: &str) -> GlDriver {
 }
 
 fn in_cell(pid: u32, command: &[&str]) -> Result<String, ControlError> {
-    let mut nsenter = droidloom_cpu_placement::command("/usr/bin/timeout");
+    let mut nsenter = droidloom_cpu_placement::command("timeout");
     nsenter
-        .args(["--kill-after=1s", "10s", "/usr/bin/nsenter", "--target"])
+        .args(["--kill-after=1s", "10s", "nsenter", "--target"])
         .arg(pid.to_string())
         .args([
             "--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--root", "--wd", "--env",

@@ -1,6 +1,7 @@
 //! Rust orchestration around makepkg's standard package interface.
 mod base;
 mod components;
+mod distros;
 mod gapps;
 mod runner;
 mod shipping;
@@ -105,6 +106,9 @@ enum Action {
         #[arg(long)]
         clean: bool,
     },
+    /// Make Debian and RPM packages from the mounted pacman packages.
+    #[command(hide = true)]
+    Convert,
     #[command(hide = true)]
     Compile {
         #[arg(long)]
@@ -1053,6 +1057,11 @@ fn execute() -> Result<()> {
             clean,
             component,
         } => in_container(architecture, jobs, clean, component),
+        Action::Convert => distros::in_container(
+            Path::new("/packages"),
+            Path::new("/build"),
+            Path::new("/output"),
+        ),
         Action::Compile {
             source,
             work,

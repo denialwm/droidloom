@@ -7,9 +7,9 @@ use super::{ControlError, diagnostics};
 
 pub(super) fn set_night(pid: u32, night: bool) -> Result<(), ControlError> {
     let value = if night { "yes" } else { "no" };
-    let mut command = droidloom_cpu_placement::command("/usr/bin/timeout");
+    let mut command = droidloom_cpu_placement::command("timeout");
     command
-        .args(["--kill-after=1s", "10s", "/usr/bin/nsenter", "--target"])
+        .args(["--kill-after=1s", "10s", "nsenter", "--target"])
         .arg(pid.to_string())
         .args([
             "--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--root", "--wd", "--env",
