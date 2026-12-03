@@ -238,6 +238,23 @@ pub unsafe extern "system" fn vkEnumeratePhysicalDeviceGroups(
 
 static QUEUES: Mutex<Option<HashMap<(u64, u32, u32), usize>>> = Mutex::new(None);
 
+/// Ids are reused: a new device must not get the queues of the destroyed one
+/// that had its id. The loader still points those at the destroyed device.
+unsafe fn forget_queues(device: u64) {
+    let mut queues = QUEUES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(queues) = queues.as_mut() else {
+        return;
+    };
+    queues.retain(|&(owner, _, _), &mut queue| {
+        if owner == device {
+            let queue = Box::from_raw(queue as *mut rt::Queue);
+            rt::conn().drm.destroy(queue.timeline);
+            rt::free_id(queue.object.id);
+        }
+        owner != device
+    });
+}
+
 pub unsafe extern "system" fn vkGetDeviceQueue(device: VkDevice, queueFamilyIndex: u32, queueIndex: u32, pQueue: *mut VkQueue) {
     let mut queues = QUEUES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = (rt::id(device), queueFamilyIndex, queueIndex);
@@ -754,6 +771,7 @@ pub unsafe extern "system" fn vkCreateDevice(
     drop(ring);
     rt::wait(end);
     *rt::PHYSICAL.at(ids[0]) = physicalDevice as usize;
+    forget_queues(ids[0]);
     *pDevice = rt::new_dispatchable(ids[0]) as _;
     *w.at::<VkResult>(outs[0])
 }
