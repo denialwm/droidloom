@@ -332,8 +332,11 @@ final class DroidloomTaskBackend {
                     if (command[5] <= 0 || command[5] > 16384
                             || command[6] <= 0 || command[6] > 16384) return;
                     final Rect bounds = new Rect(0, 0, (int) command[5], (int) command[6]);
-                    mHostBounds.put(task, bounds);
-                    if (task.getBounds().equals(bounds)) return;
+                    final Rect asked = mHostBounds.put(task, bounds);
+                    // A resize waits for running transitions. A task that still
+                    // has these bounds may leave them for the size asked before.
+                    if (task.getBounds().equals(bounds)
+                            && (asked == null || asked.equals(bounds))) return;
                     task.setResizeMode(ActivityInfo.RESIZE_MODE_RESIZEABLE);
                     // Direct call in system_server: preserve ATMS's existing
                     // Shell transition collection, configuration and surface crop.
