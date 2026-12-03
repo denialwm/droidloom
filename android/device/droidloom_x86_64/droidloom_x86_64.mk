@@ -91,8 +91,10 @@ PRODUCT_COPY_FILES += \
 # multi-file cache keeps up to 1 GiB per app.
 # Games are not held to Android's 60 fps default: SurfaceFlinger rounds it
 # down to a divisor of the host's refresh, 48 fps on a 144 Hz screen.
+# The base names a default ringtone and notification sound, but no alarm.
 PRODUCT_VENDOR_PROPERTIES += \
     debug.graphics.game_default_frame_rate.disabled=true \
+    ro.config.alarm_alert=Alarm_Classic.ogg \
     ro.egl.blobcache.multifile=true \
     ro.egl.blobcache.multifile_limit=1073741824 \
     ro.egl.blobcache.multifile_entry_limit=65536 \

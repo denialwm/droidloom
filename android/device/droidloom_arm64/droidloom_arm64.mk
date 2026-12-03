@@ -109,8 +109,10 @@ PRODUCT_COPY_FILES += \
 # Settings can put them back on Mesa (persist.vendor.droidloom.games_gl_driver).
 # SurfaceFlinger samples no screen luma for SystemUI (the host draws the bars)
 # and keeps no transaction trace.
+# The base names a default ringtone and notification sound, but no alarm.
 PRODUCT_VENDOR_PROPERTIES += \
     debug.graphics.game_default_frame_rate.disabled=true \
+    ro.config.alarm_alert=Alarm_Classic.ogg \
     debug.graphics.angle.force_enable_angle_for_games=1 \
     ro.egl.blobcache.multifile=true \
     ro.egl.blobcache.multifile_limit=1073741824 \
