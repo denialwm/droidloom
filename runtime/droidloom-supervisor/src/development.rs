@@ -367,43 +367,14 @@ impl DevelopmentCell {
         Ok(status)
     }
 
-    /// Terminate the exact namespace owner, wait for its child-kill contract,
+    /// Terminate the exact namespace owner, wait for PID-namespace teardown,
     /// and release all host resources.
     ///
     /// # Errors
     ///
     /// Returns signal, wait, or teardown failures.
     pub fn stop(&mut self) -> Result<(), DevelopmentError> {
-        if self
-            .child
-            .try_wait()
-            .map_err(|source| io_error("poll Android namespace process before stopping", source))?
-            .is_none()
-        {
-            signal_process(self.child.id(), libc::SIGTERM)?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < deadline {
-                if self
-                    .child
-                    .try_wait()
-                    .map_err(|source| io_error("wait for Android shutdown", source))?
-                    .is_some()
-                {
-                    return self.cleanup();
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-
-            // `unshare --kill-child=TERM` binds Android PID 1 to this exact
-            // outer process. Killing that owner cannot select an unrelated
-            // process and still guarantees namespace teardown.
-            self.child
-                .kill()
-                .map_err(|source| io_error("kill unresponsive Android namespace owner", source))?;
-            self.child
-                .wait()
-                .map_err(|source| io_error("reap Android namespace owner", source))?;
-        }
+        stop_namespace_owner(&mut self.child)?;
         self.cleanup()
     }
 
@@ -489,8 +460,7 @@ pub fn start_development_cell(
             OsStr::new("--ipc"),
             OsStr::new("--uts"),
             OsStr::new("--fork"),
-            OsStr::new("--kill-child=TERM"),
-            OsStr::new("--forward-signals"),
+            OsStr::new("--kill-child=KILL"),
             OsStr::new("--propagation=private"),
             entry_executable.as_os_str(),
             OsStr::new("development-enter"),
@@ -498,12 +468,15 @@ pub fn start_development_cell(
             spec_path.as_os_str(),
         ]);
     // If the lifecycle owner disappears even under SIGKILL or a crash,
-    // terminate `unshare`; its own --kill-child contract then terminates
-    // Android PID 1. Only deterministic network/path residue remains for the
-    // next daemon start to recover.
+    // terminate `unshare`; its --kill-child=KILL contract and Android PID 1's
+    // PR_SET_PDEATHSIG(SIGKILL) then tear down the entire PID namespace.
+    // SIGTERM cannot be used here because Linux drops uncaught signals on
+    // PID 1 of a PID namespace, and `unshare --fork` does not exit on SIGTERM
+    // while its child remains alive. Only deterministic network/path residue
+    // remains for the next daemon start to recover.
     unsafe {
         command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                 return Err(io::Error::last_os_error());
             }
             if libc::getppid() != parent_pid {
@@ -557,6 +530,62 @@ pub fn recover_development_cell(spec: &CellSpec) -> Result<(), DevelopmentError>
     spec.validate()?;
     DevelopmentNetwork::recover(spec)?;
     cleanup_runtime_directory(spec)
+}
+
+fn direct_child_pids(parent_pid: u32) -> Vec<u32> {
+    fs::read_to_string(format!("/proc/{parent_pid}/task/{parent_pid}/children"))
+        .ok()
+        .map(|text| {
+            text.split_whitespace()
+                .filter_map(|token| token.parse::<u32>().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn stop_namespace_owner(child: &mut Child) -> Result<(), DevelopmentError> {
+    if child
+        .try_wait()
+        .map_err(|source| io_error("poll Android namespace process before stopping", source))?
+        .is_some()
+    {
+        return Ok(());
+    }
+
+    // Android `/init` runs as PID 1 of a private PID namespace and installs no
+    // SIGTERM handler, so Linux drops SIGTERM on it (SIGNAL_UNKILLABLE). Kill
+    // the exact direct child of `unshare` (Android PID 1) with SIGKILL from
+    // the parent PID namespace so the kernel's zap_pid_ns_processes() tears
+    // down every task in the cell before `unshare` reaps it and exits.
+    let children = direct_child_pids(child.id());
+    if !children.is_empty() {
+        for pid in children {
+            signal_process(pid, libc::SIGKILL)?;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if child
+                .try_wait()
+                .map_err(|source| io_error("wait for Android shutdown", source))?
+                .is_some()
+            {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // Fallback when `unshare` has not forked yet, `/proc/.../children` is
+    // unavailable, or the outer wrapper did not exit in time: SIGKILL on
+    // `unshare` triggers `--kill-child=KILL` and Android PID 1's
+    // PR_SET_PDEATHSIG(SIGKILL).
+    child
+        .kill()
+        .map_err(|source| io_error("kill unresponsive Android namespace owner", source))?;
+    child
+        .wait()
+        .map_err(|source| io_error("reap Android namespace owner", source))?;
+    Ok(())
 }
 
 fn signal_process(pid: u32, signal: libc::c_int) -> Result<(), DevelopmentError> {
@@ -2914,6 +2943,54 @@ mod tests {
                     .mode()
                     & 0o777,
                 0o444
+            );
+        }
+    }
+
+    #[test]
+    fn stop_namespace_owner_terminates_pid1_without_waiting_on_uncaught_sigterm() {
+        // Spawn a child as PID 1 of a private PID namespace that does not
+        // catch SIGTERM (matching Android `/init`), plus a grandchild inside
+        // the same PID namespace to verify full namespace teardown.
+        let mut child = std::process::Command::new("unshare")
+            .args([
+                "--user",
+                "--map-root-user",
+                "--pid",
+                "--fork",
+                "--kill-child=KILL",
+                "sh",
+                "-c",
+                "sleep 30 & exec sleep 30",
+            ])
+            .spawn()
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut pid1 = Vec::new();
+        while Instant::now() < deadline {
+            pid1 = direct_child_pids(child.id());
+            if !pid1.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !pid1.is_empty(),
+            "expected unshare to spawn a PID 1 child inside the namespace"
+        );
+
+        let started = Instant::now();
+        stop_namespace_owner(&mut child).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "namespace teardown should not block on uncaught SIGTERM (took {elapsed:?})"
+        );
+        for pid in pid1 {
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "PID 1 child {pid} must be reaped before stop_namespace_owner returns"
             );
         }
     }
