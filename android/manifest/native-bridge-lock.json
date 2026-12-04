@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "Teto ARM64 to x86_64",
   "url": "https://github.com/denialwm/teto.git",
-  "commit": "917021cf3ecd077eb1581146a79d2265011755b8",
+  "commit": "b58cc4b6143cc4e93f3cf6b62d549616c9c4fcee",
   "license": "Apache-2.0",
   "path": "frameworks/libs/binary_translation"
 }

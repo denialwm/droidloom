@@ -5,7 +5,7 @@
 based on [DigitalisX64's ARM64-to-x86_64 Berberis implementation](https://github.com/DigitalisX64/platform_frameworks_libs_binary_translation).
 The updater verifies Teto's Git origin, exact commit and clean worktree
 before building. The pin includes Droidloom's memory-reservation, FPCR rounding,
-breakpoint/ptrace and JNI-table isolation fixes; it never follows a moving branch.
+breakpoint/ptrace, JNI-table isolation and store-exclusive fixes; it never follows a moving branch.
 It is a separate source repository from AOSP and does not
 relax the sparse lock's requirement that Android dependencies match the pinned
 superproject. The accompanying AOSP `frameworks/libs/native_bridge_support`

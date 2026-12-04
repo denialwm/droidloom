@@ -450,9 +450,9 @@ the packages by following [INSTALL.md](INSTALL.md).
 
 Normal builds fetch [Teto](https://github.com/denialwm/teto), the Translation
 Engine with Target Optimization, at exact commit
-`917021cf3ecd077eb1581146a79d2265011755b8`, pinned in
+`b58cc4b6143cc4e93f3cf6b62d549616c9c4fcee`, pinned in
 `android/manifest/native-bridge-lock.json`. It includes the memory-reservation,
-FPCR rounding, breakpoint/ptrace and JNI-table isolation fixes. No local
+FPCR rounding, breakpoint/ptrace, JNI-table isolation and store-exclusive fixes. No local
 development checkout is needed for these fixes.
 
 For further Teto development, use a separate Git checkout whose `origin`
@@ -478,10 +478,9 @@ Teto's `droidloom` branch includes `android-mmap-noreserve`,
 enabled by Droidloom's `ro.berberis.flags`.
 It gives private anonymous guest mappings Android's expected
 overcommit behavior without modifying the desktop's global memory policy. Strict
-host overcommit policy still applies. The pin adds branding, licensing documents
-and change notices to the previously validated translator code (3743 host tests
-passed, three skipped; Brawl Stars
-startup confirmed by the user). Pinning source does not publish new packages or
+host overcommit policy still applies. The pin makes a store-exclusive
+fail after another thread's store-exclusive to the same address (3740 host tests
+passed, three skipped). Pinning source does not publish new packages or
 replace existing installed images and local library overrides. Teto derives from
 Digitalis/AOSP Berberis; upstream history and notices remain intact. Existing
 `berberis_*` ABI names, build targets, source paths, and the local
