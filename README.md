@@ -73,7 +73,9 @@ is on.
   are your Linux folders, shared automatically. Files saved on Linux appear
   in Android's gallery and file pickers.
 - **Your keyboard.** Text fields use the compositor's input method through
-  `zwp_text_input_v3`. Android never draws a keyboard of its own.
+  `zwp_text_input_v3`. Android never draws a keyboard of its own, and Android
+  keyboard apps are not supported: one you select in Android stays invisible.
+  Restarting Droidloom selects the host's keyboard again.
 - **Your audio.** Sound goes through PipeWire, with loudness controlled by the
   host mixer. The microphone stays off until you allow it.
 - **Your fingerprints.** Android biometric requests use fingers already
