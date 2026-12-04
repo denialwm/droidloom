@@ -16,7 +16,8 @@ need no patch.
 
 The ARM64 product builds Gallium Freedreno, Panfrost and Zink, Vulkan Freedreno
 (Turnip), and both MSM and KGSL kernel interfaces. Native DRM remains the cell
-default. Droidloom's product does not enable the Mali Vulkan driver.
+default. Droidloom's product does not enable the Mali Vulkan driver, so games
+on a Mali start on Mesa's OpenGL instead of ANGLE.
 Explicit `graphics_backend: "kgsl_dma_heap"` selects Zink over Turnip and the
 portable minigbm allocator; see `docs/architecture.md` for the device boundary.
 No software renderer is included.
@@ -63,6 +64,9 @@ Runtime patches under `android/aosp-patches/`:
   amble replaced the BR one, which restores the CCU's GMEM state after a
   preemption; resumed render passes then wrote tiles to address 0. Same
   change as the Moto's host Mesa (Phonewave recipe `mesa-denial`).
+- `0042-mesa-panfrost-g78-g710.patch`: model entries for the Mali-G78 (Pixel 6)
+  and Mali-G710 (Pixel 7). It stays out of the shader cache identity, which
+  only Adreno drivers read.
 
 Validate a new host using real Android allocations, raw DMA-BUF and native
 Android EGL imports, GPU rendering/readback, native fences and synchronized CPU

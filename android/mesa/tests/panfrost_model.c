@@ -14,6 +14,10 @@ int main(void)
     assert(model != NULL && strcmp(model->name, "Mali-G715") == 0);
     model = pan_get_model(0xa8070000, 0, 4, 0);
     assert(model != NULL && strcmp(model->name, "Mali-G610") == 0);
+    model = pan_get_model(0xa8620000, 0, 7, 0);
+    assert(model != NULL && strcmp(model->name, "Mali-G710") == 0);
+    model = pan_get_model(0x92020000, 0, 20, 0);
+    assert(model != NULL && strcmp(model->name, "Mali-G78") == 0);
     assert(pan_get_model(0xb8a31030, 0, 6, 0) == NULL);
     assert(pan_get_model(0xdeadbeef, 4, 6, 0) == NULL);
     return 0;

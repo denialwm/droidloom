@@ -883,6 +883,9 @@ const MESA_PATCHES: &[&str] = &[
     "0024-mesa-ir3-cache-source-identity.patch",
     "0028-mesa-android-app-shader-cache.patch",
 ];
+// Applied after them and left out of the shader cache identity: they only
+// touch Mali, and Adreno games must not compile their shaders again for them.
+const PANFROST_PATCHES: &[&str] = &["0042-mesa-panfrost-g78-g710.patch"];
 /// `work` holds what every product shares (the source projection journal,
 /// Mesa's source and Python modules, ccache and the host Mesa tools);
 /// `inputs` holds what the product's own inputs were prepared into.
@@ -1044,6 +1047,9 @@ pub fn build_targets(
         &mesa.join("src/freedreno/ir3/droidloom_mesa_identity.h"),
         format!("#define DROIDLOOM_MESA_IDENTITY \"{identity}\"\n"),
     )?;
+    for name in PANFROST_PATCHES {
+        p.patch(source, "vendor/droidloom/mesa3d", &repo.join("android/aosp-patches").join(name))?;
+    }
     let cross = mesa.join("android/mesa3d_cross.mk");
     let cross_text = fs::read_to_string(&cross)?;
     let python_assignment = "MESA3D_PYTHONPATH := $(AOSP_ABSOLUTE_PATH)/external/python/mako";
