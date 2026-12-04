@@ -90,7 +90,8 @@ for one output (`outputs`) stays. Open windows follow at once. The display's
 pixel canvas remains the host output's oriented physical resolution; DPI changes
 UI sizing, not render resolution.
 
-`droidloomctl window-mode fit-output` is the default mobile policy. For a
+`droidloomctl window-mode fit-output` is the default mobile policy. Its windows
+open maximized, so the compositor resizes them when the output turns. For a
 size-less initial XDG configure, the presenter waits for the standard
 `xdg_toplevel.configure_bounds` event and creates Android's first target pool
 at that logical size. There is no small provisional window or visible resize.

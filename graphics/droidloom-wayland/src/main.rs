@@ -1170,6 +1170,9 @@ impl App {
                     icon.destroy();
                 }
                 window.set_min_size(Some((1, 1)));
+                if self.window_policy.opens_maximized(package) {
+                    window.set_maximized();
+                }
                 if let Some(manager) = &self.insets_manager {
                     manager.set_self_managed(window.wl_surface());
                 }

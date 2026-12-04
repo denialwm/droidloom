@@ -280,6 +280,24 @@ impl WindowPolicyStore {
         Ok(())
     }
 
+    fn default_preference(&self) -> WindowPreference {
+        if self.mode == SessionMode::Mobile {
+            WindowPreference::fit_output()
+        } else {
+            self.policy.default
+        }
+    }
+
+    /// Whether a new window asks the compositor to maximize it.
+    ///
+    /// A fit-output window has to follow the output when it turns or its work
+    /// area changes. Compositors resize maximized windows then, and leave
+    /// floating ones at the size they opened with.
+    pub fn opens_maximized(&self, package: &str) -> bool {
+        let preference = self.policy.applications.get(package).copied();
+        preference.unwrap_or_else(|| self.default_preference()).mode == LaunchMode::FitOutput
+    }
+
     /// Resolve a size-less or partially sized initial XDG configure.
     ///
     /// Explicit compositor dimensions remain authoritative. Missing axes use
@@ -298,11 +316,7 @@ impl WindowPolicyStore {
         let bounds = suggested_bounds
             .filter(|size| size.validate().is_ok())
             .or(output_size.filter(|size| size.validate().is_ok()));
-        let default = if self.mode == SessionMode::Mobile {
-            WindowPreference::fit_output()
-        } else {
-            self.policy.default
-        };
+        let default = self.default_preference();
         let base = self.policy.applications.get(package).copied().map_or_else(
             || match default.mode {
                 LaunchMode::FitOutput => resolve_preference(default, bounds, output_size),
@@ -639,6 +653,23 @@ mod tests {
             ),
             LogicalSize::new(1264, 2684).unwrap()
         );
+    }
+
+    #[test]
+    fn only_fit_output_windows_open_maximized() {
+        let package = "com.android.settings";
+        let mut store = WindowPolicyStore::ephemeral();
+        assert!(!store.opens_maximized(package));
+        store.policy.default = WindowPreference::fit_output();
+        assert!(store.opens_maximized(package));
+
+        let mut store = WindowPolicyStore::ephemeral().with_session_mode(SessionMode::Mobile);
+        assert!(store.opens_maximized(package));
+        store.policy.applications.insert(
+            package.into(),
+            WindowPreference::windowed(PORTABLE_WINDOWED_DEFAULT),
+        );
+        assert!(!store.opens_maximized(package));
     }
 
     #[test]
