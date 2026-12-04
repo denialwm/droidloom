@@ -1,22 +1,22 @@
 {
   "base": {
-    "hash": "sha256:aa313d072f8935c6c56732a7440a2d7bab8eb797540e30e07411ca91b95f726e",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-base-0.1.0-49-x86_64.pkg.tar.zst",
-    "version": "0.1.0-49"
+    "hash": "sha256:0d9c970535b1d916153dfefc59816f94a8c1a49ef7dc35e80d54e8a2d82f78b4",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-base-0.1.0-62-x86_64.pkg.tar.zst",
+    "version": "0.1.0-62"
   },
   "gapps": {
-    "hash": "sha256:30b55b14072543d28e40e8468b92e73ba8265674924ea7954b5b3c24be7b4b85",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-gapps-4.9.20260513-49-x86_64.pkg.tar.zst",
-    "version": "4.9.20260513-49"
+    "hash": "sha256:3bed98d922fb3a53ec6fe1fcc03f157c78d5ae4b8bd81dfa24a43ea4f2d482e8",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-gapps-4.9.20260513-62-x86_64.pkg.tar.zst",
+    "version": "4.9.20260513-62"
   },
   "image": {
-    "hash": "sha256:f9d57c914eaef4d64a70b6fd2ca6259771f0f48c68552166284a0bc54d5f0b74",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-image-0.1.0-61-x86_64.pkg.tar.zst",
-    "version": "0.1.0-61"
+    "hash": "sha256:5ae2ac0ae2c64ec51ad7d57485c85363c7a68dae530002e9a10d48b6bf374e12",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-image-0.1.0-62-x86_64.pkg.tar.zst",
+    "version": "0.1.0-62"
   },
   "runtime": {
-    "hash": "sha256:399b1b2e8e6bf7afd980b104a925fbe909315622fa854855247b3bf19a41a470",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-runtime-0.1.0-61-x86_64.pkg.tar.zst",
-    "version": "0.1.0-61"
+    "hash": "sha256:9940c806f90d7b0ace27cf62ab161f3ade9e2f10db7a4047307a60c124620ae7",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-runtime-0.1.0-62-x86_64.pkg.tar.zst",
+    "version": "0.1.0-62"
   }
 }
