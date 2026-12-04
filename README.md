@@ -187,7 +187,8 @@ droidloomctl start
 4. Try `droidloomctl launch com.android.settings`, then install your APKs with
    `droidloomctl install /path/to/application.apk`.
 
-Startup is manual; launching an app does not start a stopped runtime.
+After that first start, Droidloom starts with your session. Launching an app does
+not start a stopped runtime.
 
 ## Use Droidloom
 

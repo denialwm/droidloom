@@ -235,11 +235,18 @@ its success message explicitly says Android readiness has not been checked.
 If a request times out while an app operation is in progress, it may still finish
 in the background; check its result before retrying.
 
-To start Android automatically with your graphical session, run:
+After that first start, Android starts with your graphical session. To turn that
+off, and to turn it on again:
 
 ```console
+systemctl --user disable droidloom.service
 systemctl --user enable droidloom.service
 ```
+
+Settings on Denial has the same switch. NixOS starts it through the module: there,
+`systemctl --user mask droidloom.service` turns it off. A compositor started without
+a systemd session (`graphical-session.target`), such as plain Hyprland or Sway,
+needs `droidloomctl start` among its startup commands.
 
 While Droidloom is running, an event-driven recovery service watches the Android
 cell owner. If the cell or lifecycle daemon crashes, it starts Android again
@@ -434,7 +441,7 @@ droidloomctl stop
 droidloomctl start
 ```
 
-Startup is manual: app launch does not currently start a stopped runtime.
+Launching an app does not start a stopped runtime.
 Stopping releases the runtime's resources and closes its Android windows.
 
 To upgrade, install the new matching packages with the same `pacman -U`

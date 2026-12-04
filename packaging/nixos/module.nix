@@ -50,6 +50,11 @@ in
       "droidloom-wayland"
       "droidloomctl"
     ];
+    systemd.user.services.droidloom = {
+      wantedBy = [ "graphical-session.target" ];
+      enableDefaultPath = false;
+      restartIfChanged = false;
+    };
     systemd.services.droidloomd = {
       # The programs above.
       path = [ "/run/current-system/sw" ];

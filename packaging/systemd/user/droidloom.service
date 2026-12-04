@@ -1,7 +1,8 @@
 [Unit]
 Description=Droidloom Android application runtime
 PartOf=graphical-session.target
-After=graphical-session-pre.target wayland-session-waitenv.service
+After=graphical-session.target wayland-session-waitenv.service
+ConditionEnvironment=!XDG_SESSION_TYPE=x11
 Wants=droidloom-applications.service droidloom-audio.socket droidloom-gpu.socket droidloom-devices.socket droidloom-recovery.service
 After=droidloom-audio.socket droidloom-gpu.socket droidloom-devices.socket
 ConditionPathExists=/etc/droidloom/cell.json

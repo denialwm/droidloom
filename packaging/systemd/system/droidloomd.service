@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
+ExecStartPre=-/usr/lib/droidloom/droidloom-package-helper before-start
 ExecStart=/usr/bin/droidloomd
 TimeoutStopSec=20s
 KillMode=mixed

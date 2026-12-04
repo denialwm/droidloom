@@ -21,6 +21,7 @@ const RULE: &str = "/etc/polkit-1/rules.d/49-droidloom.rules";
 /// This helper runs as root for a desktop user, so it finds programs here and
 /// never in the caller's PATH. The last two directories are NixOS's.
 const PATH: &str = "/usr/bin:/usr/sbin:/run/wrappers/bin:/run/current-system/sw/bin";
+const USER_UNIT: &str = "/usr/lib/systemd/user/droidloom.service";
 const HELPER: &str = "/usr/lib/droidloom/droidloom-package-helper";
 const RECIPE: &str = "/usr/share/droidloom/cell-template.json";
 const VERSION: &str = "/usr/share/droidloom/package.json";
@@ -61,6 +62,8 @@ enum Action {
     BeforeRemove,
     #[command(hide = true)]
     AfterInstall,
+    #[command(hide = true)]
+    BeforeStart,
 }
 #[derive(Clone, Deserialize, Serialize)]
 struct SetupState {
@@ -249,6 +252,46 @@ fn configuration(
     spec.validate()?;
     Ok(recipe)
 }
+/// Whether the configuration renders as `wanted`.
+fn is_current(spec: &Value, wanted: &Graphics) -> bool {
+    fs::read_to_string(ENVIRONMENT).ok().as_deref() == Some(environment(wanted).as_str())
+        && spec["render_node"] == json!(wanted.render_node)
+        && spec["graphics_backend"] == json!(wanted.backend)
+}
+/// The first start makes Droidloom start with the session from then on: the
+/// link Settings' Android switch sets. Done once, so turning it off lasts.
+fn start_at_login(home: &Path) -> Result<()> {
+    let folder = |variable: &str, default: &str| {
+        std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(default))
+    };
+    let done = folder("XDG_STATE_HOME", ".local/state").join("droidloom/starts-at-login");
+    // NixOS has the unit elsewhere; its module does this.
+    if done.exists() || !Path::new(USER_UNIT).exists() {
+        return Ok(());
+    }
+    let wants = folder("XDG_CONFIG_HOME", ".config").join("systemd/user/graphical-session.target.wants");
+    fs::create_dir_all(&wants)?;
+    match std::os::unix::fs::symlink(USER_UNIT, wants.join("droidloom.service")) {
+        Ok(()) => eprintln!("Droidloom now starts with your session. To turn that off: systemctl --user disable droidloom.service"),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    fs::create_dir_all(done.parent().ok_or("state folder has no parent")?)?;
+    fs::write(done, "")?;
+    Ok(())
+}
+/// Render nodes can trade numbers between boots when there are several GPUs.
+fn before_start() -> Result<()> {
+    require_root()?;
+    let sys = Path::new("/sys/class/drm");
+    let Some(spec) = optional_json(Path::new(SPEC))? else {
+        return Ok(());
+    };
+    if HostGpu::list(sys)?.len() < 2 || is_current(&spec, &graphics(sys, &chosen_gpu(Some(&spec))?)?) {
+        return Ok(());
+    }
+    setup(owner(&spec)?, None, None, None, true)
+}
 fn prepare() -> Result<()> {
     let uid = unsafe { libc::getuid() };
     let account = user(uid)?;
@@ -268,10 +311,7 @@ fn prepare() -> Result<()> {
         .transpose()?;
     let wanted = graphics(Path::new("/sys/class/drm"), &chosen_gpu(previous.as_ref())?)?;
     let configured = fs::read_to_string(ENVIRONMENT).ok();
-    let current = configured.as_deref() == Some(environment(&wanted).as_str())
-        && previous.as_ref().is_some_and(|s| {
-            s["render_node"] == json!(wanted.render_node) && s["graphics_backend"] == json!(wanted.backend)
-        });
+    let current = previous.as_ref().is_some_and(|spec| is_current(spec, &wanted));
     if state
         .as_ref()
         .is_some_and(|s| s.uid == uid && s.version == version)
@@ -280,7 +320,7 @@ fn prepare() -> Result<()> {
         // Polkit's rules directory is intentionally not traversable by an
         // ordinary user. The root-owned state is published after the rule.
         eprintln!("Droidloom graphics: {wanted}.");
-        return Ok(());
+        return start_at_login(&account.home);
     }
     if previous.is_some() && configured.is_some() && !current {
         eprintln!("The host's GPUs changed since Droidloom was set up. Now: {wanted}.");
@@ -318,7 +358,8 @@ fn prepare() -> Result<()> {
         .arg("--data-home")
         .arg(data_home)
         .arg("--state-home")
-        .arg(state_home))
+        .arg(state_home))?;
+    start_at_login(&account.home)
 }
 fn setup(
     uid: u32,
@@ -394,10 +435,7 @@ fn setup(
     atomic_write(Path::new(ENVIRONMENT), environment(&graphics).as_bytes(), 0o644)?;
     atomic_write(Path::new(RULE), rule.as_bytes(), 0o644)?;
     atomic_write(Path::new(STATE), &serde_json::to_vec_pretty(&state)?, 0o644)?;
-    println!(
-        "Droidloom is configured for {}. Automatic startup remains disabled.",
-        account.name
-    );
+    println!("Droidloom is configured for {}.", account.name);
     println!("Droidloom graphics (GPU choice {choice}): {graphics}.");
     Ok(())
 }
@@ -504,15 +542,17 @@ fn before(remove: bool) -> Result<()> {
     }
     Ok(())
 }
+fn owner(spec: &Value) -> Result<u32> {
+    Ok(u32::try_from(
+        spec["host_uid"]
+            .as_u64()
+            .ok_or("invalid existing desktop owner")?,
+    )?)
+}
 fn after_install() -> Result<()> {
     require_root()?;
     if let Some(spec) = optional_json(Path::new(SPEC))? {
-        let uid = u32::try_from(
-            spec["host_uid"]
-                .as_u64()
-                .ok_or("invalid existing desktop owner")?,
-        )?;
-        setup(uid, None, None, None, true)?;
+        setup(owner(&spec)?, None, None, None, true)?;
     }
     println!("Droidloom is installed and stopped. Run droidloomctl start as your desktop user.");
     println!(
@@ -533,6 +573,7 @@ fn execute() -> Result<()> {
         Action::BeforeUpgrade => before(false),
         Action::BeforeRemove => before(true),
         Action::AfterInstall => after_install(),
+        Action::BeforeStart => before_start(),
     }
 }
 fn main() {

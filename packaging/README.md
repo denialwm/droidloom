@@ -35,9 +35,9 @@ also has a parent-death signal, so a daemon crash cannot leave Android running;
 the next start removes only deterministically named Droidloom residue before
 constructing the cell again.
 
-`systemd/user/droidloom.service` owns the complete graphical runtime. Packaging
-leaves it disabled by default. `droidloomctl start` starts the complete runtime
-on demand; `droidloomctl stop` stops the presenter, catalog, and privileged
+`systemd/user/droidloom.service` owns the complete graphical runtime. The
+first `droidloomctl start` makes it start with the session, once, so turning it off
+lasts. `droidloomctl start` starts the complete runtime on demand; `droidloomctl stop` stops the presenter, catalog, and privileged
 daemon. Application launches use the already-running runtime.
 Its main process is `droidloom-wayland`. The service waits for the Wayland
 session, connects, binds its private endpoint, and reports readiness before
