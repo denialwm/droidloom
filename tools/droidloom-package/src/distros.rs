@@ -191,7 +191,9 @@ impl Package {
             self.license,
             self.description,
             archive.display(),
-            PACMAN_ONLY.map(|path| format!("--exclude={path}")).join(" "),
+            PACMAN_ONLY
+                .map(|path| format!("--exclude={path}"))
+                .join(" "),
             if self.runtime() {
                 "install -Dm644 /source/packaging/fedora/droidloom.cil %{buildroot}/usr/share/selinux/packages/droidloom.cil"
             } else {
@@ -219,7 +221,9 @@ fn newest_glibc(symbols: &str) -> u32 {
         .split("GLIBC_2.")
         .skip(1)
         .filter_map(|rest| {
-            let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            let digits = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
             rest[..digits].parse().ok()
         })
         .max()
@@ -318,7 +322,10 @@ fn rpm(package: &Package, archive: &Path, work: &Path, output: &Path) -> Result<
         .args(define("_buildhost", "droidloom"))
         .arg(&spec))?;
     let file = package.rpm_file();
-    fs::copy(top.path().join("RPMS/x86_64").join(&file), output.join(&file))?;
+    fs::copy(
+        top.path().join("RPMS/x86_64").join(&file),
+        output.join(&file),
+    )?;
     Ok(())
 }
 
@@ -336,7 +343,10 @@ fn index(output: &Path) -> Result<()> {
     packages.sort();
     for path in packages {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let control = Command::new("dpkg-deb").arg("--field").arg(&path).output()?;
+        let control = Command::new("dpkg-deb")
+            .arg("--field")
+            .arg(&path)
+            .output()?;
         if !control.status.success() {
             return Err(format!("cannot read {file}").into());
         }
@@ -366,7 +376,13 @@ fn index(output: &Path) -> Result<()> {
     let fedora = index.join("rpm/x86_64");
     fs::create_dir_all(&fedora)?;
     run(Command::new("createrepo_c")
-        .args(["--checksum", "sha256", "--baseurl", DOWNLOADS, "--outputdir"])
+        .args([
+            "--checksum",
+            "sha256",
+            "--baseurl",
+            DOWNLOADS,
+            "--outputdir",
+        ])
         .arg(&fedora)
         .arg(output))
 }
@@ -434,7 +450,9 @@ pub fn release(repo: &Path) -> Result<()> {
         fs::remove_dir_all(&output)?;
     }
     fs::create_dir_all(&output)?;
-    let staging = tempfile::Builder::new().prefix("convert-").tempdir_in(&work)?;
+    let staging = tempfile::Builder::new()
+        .prefix("convert-")
+        .tempdir_in(&work)?;
 
     let mut lasting = vec![decision.file()];
     for entry in fs::read_dir(&packages)? {
@@ -493,7 +511,10 @@ pub fn release(repo: &Path) -> Result<()> {
         .args(["-p", "droidloom-package", "--", "convert"]))?;
     for entry in fs::read_dir(&cache)? {
         let entry = entry?;
-        if !kept.iter().any(|(name, _)| entry.file_name() == name.as_str()) {
+        if !kept
+            .iter()
+            .any(|(name, _)| entry.file_name() == name.as_str())
+        {
             fs::remove_file(entry.path())?;
         }
     }
@@ -537,7 +558,10 @@ mod tests {
 
     #[test]
     fn the_newest_glibc_counts() {
-        assert_eq!(newest_glibc("(GLIBC_2.4) x\n(GLIBC_2.43) acosf\n(GLIBC_2.2.5) y"), 43);
+        assert_eq!(
+            newest_glibc("(GLIBC_2.4) x\n(GLIBC_2.43) acosf\n(GLIBC_2.2.5) y"),
+            43
+        );
         assert_eq!(newest_glibc(""), 0);
     }
 }

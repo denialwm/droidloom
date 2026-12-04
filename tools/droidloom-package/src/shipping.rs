@@ -112,6 +112,105 @@ fn published_database(database: &Path, decision: &Decision) -> Result<()> {
     Ok(())
 }
 
+/// The `nixos` branch: packaging/nixos with this release's files and hashes.
+fn publish_flake(
+    repo: &Path,
+    version: &Version,
+    release: &Release,
+    metadata: &serde_json::Value,
+) -> Result<()> {
+    let mut files = release
+        .packages
+        .iter()
+        .filter_map(|path| path.file_name()?.to_str())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    files.push(release.decision.file());
+    let mut tree = vec![blob("release.json", &flake_release(&files, metadata)?)];
+    for name in ["flake.nix", "module.nix", "package.nix"] {
+        tree.push(blob(
+            name,
+            &fs::read_to_string(repo.join("packaging/nixos").join(name))?,
+        ));
+    }
+    let tree = api("POST", "git/trees", &serde_json::json!({"tree": tree}))?;
+    let head = gh()
+        .args(["api", "repos/denialwm/droidloom/git/ref/heads/nixos"])
+        .output()?;
+    let parent = head
+        .status
+        .success()
+        .then(|| serde_json::from_slice::<serde_json::Value>(&head.stdout))
+        .transpose()?;
+    let commit = api(
+        "POST",
+        "git/commits",
+        &serde_json::json!({
+            "message": format!("Droidloom {}", version.directory()),
+            "tree": tree["sha"],
+            "parents": parent.iter().map(|head| &head["object"]["sha"]).collect::<Vec<_>>(),
+        }),
+    )?;
+    if parent.is_some() {
+        api(
+            "PATCH",
+            "git/refs/heads/nixos",
+            &serde_json::json!({"sha": commit["sha"]}),
+        )?;
+    } else {
+        api(
+            "POST",
+            "git/refs",
+            &serde_json::json!({"ref": "refs/heads/nixos", "sha": commit["sha"]}),
+        )?;
+    }
+    Ok(())
+}
+
+fn blob(path: &str, content: &str) -> serde_json::Value {
+    serde_json::json!({"path": path, "mode": "100644", "type": "blob", "content": content})
+}
+
+/// release.json: each package's version, address and hash.
+fn flake_release(files: &[String], metadata: &serde_json::Value) -> Result<String> {
+    let mut release = serde_json::Map::new();
+    for file in files {
+        let (name, version) = file
+            .strip_prefix("droidloom-")
+            .and_then(|name| name.strip_suffix("-x86_64.pkg.tar.zst"))
+            .and_then(|name| name.split_once('-'))
+            .ok_or_else(|| format!("{file} is not an x86_64 package"))?;
+        let hash = metadata["assets"]
+            .as_array()
+            .and_then(|assets| {
+                assets
+                    .iter()
+                    .find(|asset| asset["name"].as_str() == Some(file))
+            })
+            .and_then(|asset| asset["digest"].as_str())
+            .ok_or_else(|| format!("{file} is not published"))?;
+        release.insert(
+            name.into(),
+            serde_json::json!({"version": version, "url": format!("{DOWNLOADS}/{file}"), "hash": hash}),
+        );
+    }
+    Ok(serde_json::to_string_pretty(&release)?)
+}
+
+fn api(method: &str, endpoint: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+    let input = tempfile::NamedTempFile::new()?;
+    fs::write(input.path(), serde_json::to_vec(body)?)?;
+    let output = gh()
+        .args(["api", "--method", method, "--input"])
+        .arg(input.path())
+        .arg(format!("repos/denialwm/droidloom/{endpoint}"))
+        .output()?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 fn gh() -> Command {
     let mut command = Command::new("gh");
     command.env("GH_REPO", REPOSITORY);
@@ -223,7 +322,11 @@ pub fn execute(action: Action) -> Result<()> {
             // resume only when their bytes match; never replace published files.
             let distros = super::distros::packages(&repo, version)?;
             let mut pending = Vec::new();
-            for path in packages.into_iter().chain(&distros).chain(std::iter::once(&source)) {
+            for path in packages
+                .into_iter()
+                .chain(&distros)
+                .chain(std::iter::once(&source))
+            {
                 let name = path
                     .file_name()
                     .unwrap()
@@ -266,7 +369,10 @@ pub fn execute(action: Action) -> Result<()> {
             if !metadata.status.success() {
                 return Err("could not read the packages release back for the Teto list".into());
             }
-            super::teto::page(&serde_json::from_slice(&metadata.stdout)?, DOWNLOADS, &site)?;
+            let metadata = serde_json::from_slice(&metadata.stdout)?;
+            super::teto::page(&metadata, DOWNLOADS, &site)?;
+            // Architecture::ALL starts with x86_64, the one NixOS gets.
+            publish_flake(&repo, version, &releases[0].0, &metadata)?;
         }
     }
     Ok(())
@@ -275,6 +381,22 @@ pub fn execute(action: Action) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_flake_names_published_files_by_their_hash() {
+        let file = "droidloom-base-0.1.0-49-x86_64.pkg.tar.zst";
+        let metadata = serde_json::json!({"assets": [{"name": file, "digest": "sha256:ab"}]});
+        let release: serde_json::Value =
+            serde_json::from_str(&flake_release(&[file.into()], &metadata).unwrap()).unwrap();
+        assert_eq!(release["base"]["version"], "0.1.0-49");
+        assert_eq!(release["base"]["hash"], "sha256:ab");
+        assert!(
+            flake_release(
+                &["droidloom-image-1-1-x86_64.pkg.tar.zst".into()],
+                &metadata
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn publication_requires_runtime_image_and_a_packed_base_and_carries_gapps() {
         let temp = tempfile::tempdir().unwrap();
