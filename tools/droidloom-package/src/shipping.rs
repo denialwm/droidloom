@@ -127,7 +127,13 @@ fn publish_flake(
         .collect::<Vec<_>>();
     files.push(release.decision.file());
     let mut tree = vec![blob("release.json", &flake_release(&files, metadata)?)];
-    for name in ["flake.nix", "module.nix", "package.nix"] {
+    for name in [
+        "dma-heap.c",
+        "dma-heap.nix",
+        "flake.nix",
+        "module.nix",
+        "package.nix",
+    ] {
         tree.push(blob(
             name,
             &fs::read_to_string(repo.join("packaging/nixos").join(name))?,

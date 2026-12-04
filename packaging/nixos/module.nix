@@ -7,6 +7,7 @@
 let
   cfg = config.programs.droidloom;
   package = pkgs.callPackage ./package.nix { inherit (cfg) gapps; };
+  dmaHeap = config.boot.kernelPackages.callPackage ./dma-heap.nix { };
 in
 {
   options.programs.droidloom = {
@@ -45,10 +46,27 @@ in
     ]
     ++ map (name: "L+ /usr/bin/${name} - - - - ${package}/bin/${name}") [
       "droidloom-applications"
+      "droidloom-supervisor"
       "droidloom-wayland"
       "droidloomctl"
     ];
-    # An update applies at Droidloom's next start, as on every system.
-    systemd.services.droidloomd.restartIfChanged = false;
+    systemd.services.droidloomd = {
+      # The programs above.
+      path = [ "/run/current-system/sw" ];
+      # An update applies at Droidloom's next start, as on every system.
+      restartIfChanged = false;
+    };
+    systemd.services.droidloom-dma-heap =
+      lib.mkIf (lib.elem "nvidia" config.services.xserver.videoDrivers)
+        {
+          description = "Buffers NVIDIA GPUs share with Android";
+          wantedBy = [ "droidloomd.service" ];
+          before = [ "droidloomd.service" ];
+          unitConfig.ConditionPathExists = "!/dev/dma_heap/system";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.kmod}/bin/insmod ${dmaHeap}/droidloom_dma_heap.ko";
+          };
+        };
   };
 }
