@@ -1,0 +1,63 @@
+From: Droidloom <droidloom@localhost>
+Subject: [PATCH] alarm: only alarm clocks wake a computer
+
+Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+
+AlarmManager arms every wakeup alarm on an alarm clock of the kernel, which
+wakes the host from suspend. A phone or tablet goes back to sleep with its
+screen dark. A laptop wakes up whole and stays awake: push heartbeats and
+Android housekeeping woke it minutes after it was suspended.
+
+The host's chassis (ro.droidloom.chassis) decides. On a handset or tablet
+nothing changes. Anywhere else the kernel's wake timer is armed for alarm
+clocks only (setAlarmClock); every other alarm falls due on the timer that
+does not wake the host, and runs at resume.
+
+diff --git a/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java b/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
+index 25c184f74..365c38788 100644
+--- a/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
++++ b/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
+@@ -119,6 +119,7 @@ import android.os.ServiceManager;
+ import android.os.ShellCallback;
+ import android.os.ShellCommand;
+ import android.os.SystemClock;
++import android.os.SystemProperties;
+ import android.os.ThreadLocalWorkSource;
+ import android.os.Trace;
+ import android.os.UserHandle;
+@@ -287,6 +288,16 @@ public class AlarmManagerService extends SystemService {
+     private long mNextNonWakeup;
+     private long mNextWakeUpSetAt;
+     private long mNextNonWakeUpSetAt;
++
++    // Droidloom: a cell shares its host's suspend. A phone or tablet wakes with
++    // a dark screen and suspends again; a computer wakes up whole and stays up,
++    // so there only an alarm clock may wake it.
++    private static final boolean ALARM_CLOCKS_ONLY = switch (
++            SystemProperties.get("ro.droidloom.chassis")) {
++        case "handset", "tablet" -> false;
++        default -> true;
++    };
++
+     private long mLastWakeup;
+     private long mLastTrigger;
+ 
+@@ -3998,6 +4009,18 @@ public class AlarmManagerService extends SystemService {
+                 }
+             }
+             final long first = mAlarmStore.getNextDeliveryTime();
++            if (ALARM_CLOCKS_ONLY) {
++                // Only alarm clocks have this flag. Every other alarm is due on
++                // the timer that does not wake the host, and runs at resume.
++                final Alarm clock = mAlarmStore.getNextWakeFromIdleAlarm();
++                firstWakeup = clock != null ? clock.getWhenElapsed() : 0;
++                if (clock == null && mNextWakeup > nowElapsed) {
++                    // The alarm clock was cancelled. A kernel timer cannot be
++                    // disarmed from here, so let it expire now.
++                    mNextWakeup = nowElapsed;
++                    setLocked(ELAPSED_REALTIME_WAKEUP, nowElapsed);
++                }
++            }
+             if (firstWakeup != 0) {
+                 mNextWakeup = firstWakeup;
+                 mNextWakeUpSetAt = nowElapsed;

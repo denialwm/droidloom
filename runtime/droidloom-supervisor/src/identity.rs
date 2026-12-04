@@ -5,11 +5,16 @@
 //! compatible names the same vendor, as in `oneplus,iceland` for "OnePlus Pad
 //! 4"; Android reports it as manufacturer and brand. The device name is the host's pretty hostname, else its hostname;
 //! Android's system server copies it into `Settings.Global.DEVICE_NAME`.
+//!
+//! The chassis decides which Android alarms may wake the host from suspend: all
+//! of them on a phone or tablet, only alarm clocks on a computer.
 
 use std::fs;
 
 const DEVICE_TREE_MODEL: &str = "/sys/firmware/devicetree/base/model";
 const DEVICE_TREE_COMPATIBLE: &str = "/sys/firmware/devicetree/base/compatible";
+const DEVICE_TREE_CHASSIS: &str = "/sys/firmware/devicetree/base/chassis-type";
+const DMI_CHASSIS: &str = "/sys/class/dmi/id/chassis_type";
 const MACHINE_INFO: &str = "/etc/machine-info";
 const HOSTNAME: &str = "/proc/sys/kernel/hostname";
 const DEFAULT_MODEL: &str = "Droidloom";
@@ -23,12 +28,15 @@ const MAKER_PROPERTIES: [&str; 4] = [
     "ro.product.product.brand",
 ];
 pub(crate) const DEVICE_NAME_PROPERTY: &str = "ro.droidloom.device_name";
+const CHASSIS_PROPERTY: &str = "ro.droidloom.chassis";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Identity {
     pub model: String,
     pub maker: Option<String>,
     pub name: Option<String>,
+    /// As hostnamectl names it; only `handset` and `tablet` matter.
+    pub chassis: Option<String>,
 }
 
 pub(crate) fn host() -> Identity {
@@ -38,10 +46,27 @@ pub(crate) fn host() -> Identity {
         |(model, compatible)| maker(model, &compatible),
     );
     let model = tree_model.unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-    let name = read(MACHINE_INFO)
-        .and_then(|info| pretty_hostname(&info))
+    let info = read(MACHINE_INFO);
+    let name = info
+        .as_deref()
+        .and_then(|info| machine_info(info, "PRETTY_HOSTNAME"))
         .or_else(|| read(HOSTNAME).and_then(|name| value(&name)));
-    Identity { model, maker, name }
+    let chassis = info
+        .as_deref()
+        .and_then(|info| machine_info(info, "CHASSIS"))
+        .or_else(|| read(DEVICE_TREE_CHASSIS).and_then(|chassis| value(&chassis)))
+        .or_else(|| read(DMI_CHASSIS).and_then(|number| dmi_chassis(&number)));
+    Identity { model, maker, name, chassis }
+}
+
+/// The SMBIOS chassis types that are phones and tablets. Laptops, convertibles
+/// and detachables stay unnamed: they are computers.
+fn dmi_chassis(number: &str) -> Option<String> {
+    match number.trim() {
+        "11" => Some("handset".to_owned()),
+        "30" => Some("tablet".to_owned()),
+        _ => None,
+    }
 }
 
 /// The model's first word, when the first compatible's vendor prefix is that
@@ -62,6 +87,7 @@ pub(crate) fn product_properties(original: &str, identity: &Identity) -> String 
             MODEL_PROPERTIES.contains(&key)
                 || (identity.maker.is_some() && MAKER_PROPERTIES.contains(&key))
                 || key == DEVICE_NAME_PROPERTY
+                || key == CHASSIS_PROPERTY
         }) {
             continue;
         }
@@ -79,14 +105,17 @@ pub(crate) fn product_properties(original: &str, identity: &Identity) -> String 
     if let Some(name) = &identity.name {
         output.push_str(&format!("{DEVICE_NAME_PROPERTY}={name}\n"));
     }
+    if let Some(chassis) = &identity.chassis {
+        output.push_str(&format!("{CHASSIS_PROPERTY}={chassis}\n"));
+    }
     output
 }
 
-/// `PRETTY_HOSTNAME` from machine-info(5), which is environment-file syntax.
-fn pretty_hostname(info: &str) -> Option<String> {
+/// A value from machine-info(5), which is environment-file syntax.
+fn machine_info(info: &str, name: &str) -> Option<String> {
     let raw = info.lines().find_map(|line| {
         let (key, raw) = line.trim().split_once('=')?;
-        (key.trim() == "PRETTY_HOSTNAME").then_some(raw.trim())
+        (key.trim() == name).then_some(raw.trim())
     })?;
     let unquoted = match raw.as_bytes() {
         [b'"', .., b'"'] if raw.len() >= 2 => {
@@ -138,15 +167,25 @@ mod tests {
     }
 
     #[test]
-    fn pretty_hostname_reads_quoted_and_plain_values() {
+    fn machine_info_reads_quoted_and_plain_values() {
         let info = "CHASSIS=handset\nPRETTY_HOSTNAME=\"Kai's \\\"phone\\\"\"\n";
-        assert_eq!(pretty_hostname(info).as_deref(), Some("Kai's \"phone\""));
+        assert_eq!(machine_info(info, "PRETTY_HOSTNAME").as_deref(), Some("Kai's \"phone\""));
         assert_eq!(
-            pretty_hostname("PRETTY_HOSTNAME=Aston").as_deref(),
+            machine_info("PRETTY_HOSTNAME=Aston", "PRETTY_HOSTNAME").as_deref(),
             Some("Aston")
         );
-        assert_eq!(pretty_hostname("PRETTY_HOSTNAME=''"), None);
-        assert_eq!(pretty_hostname("CHASSIS=handset"), None);
+        assert_eq!(machine_info("PRETTY_HOSTNAME=''", "PRETTY_HOSTNAME"), None);
+        assert_eq!(machine_info("CHASSIS=handset", "PRETTY_HOSTNAME"), None);
+        assert_eq!(machine_info(info, "CHASSIS").as_deref(), Some("handset"));
+    }
+
+    #[test]
+    fn only_dmi_phones_and_tablets_are_named() {
+        assert_eq!(dmi_chassis("11\n").as_deref(), Some("handset"));
+        assert_eq!(dmi_chassis("30\n").as_deref(), Some("tablet"));
+        for computer in ["3", "9", "10", "31", "32"] {
+            assert_eq!(dmi_chassis(computer), None);
+        }
     }
 
     #[test]
@@ -155,18 +194,20 @@ mod tests {
             model: "OnePlus 12R".into(),
             maker: Some("OnePlus".into()),
             name: Some("AstonDenial".into()),
+            chassis: Some("handset".into()),
         };
         let input = "# image\nro.product.product.model=Cuttlefish arm64 phone\nro.product.product.brand=generic\nro.product.product.name=aosp_cf\n";
         let result = product_properties(input, &identity);
         assert_eq!(
             result,
-            "# image\nro.product.product.name=aosp_cf\nro.product.model=OnePlus 12R\nro.product.product.model=OnePlus 12R\nro.product.manufacturer=OnePlus\nro.product.product.manufacturer=OnePlus\nro.product.brand=OnePlus\nro.product.product.brand=OnePlus\nro.droidloom.device_name=AstonDenial\n"
+            "# image\nro.product.product.name=aosp_cf\nro.product.model=OnePlus 12R\nro.product.product.model=OnePlus 12R\nro.product.manufacturer=OnePlus\nro.product.product.manufacturer=OnePlus\nro.product.brand=OnePlus\nro.product.product.brand=OnePlus\nro.droidloom.device_name=AstonDenial\nro.droidloom.chassis=handset\n"
         );
         assert_eq!(product_properties(&result, &identity), result);
         let unnamed = Identity {
             model: DEFAULT_MODEL.into(),
             maker: None,
             name: None,
+            chassis: None,
         };
         let result = product_properties(input, &unnamed);
         assert!(!result.contains(DEVICE_NAME_PROPERTY));
