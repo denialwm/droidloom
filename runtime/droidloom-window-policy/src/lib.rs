@@ -263,6 +263,11 @@ impl WindowPolicyStore {
         self
     }
 
+    /// Whether the session runs on a phone's shell.
+    pub fn is_mobile(&self) -> bool {
+        self.mode == SessionMode::Mobile
+    }
+
     /// Reload only the user-edited policy. This is intended to run once per
     /// application creation, never in a frame or input loop.
     ///

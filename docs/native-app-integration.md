@@ -93,13 +93,16 @@ root instead of the dark backing, so a host that draws the parent beneath it
 shows the app through the dialog's dim.
 
 An app that hides the status bar, as an immersive game does with
-`WindowInsetsController.hide(statusBars())` or `FLAG_FULLSCREEN`, asks for the
-whole screen. The task's main window carries that request to system_server,
-which republishes the task when it changes (task-control 3.6). Composer sends
-`SetFullscreen` (protocol 1.13, capability `TASK_FULLSCREEN`), and the
-presenter calls `xdg_toplevel.set_fullscreen`, or `unset_fullscreen` once the
-app shows the bar again. The compositor decides what fullscreen means there,
-such as hiding its own status bar over the window.
+`WindowInsetsController.hide(statusBars())` or `FLAG_FULLSCREEN`, takes a
+phone's whole screen. The task's main window carries that request to
+system_server, which republishes the task when it changes (task-control 3.6).
+Composer sends `SetFullscreen` (protocol 1.13, capability `TASK_FULLSCREEN`),
+and on a phone the presenter calls `xdg_toplevel.set_fullscreen`, or
+`unset_fullscreen` once the app shows the bar again. A window counts as on a
+phone where Denial runs its phone layout, or anywhere in the `mobile` session
+mode. On a desktop the app stays in its window, floating or maximized, as in
+Android's own desktop mode: the user makes the window fullscreen with the
+compositor.
 
 Task destruction has two phases: request host window destruction once, retaining
 the binding to route the displayed frame's final buffer release; then remove the
