@@ -10,9 +10,10 @@ it does not rebuild every upstream Android component from source.
 
 `.github/workflows/ship.yml` runs on pushes to `main` or a manual dispatch of
 `main`. It builds the matching x86_64 package pair, cross-builds the aarch64 pair,
-runs the package checks, uploads archives to the `packages` GitHub Release, then
-deploys one pacman database per architecture and `install.sh` to GitHub Pages. There is one job, with no promotion or
-provenance pipeline. Pull requests do not run on this machine.
+runs the package checks and uploads archives to the `packages` GitHub Release. A
+second job, on a GitHub machine, signs the APT and DNF indexes and deploys one
+pacman database per architecture and `install.sh` to GitHub Pages. Pull requests
+do not run on this machine.
 
 Before publishing changed packages, increment `packaging/arch/version.json`'s
 `release` (or update `version` and reset `release` to 1). Published filenames are
@@ -47,12 +48,10 @@ release; their dependencies on each system are in
 A release also writes the flake of `packaging/nixos` to the `nixos` branch, with the
 addresses and hashes of its own packages.
 
-The indexes are signed and served by Denial's package server, so a release reaches
-Ubuntu, Debian and Fedora only after this, run from a Denial checkout:
-
-```console
-tools/denial-builder droidloom-packages
-```
+The workflow's `publish` job signs the indexes on a GitHub machine, with the key in
+the `github-pages` environment (`SIGNING_KEY` and `SIGNING_PASSPHRASE`). APT's goes to
+the GitHub release, DNF's to Pages. Without the key the job leaves both out and
+publishes the rest.
 
 ### Manually controlled local worker
 

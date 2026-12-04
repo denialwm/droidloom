@@ -286,18 +286,16 @@ pub fn execute(action: Action) -> Result<()> {
             };
             fs::copy(repo.join("install.sh"), site.join("install.sh"))?;
             fs::write(site.join(".nojekyll"), "")?;
-            // Denial's workflow signs these APT and DNF indexes and serves them
-            // from packages.denialwm.org.
-            run(Command::new("tar")
-                .arg("-cf")
-                .arg(site.join("distros.tar"))
-                .arg("-C")
-                .arg(super::distros::output(&repo, version).join("index"))
-                .arg("."))?;
+            // The workflow signs these APT and DNF indexes before it publishes them.
+            run(Command::new("cp")
+                .arg("-r")
+                .arg(super::distros::output(&repo, version).join("index/apt"))
+                .arg(super::distros::output(&repo, version).join("index/rpm"))
+                .arg(&site))?;
             fs::write(
                 site.join("index.html"),
                 format!(
-                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux, Ubuntu, Debian, Fedora and NixOS on x86_64, Arch Linux ARM on aarch64. NVIDIA graphics are not supported yet; support is planned and under development, and <a href=\"https://denialwm.org/support.html\">supporting the project</a> helps it move forward.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n{}<p>The pacman packages are unsigned and delivered over HTTPS; the APT and DNF repositories are signed. The installer configures this policy only for the Droidloom repository.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/latest\">Packages and source</a></p></html>\n",
+                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux, Ubuntu, Debian, Fedora and NixOS on x86_64, Arch Linux ARM on aarch64.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n{}<p>The pacman packages are unsigned and delivered over HTTPS; the APT and DNF repositories are signed. The installer configures this policy only for the Droidloom repository.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/latest\">Packages and source</a></p></html>\n",
                     version.directory(),
                     gapps
                 ),

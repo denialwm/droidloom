@@ -20,11 +20,6 @@ jobs:
     timeout-minutes: 1380
     permissions:
       contents: write
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     env:
       CARGO_BUILD_JOBS: '1'
     steps:
@@ -75,12 +70,57 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: cargo run --locked -j 1 -p droidloom-package -- ship publish
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
+          name: site
           path: dist/pages
-      - uses: actions/deploy-pages@v4
-        id: deployment
+          retention-days: 7
       - name: Stop any remaining build containers
         if: always()
         run: cargo run --locked -j 1 -p droidloom-package -- runner cleanup
+
+  # Never on the build machine: this job holds the signing key.
+  publish:
+    needs: ship
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
+      - name: Sign the APT and DNF indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
+        run: |
+          cd site
+          if [ -z "$SIGNING_KEY" ]; then
+            echo '::warning::No signing key: left out Ubuntu, Debian and Fedora.'
+            rm -r apt rpm
+            exit
+          fi
+          export GNUPGHOME="$(mktemp -d)"
+          gpg --batch --import <<< "$SIGNING_KEY"
+          sign() {
+            gpg --batch --pinentry-mode loopback --passphrase-fd 3 --digest-algo SHA256 "$@" 3<<< "$SIGNING_PASSPHRASE"
+          }
+          sign --clearsign --output apt/InRelease apt/Release
+          sign --armor --detach-sign rpm/x86_64/repodata/repomd.xml
+          rm -r "$GNUPGHOME"
+          gh release upload packages apt/Packages apt/InRelease --clobber --repo "$GITHUB_REPOSITORY"
+          rm -r apt
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deployment

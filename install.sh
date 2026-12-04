@@ -26,7 +26,7 @@ as_root() {
 
 repository=$(mktemp)
 trap 'rm -f "$repository" "$repository.key"' EXIT HUP INT TERM
-repositories=https://packages.denialwm.org/droidloom
+releases=https://github.com/denialwm/droidloom/releases/download/packages
 
 pacman_install() {
 config=/etc/pacman.conf
@@ -36,7 +36,7 @@ cat > "$repository" <<REPO
 # Droidloom currently publishes unsigned packages over HTTPS.
 SigLevel = Never
 Server = https://denialwm.github.io/droidloom/$machine
-CacheServer = https://github.com/denialwm/droidloom/releases/download/packages
+CacheServer = $releases
 REPO
 
 # Refuse conflicting manual configurations instead of creating duplicate repos.
@@ -84,16 +84,15 @@ KEY
 }
 
 other_install() {
-  printf '%s\n' "This adds the signed Droidloom repository ($repositories)." \
+  printf '%s\n' "This adds the signed Droidloom repository on GitHub." \
     'Administrator access is needed to write the repository configuration and install packages.'
 }
 
 apt_install() {
   cat > "$repository" <<REPO
 Types: deb
-URIs: $repositories/apt
-Suites: stable
-Components: main
+URIs: $releases
+Suites: ./
 Architectures: amd64
 Signed-By: /etc/apt/keyrings/droidloom.asc
 REPO
@@ -110,7 +109,7 @@ dnf_install() {
   cat > "$repository" <<REPO
 [droidloom]
 name=Droidloom
-baseurl=$repositories/rpm/\$basearch
+baseurl=https://denialwm.github.io/droidloom/rpm/\$basearch
 enabled=1
 gpgcheck=0
 repo_gpgcheck=1

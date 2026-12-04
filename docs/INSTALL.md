@@ -78,7 +78,7 @@ To add the repository by hand instead, first check that the key's fingerprint is
 `AE41 08FA 5E91 E26B E0EE 331E 0F5B 3AD1 6E02 3091`:
 
 ```console
-curl -fLO https://packages.denialwm.org/denial-repo-key.asc
+curl -fLO https://denialwm.github.io/denial/denial-repo-key.asc
 gpg --show-keys --with-fingerprint denial-repo-key.asc
 ```
 
@@ -88,9 +88,8 @@ On Ubuntu and Debian:
 sudo install -D -m 644 denial-repo-key.asc /etc/apt/keyrings/droidloom.asc
 sudo tee /etc/apt/sources.list.d/droidloom.sources <<'END'
 Types: deb
-URIs: https://packages.denialwm.org/droidloom/apt
-Suites: stable
-Components: main
+URIs: https://github.com/denialwm/droidloom/releases/download/packages
+Suites: ./
 Architectures: amd64
 Signed-By: /etc/apt/keyrings/droidloom.asc
 END
@@ -105,7 +104,7 @@ sudo install -D -m 644 denial-repo-key.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloo
 sudo tee /etc/yum.repos.d/droidloom.repo <<'END'
 [droidloom]
 name=Droidloom
-baseurl=https://packages.denialwm.org/droidloom/rpm/$basearch
+baseurl=https://denialwm.github.io/droidloom/rpm/$basearch
 enabled=1
 gpgcheck=0
 repo_gpgcheck=1

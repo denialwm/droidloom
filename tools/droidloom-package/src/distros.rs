@@ -329,12 +329,12 @@ fn rpm(package: &Package, archive: &Path, work: &Path, output: &Path) -> Result<
     Ok(())
 }
 
-/// The APT and DNF indexes of the packages in `output`, unsigned. Both name
-/// archives on the GitHub release; packages.denialwm.org signs and serves them.
+/// The APT and DNF indexes of the packages in `output`, unsigned. APT's goes to
+/// the GitHub release beside the packages; DNF's, on Pages, names them there.
 fn index(output: &Path) -> Result<()> {
     let index = output.join("index");
-    let binary = index.join("apt/dists/stable/main/binary-amd64");
-    fs::create_dir_all(binary.join("by-hash/SHA256"))?;
+    let apt = index.join("apt");
+    fs::create_dir_all(&apt)?;
     let mut list = String::new();
     let mut packages = fs::read_dir(output)?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -351,25 +351,23 @@ fn index(output: &Path) -> Result<()> {
             return Err(format!("cannot read {file}").into());
         }
         list.push_str(&format!(
-            "{}Filename: pool/{file}\nSize: {}\nSHA256: {}\n\n",
+            "{}Filename: {file}\nSize: {}\nSHA256: {}\n\n",
             String::from_utf8(control.stdout)?,
             fs::metadata(&path)?.len(),
             sha256(&path)?
         ));
     }
-    let path = binary.join("Packages");
-    fs::write(&path, &list)?;
-    let digest = sha256(&path)?;
-    fs::copy(&path, binary.join("by-hash/SHA256").join(&digest))?;
+    fs::write(apt.join("Packages"), &list)?;
     let date = Command::new("date")
         .env("LC_ALL", "C")
         .args(["-u", "+%a, %d %b %Y %H:%M:%S UTC"])
         .output()?;
     fs::write(
-        index.join("apt/dists/stable/Release"),
+        apt.join("Release"),
         format!(
-            "Origin: Droidloom\nLabel: Droidloom\nSuite: stable\nCodename: stable\nDate: {}\nArchitectures: amd64\nComponents: main\nAcquire-By-Hash: yes\nDescription: Android applications in native Wayland windows\nSHA256:\n {digest} {} main/binary-amd64/Packages\n",
+            "Origin: Droidloom\nLabel: Droidloom\nSuite: stable\nDate: {}\nArchitectures: amd64\nDescription: Android applications in native Wayland windows\nSHA256:\n {} {} Packages\n",
             String::from_utf8(date.stdout)?.trim(),
+            sha256(&apt.join("Packages"))?,
             list.len()
         ),
     )?;
