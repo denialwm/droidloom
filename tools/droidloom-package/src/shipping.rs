@@ -1,7 +1,7 @@
 //! Small release interface shared by local runs and GitHub Actions.
 use super::{
     Architecture, Result, Version,
-    base::{Decision, PAGES},
+    base::{Decision, PAGES, sha256},
     repository, run,
 };
 use clap::Subcommand;
@@ -181,10 +181,18 @@ pub fn execute(action: Action) -> Result<()> {
             };
             fs::copy(repo.join("install.sh"), site.join("install.sh"))?;
             fs::write(site.join(".nojekyll"), "")?;
+            // Denial's workflow signs these APT and DNF indexes and serves them
+            // from packages.denialwm.org.
+            run(Command::new("tar")
+                .arg("-cf")
+                .arg(site.join("distros.tar"))
+                .arg("-C")
+                .arg(super::distros::output(&repo, version).join("index"))
+                .arg("."))?;
             fs::write(
                 site.join("index.html"),
                 format!(
-                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux on x86_64, Arch Linux ARM on aarch64. NVIDIA graphics are not supported yet; support is planned and under development, and <a href=\"https://denialwm.org/support.html\">supporting the project</a> helps it move forward.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n{}<p>Packages are unsigned and delivered over HTTPS. The installer configures this policy only for the Droidloom repository.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/latest\">Packages and source</a></p></html>\n",
+                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux, Ubuntu, Debian, Fedora and NixOS on x86_64, Arch Linux ARM on aarch64. NVIDIA graphics are not supported yet; support is planned and under development, and <a href=\"https://denialwm.org/support.html\">supporting the project</a> helps it move forward.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n{}<p>The pacman packages are unsigned and delivered over HTTPS; the APT and DNF repositories are signed. The installer configures this policy only for the Droidloom repository.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/latest\">Packages and source</a></p></html>\n",
                     version.directory(),
                     gapps
                 ),
@@ -213,31 +221,21 @@ pub fn execute(action: Action) -> Result<()> {
                 .arg("HEAD"))?;
             // Preflight every asset before any upload. Same-version rebuilds may
             // resume only when their bytes match; never replace published files.
+            let distros = super::distros::packages(&repo, version)?;
             let mut pending = Vec::new();
-            for path in packages.into_iter().chain(std::iter::once(&source)) {
+            for path in packages.into_iter().chain(&distros).chain(std::iter::once(&source)) {
                 let name = path
                     .file_name()
                     .unwrap()
                     .to_str()
                     .ok_or("non-UTF8 filename")?;
-                if release["assets"]
+                let published = release["assets"]
                     .as_array()
-                    .is_some_and(|assets| assets.iter().any(|a| a["name"].as_str() == Some(name)))
-                {
-                    let temporary = tempfile::tempdir()?;
-                    run(gh()
-                        .args(["release", "download", RELEASE, "--pattern", name, "--dir"])
-                        .arg(temporary.path()))?;
-                    let status = Command::new("cmp")
-                        .arg("--silent")
-                        .arg(path)
-                        .arg(temporary.path().join(name))
-                        .status()?;
-                    if !status.success() {
-                        return Err(format!("{name} is already published with different bytes; increase packaging/arch/version.json release").into());
-                    }
-                } else {
-                    pending.push(path);
+                    .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == Some(name)));
+                match published {
+                    None => pending.push(path),
+                    Some(asset) if asset["digest"].as_str() == Some(&format!("sha256:{}", sha256(path)?)) => {}
+                    Some(_) => return Err(format!("{name} is already published with different bytes; increase packaging/arch/version.json release").into()),
                 }
             }
             for path in pending {

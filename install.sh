@@ -1,11 +1,12 @@
 #!/bin/sh
-# Install or update Droidloom on Arch Linux (x86_64) or Arch Linux ARM (aarch64).
+# Install or update Droidloom on Arch Linux (x86_64), Arch Linux ARM (aarch64),
+# Ubuntu, Debian and Fedora (x86_64).
 set -eu
 
 packages='droidloom-runtime droidloom-image'
 case "${1:-}" in
   --help|-h)
-    printf 'Usage: sh install.sh [--gapps]\nAdds the Droidloom pacman repository and installs/updates Droidloom.\n--gapps also installs Google apps (Play Store and Play services).\n'
+    printf 'Usage: sh install.sh [--gapps]\nAdds the Droidloom package repository and installs/updates Droidloom.\n--gapps also installs Google apps (Play Store and Play services).\n'
     exit 0 ;;
   --gapps) packages="$packages droidloom-gapps" ;;
   '') ;;
@@ -17,18 +18,19 @@ case "$machine" in
   x86_64|aarch64) ;;
   *) echo 'Droidloom packages require x86_64 or aarch64.' >&2; exit 1 ;;
 esac
-command -v pacman >/dev/null || { echo 'This installer requires Arch Linux and pacman.' >&2; exit 1; }
-
-# Keep privileges in this small, reviewable installer. Pacman owns installation,
+# Keep privileges in this small, reviewable installer. The package manager owns installation,
 # dependencies, updates and lifecycle hooks; no runtime setup is performed here.
 as_root() {
   if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
 }
 
+repository=$(mktemp)
+trap 'rm -f "$repository" "$repository.key"' EXIT HUP INT TERM
+repositories=https://packages.denialwm.org/droidloom
+
+pacman_install() {
 config=/etc/pacman.conf
 include=/etc/pacman.d/droidloom.conf
-repository=$(mktemp)
-trap 'rm -f "$repository"' EXIT HUP INT TERM
 cat > "$repository" <<REPO
 [droidloom]
 # Droidloom currently publishes unsigned packages over HTTPS.
@@ -56,4 +58,85 @@ fi
 # Full upgrade avoids Arch partial upgrades; keep pacman's confirmation prompt.
 # shellcheck disable=SC2086 # package names, split on purpose
 as_root pacman -Syu --needed $packages
+}
+
+# The key that signs the APT and DNF repositories.
+write_key() {
+  cat > "$repository.key" <<'KEY'
+-----BEGIN PGP PUBLIC KEY BLOCK-----
+
+mDMEamT4UxYJKwYBBAHaRw8BAQdAHCgDMjTKWvlTgtI0C0YWWcEqbXzmlEFi0+fk
+vzsxg1a0QURvY3RvciBMb2dpeCAoRGVuaWFsIFJlcG9zaXRvcnkgU2lnbmluZykg
+PGRvY3Rvci5sb2dpeEBnbWFpbC5jb20+iJYEExYKAD4WIQSuQQj6XpHia+DuMx4P
+WzrRbgIwkQUCamT4UwIbAQUJCWYBgAULCQgHAgYVCgkICwIEFgIDAQIeAQIXgAAK
+CRAPWzrRbgIwkREzAQD/cXGPfwLvWsixzYDHJsCBEV0FcZ5vuR4dSXFcYzpRNQD9
+FqZGLCAKKsI6uFMG7WTschlsFO+LMsN2RIAFl2TTZwC4MwRqZPhTFgkrBgEEAdpH
+DwEBB0CFzTLBDzyZXdBfJSTKwiHBuU0erN5h+BJiiyTEWAWkaIj1BBgWCgAmFiEE
+rkEI+l6R4mvg7jMeD1s60W4CMJEFAmpk+FMCGwIFCQHhM4AAgQkQD1s60W4CMJF2
+IAQZFgoAHRYhBAsFZbAkDYPGu+VYI2viHKrN0My3BQJqZPhTAAoJEGviHKrN0My3
+Ct0BAPHSeHV1ONmzO3nJTzVw9f0o7XHNmp7ZUeTEbegwRcngAQDIICiDV+MLXwJo
+HEVYwuw079te7rwAzEPYzASDflXKCyUQAP9tTrtAGhND/jl4YOjNx2wGzIj2J9C4
+PO4RsuVQrxy+hwD8Duuz1jmsxl9P3UiX4RoleJHcjQi+2iszd/Sog1pslwU=
+=gCe+
+-----END PGP PUBLIC KEY BLOCK-----
+KEY
+  as_root install -D -m 644 "$repository.key" "$1"
+}
+
+other_install() {
+  printf '%s\n' "This adds the signed Droidloom repository ($repositories)." \
+    'Administrator access is needed to write the repository configuration and install packages.'
+}
+
+apt_install() {
+  cat > "$repository" <<REPO
+Types: deb
+URIs: $repositories/apt
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/droidloom.asc
+REPO
+  other_install
+  write_key /etc/apt/keyrings/droidloom.asc
+  as_root install -m 644 "$repository" /etc/apt/sources.list.d/droidloom.sources
+  as_root apt-get update
+  # shellcheck disable=SC2086 # package names, split on purpose
+  as_root apt-get install $packages
+}
+
+dnf_install() {
+  # The signed index carries each package's checksum.
+  cat > "$repository" <<REPO
+[droidloom]
+name=Droidloom
+baseurl=$repositories/rpm/\$basearch
+enabled=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+REPO
+  other_install
+  write_key /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+  as_root install -m 644 "$repository" /etc/yum.repos.d/droidloom.repo
+  # shellcheck disable=SC2086 # package names, split on purpose
+  as_root dnf install --refresh $packages
+}
+
+if command -v pacman >/dev/null; then
+  pacman_install
+elif [ -e /etc/NIXOS ]; then
+  echo 'On NixOS, Droidloom is a flake: https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md' >&2
+  exit 1
+elif [ "$machine" != x86_64 ]; then
+  echo 'On aarch64, Droidloom packages are for Arch Linux ARM only.' >&2
+  exit 1
+elif command -v apt-get >/dev/null; then
+  apt_install
+elif command -v dnf >/dev/null; then
+  dnf_install
+else
+  echo 'Droidloom has packages for Arch Linux, Ubuntu, Debian, Fedora and NixOS.' >&2
+  exit 1
+fi
 printf '\nDroidloom is installed. Run droidloomctl start as your ordinary desktop user.\n'

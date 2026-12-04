@@ -410,6 +410,16 @@ pub fn output(repo: &Path, version: &Version) -> PathBuf {
     repo.join("dist/distros").join(version.directory())
 }
 
+/// This release's Debian and RPM packages.
+pub fn packages(repo: &Path, version: &Version) -> Result<Vec<PathBuf>> {
+    let mut packages = fs::read_dir(output(repo, version))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    packages.retain(|path| path.is_file());
+    packages.sort();
+    Ok(packages)
+}
+
 /// Makes this release's x86_64 Debian and RPM packages. The Android base and
 /// the Google apps keep the files they were first published with.
 pub fn release(repo: &Path) -> Result<()> {
