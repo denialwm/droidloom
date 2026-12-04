@@ -10,13 +10,13 @@
     "version": "4.9.20260513-49"
   },
   "image": {
-    "hash": "sha256:563b90ea1ced30bcb7b01fa8ec1dcbd9d50a0167879d1aaa53b480f46ec7f6c8",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-image-0.1.0-60-x86_64.pkg.tar.zst",
-    "version": "0.1.0-60"
+    "hash": "sha256:f9d57c914eaef4d64a70b6fd2ca6259771f0f48c68552166284a0bc54d5f0b74",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-image-0.1.0-61-x86_64.pkg.tar.zst",
+    "version": "0.1.0-61"
   },
   "runtime": {
-    "hash": "sha256:755647d7475f0b4671b9801da06b15537fedfe368e21e3d1a37ecf399f63b9da",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-runtime-0.1.0-60-x86_64.pkg.tar.zst",
-    "version": "0.1.0-60"
+    "hash": "sha256:399b1b2e8e6bf7afd980b104a925fbe909315622fa854855247b3bf19a41a470",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-runtime-0.1.0-61-x86_64.pkg.tar.zst",
+    "version": "0.1.0-61"
   }
 }
