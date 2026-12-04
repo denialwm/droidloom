@@ -2010,7 +2010,7 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
         create_mount_target(&target)?;
         bind_mount(&text_socket, &target, false)?;
     }
-    // Clipboard, notifications and media players go to the presenter.
+    // Clipboard, notifications, media players and web links go to the presenter.
     // Audio, the GPU server and the device broker (haptics, camera,
     // fingerprint, location) are separate user brokers. The audio broker's
     // media volume and the device broker's brightness are framework-only
@@ -2021,6 +2021,7 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
         "clipboard",
         "notifications",
         "media",
+        "links",
         "audio",
         "gpu",
         "haptics",

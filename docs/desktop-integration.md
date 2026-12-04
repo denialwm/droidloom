@@ -55,6 +55,18 @@ host from suspend. Every other Android alarm waits until the computer is awake.
 Phones and tablets keep Android's own behaviour: they wake with a dark screen and
 suspend again. The host's chassis decides, as `hostnamectl chassis` shows it.
 
+## Links
+
+A web link opened in an Android app goes to the Android app that owns it, as
+Android decides it. Every other web link opens in the Android browser, or, when
+no Android browser is installed, in the host's default browser through the
+desktop portal.
+
+A link with an app's own scheme, such as `tg:` or a sign-in's return address,
+leads from the host back to the Android app. The app's desktop entry names these
+schemes, except those an application of the host already opens. By hand:
+`droidloomctl launch PACKAGE LINK`.
+
 ## Media players
 
 Each active Android media session is an MPRIS player on the session bus,

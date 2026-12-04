@@ -10,7 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use clap::Parser;
-use droidloom_applications::{CatalogPaths, ControlCatalog, reconcile, remove_managed};
+use droidloom_applications::{
+    CatalogPaths, ControlCatalog, reconcile, refresh_link_handlers, remove_managed,
+};
 use droidloom_supervisor::control::DEFAULT_CONTROL_SOCKET;
 
 mod theme;
@@ -50,13 +52,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     if cli.remove_managed {
         let count = remove_managed(&paths)?;
+        refresh_link_handlers(&paths.applications);
         println!("Removed {count} Droidloom launcher/icon entries; Android data retained.");
         return Ok(());
     }
     let mut catalog = ControlCatalog::new(cli.socket.clone(), cli.user);
 
     if cli.once {
-        reconcile(&paths, &mut catalog)?;
+        if reconcile(&paths, &mut catalog)?.changed() {
+            refresh_link_handlers(&paths.applications);
+        }
         return Ok(());
     }
 
@@ -81,6 +86,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match reconcile(&paths, &mut catalog) {
                     Ok(summary) => {
                         if summary.changed() {
+                            refresh_link_handlers(&paths.applications);
                             eprintln!(
                                 "droidloom-applications: {} launchers, {} icons updated, {} stale entries removed",
                                 summary.applications,

@@ -15,6 +15,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.graphics.Rect;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -584,6 +585,45 @@ final class DroidloomTaskBackend {
             }
         }, true /* traverseTopToBottom */);
         for (Task task : hidden) setHostHidden(task, false);
+    }
+
+    /**
+     * Opens a link in `owner`, as a browser does. The activity may only pass the
+     * link on and finish, as a sign-in's does, so nothing waits for a window:
+     * the task observer publishes whatever the app shows.
+     */
+    void open(String owner, Uri link, int user) {
+        Intent intent = new Intent(Intent.ACTION_VIEW, link)
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).setPackage(owner);
+        final int uid = Binder.getCallingUid();
+        final int pid = Binder.getCallingPid();
+        if (uid != Process.ROOT_UID && uid != Process.SYSTEM_UID) {
+            throw new SecurityException("Droidloom links require root or system");
+        }
+        final List<ResolveInfo> activities = mService.mContext.getPackageManager()
+                .queryIntentActivitiesAsUser(intent, PackageManager.MATCH_DEFAULT_ONLY, user);
+        // The system may start an app's private activities; a web page may not.
+        activities.removeIf(activity -> !activity.activityInfo.exported
+                || activity.activityInfo.permission != null);
+        if (activities.isEmpty()) {
+            throw new IllegalArgumentException(owner + " does not open such links");
+        }
+        ActivityInfo info = activities.get(0).activityInfo;
+        intent.setComponent(new ComponentName(info.packageName, info.name));
+        ActivityOptions options = ActivityOptions.makeBasic();
+        options.setLaunchDisplayId(0);
+        options.setLaunchWindowingMode(android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM);
+        final String affinity = taskAffinity(intent.getComponent(), user);
+        synchronized (mService.mGlobalLock) {
+            showHostHiddenTasks(intent.getComponent(), affinity, user);
+        }
+        int status = mService.getActivityStartController().obtainStarter(intent, "Droidloom link")
+                .setCallingPid(pid).setCallingUid(uid)
+                .setActivityOptions(options.toBundle(), pid, uid).setUserId(user).execute();
+        if (!ActivityManager.isStartResultSuccessful(status)) {
+            throw new IllegalStateException("Link start failed: " + status);
+        }
     }
 
     /** Starts `intent` as a new freeform task of `owner` and publishes its window. */

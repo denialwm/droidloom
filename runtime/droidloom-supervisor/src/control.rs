@@ -167,6 +167,9 @@ pub enum ControlRequest {
         /// Initial Android task extent as WIDTHxHEIGHT pixels; restarts this app.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resolution: Option<String>,
+        /// A link to open in the package, in place of its launcher activity.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uri: Option<String>,
         /// Android user identifier.
         user: u32,
     },
@@ -293,6 +296,9 @@ pub struct AndroidApplication {
     pub component: String,
     /// Stable version/resource identity used to cache its rendered icon.
     pub icon_key: String,
+    /// The URI schemes of links it opens, as Android declares them.
+    #[serde(default)]
+    pub schemes: Vec<String>,
 }
 
 /// What `ApplicationAction` does to a package.
@@ -640,6 +646,7 @@ impl Daemon {
                 package,
                 component,
                 resolution,
+                uri,
                 user,
             } => self.launch(
                 peer_uid,
@@ -647,6 +654,7 @@ impl Daemon {
                 &package,
                 component.as_deref(),
                 resolution.as_deref(),
+                uri.as_deref(),
                 user,
             ),
             ControlRequest::ListApplications { user } => self.list_applications(peer_uid, user),
@@ -900,6 +908,7 @@ impl Daemon {
         package: &str,
         component: Option<&str>,
         resolution: Option<&str>,
+        uri: Option<&str>,
         user: u32,
     ) -> Result<ControlResponse, ControlError> {
         validate_package(package)?;
@@ -917,6 +926,9 @@ impl Daemon {
                 )));
             }
         }
+        if let Some(uri) = uri {
+            validate_link(uri)?;
+        }
         validate_android_user(user)?;
         let active = self.require_active_cell(peer_uid, Some(spec_path))?;
         let started = Instant::now();
@@ -929,6 +941,7 @@ impl Daemon {
             package,
             component,
             resolution,
+            uri,
             user,
             &self.progress,
         )?;
@@ -1941,6 +1954,42 @@ fn validate_package(package: &str) -> Result<(), ControlError> {
     }
 }
 
+/// An app's own link (`tg://resolve?domain=x`). Web addresses go to a browser,
+/// and nothing else names host or app files to Android.
+fn validate_link(uri: &str) -> Result<(), ControlError> {
+    let scheme = uri.split_once(':').map_or("", |(scheme, _)| scheme);
+    if uri.len() <= 8192 && link_scheme(scheme) && !uri.contains(char::is_control) {
+        Ok(())
+    } else {
+        Err(ControlError::Invalid("not an app link".into()))
+    }
+}
+
+/// Whether the host may hand links of this URI scheme to an Android app.
+#[must_use]
+pub fn link_scheme(scheme: &str) -> bool {
+    const BROWSER: [&str; 12] = [
+        "about",
+        "android-app",
+        "android.resource",
+        "blob",
+        "content",
+        "data",
+        "file",
+        "ftp",
+        "http",
+        "https",
+        "intent",
+        "javascript",
+    ];
+    scheme.len() <= 64
+        && scheme.starts_with(|c: char| c.is_ascii_lowercase())
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+-.".contains(&b))
+        && !BROWSER.contains(&scheme)
+}
+
 fn validate_component(component: &str) -> Result<(), ControlError> {
     if component.len() <= 511
         && component
@@ -2471,6 +2520,7 @@ mod tests {
             package: "org.mozilla.firefox".into(),
             component: Some("org.mozilla.firefox/.App".into()),
             resolution: Some("2560x1440".into()),
+            uri: Some("tg://resolve?domain=x".into()),
             user: 0,
         };
         let encoded = serde_json::to_vec(&request).unwrap();
@@ -2478,6 +2528,23 @@ mod tests {
             serde_json::from_slice::<ControlRequest>(&encoded).unwrap(),
             request
         );
+    }
+
+    #[test]
+    fn only_app_links_reach_android() {
+        assert!(validate_link("tg://resolve?domain=x").is_ok());
+        assert!(validate_link("com.example.app:/oauth?code=1").is_ok());
+        for link in [
+            "",
+            "plain",
+            "https://example.com",
+            "file:///etc/passwd",
+            "intent://x#Intent;end",
+            "TG://x",
+            "tg://a\nb",
+        ] {
+            assert!(validate_link(link).is_err(), "{link}");
+        }
     }
 
     #[test]
@@ -2734,6 +2801,7 @@ mod tests {
                 package: "org.mozilla.firefox".into(),
                 component: "org.mozilla.firefox/.App".into(),
                 icon_key: "125:42:17301504".into(),
+                schemes: vec!["firefox".into()],
             }])
             .is_ok()
         );

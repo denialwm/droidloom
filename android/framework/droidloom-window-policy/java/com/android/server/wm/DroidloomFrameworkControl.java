@@ -136,6 +136,10 @@ public final class DroidloomFrameworkControl {
                 service.mContext.getSystemService(PowerManager.class).wakeUp(
                         SystemClock.uptimeMillis(), 1, "droidloom:launch");
                 service.mWindowManager.dismissKeyguard(null, null);
+                if (request.has("uri")) {
+                    backend.open(owner, android.net.Uri.parse(request.getString("uri")), 0);
+                    return "opened";
+                }
                 // Explicit resolution launches retain the old launcher's -S behavior.
                 // Ordinary reopens keep Android's task and activity reuse semantics.
                 if (bounds != null) ActivityManager.getService().forceStopPackage(owner, 0);

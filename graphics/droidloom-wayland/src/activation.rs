@@ -152,14 +152,7 @@ impl Activation {
         }
         let token = manager.get_activation_token(qh, (object, generation));
         token.set_app_id(app_id.to_owned());
-        if let Some((serial, seat, surface, at)) = &self.input
-            && at.elapsed() <= Duration::from_secs(5)
-            && seat.is_alive()
-            && surface.is_alive()
-        {
-            token.set_serial(*serial, seat);
-            token.set_surface(surface);
-        }
+        self.sign(&token);
         // The compositor may deny this request, including requests without a
         // recent input serial. Never manufacture focus or replay Android input.
         token.commit();
@@ -167,6 +160,17 @@ impl Activation {
             "Droidloom requested host activation: task object={} package={app_id}",
             object.0
         );
+    }
+    /// Opens `link` in the host's browser, with the right to come to the front
+    /// that the click on the link gives.
+    pub(super) fn open_link(&self, qh: &QueueHandle<App>, link: String) {
+        let Some(manager) = &self.manager else {
+            crate::links::open(link, None);
+            return;
+        };
+        let token = manager.get_activation_token(qh, HostLink(link));
+        self.sign(&token);
+        token.commit();
     }
     pub(super) fn mapped(&mut self, object: TaskObjectId, surface: &WlSurface) {
         if let Some(token) = self.tokens.mapped(object)
@@ -178,9 +182,39 @@ impl Activation {
     pub(super) fn remove(&mut self, object: TaskObjectId) {
         self.tokens.remove(object);
     }
+    /// Ties a token to the user's last input, when it is recent.
+    fn sign(&self, token: &XdgActivationTokenV1) {
+        if let Some((serial, seat, surface, at)) = &self.input
+            && at.elapsed() <= Duration::from_secs(5)
+            && seat.is_alive()
+            && surface.is_alive()
+        {
+            token.set_serial(*serial, seat);
+            token.set_surface(surface);
+        }
+    }
     pub(super) fn clear(&mut self) {
         self.tokens.clear();
         self.input = None;
+    }
+}
+
+/// A link waiting for its browser's activation token.
+struct HostLink(String);
+
+impl Dispatch<XdgActivationTokenV1, HostLink> for App {
+    fn event(
+        _state: &mut Self,
+        proxy: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        link: &HostLink,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            proxy.destroy();
+            crate::links::open(link.0.clone(), Some(token));
+        }
     }
 }
 

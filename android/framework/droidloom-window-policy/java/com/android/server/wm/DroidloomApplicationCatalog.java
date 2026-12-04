@@ -9,9 +9,11 @@ package com.android.server.wm;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.PackageManagerInternal;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -19,6 +21,11 @@ import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.Drawable;
 import android.util.Base64;
+
+import com.android.internal.pm.pkg.component.ParsedActivity;
+import com.android.internal.pm.pkg.component.ParsedIntentInfo;
+import com.android.server.LocalServices;
+import com.android.server.pm.pkg.AndroidPackage;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -31,6 +38,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * In-process package manager/resource adapter for Droidloom's host catalog.
@@ -65,6 +73,7 @@ final class DroidloomApplicationCatalog {
                 activity -> component(activity).flattenToString()));
 
         JSONArray result = new JSONArray();
+        Set<String> linked = new HashSet<>();
         for (ResolveInfo activity : activities) {
             ComponentName component = component(activity);
             CharSequence loadedLabel = activity.loadLabel(packageManager);
@@ -79,9 +88,34 @@ final class DroidloomApplicationCatalog {
             entry.put("component", component.flattenToString());
             entry.put("icon_key", iconKey(packageManager, component) + ":"
                     + Integer.toHexString(context.getResources().getConfiguration().getLocales().toLanguageTags().hashCode()));
+            // Only a package's first launcher entry takes its links.
+            if (linked.add(component.getPackageName())) {
+                entry.put("schemes", new JSONArray(linkSchemes(component.getPackageName())));
+            }
             result.put(entry);
         }
         return result;
+    }
+
+    /** The URI schemes whose links a browser may open in the package. */
+    private static Set<String> linkSchemes(String packageName) {
+        Set<String> schemes = new TreeSet<>();
+        AndroidPackage installed = LocalServices.getService(PackageManagerInternal.class)
+                .getPackage(packageName);
+        if (installed == null) return schemes;
+        for (ParsedActivity activity : installed.getActivities()) {
+            if (!activity.isExported() || !activity.isEnabled()) continue;
+            for (ParsedIntentInfo info : activity.getIntents()) {
+                IntentFilter filter = info.getIntentFilter();
+                if (!filter.hasAction(Intent.ACTION_VIEW)
+                        || !filter.hasCategory(Intent.CATEGORY_BROWSABLE)
+                        || !filter.hasCategory(Intent.CATEGORY_DEFAULT)) continue;
+                for (int i = 0; i < filter.countDataSchemes(); i++) {
+                    schemes.add(filter.getDataScheme(i));
+                }
+            }
+        }
+        return schemes;
     }
 
     static String renderIcon(Context context, int userId, ComponentName requested, int size)

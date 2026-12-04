@@ -489,4 +489,6 @@ binds SystemUI and presenter over host channel 6, `%t/droidloom/media.sock`
 bound at `/dev/socket/droidloom-framework-host/media`: big-endian u32-framed
 JSON, whole player records up to 1 MiB with artwork only when metadata
 changed, and removals by player ID. The presenter answers with commands by
-player ID and drops every player when the connection ends.
+player ID and drops every player when the connection ends. Web links for the
+host's browser use host channel 7, `%t/droidloom/links.sock`: one connection from
+SystemUI per link, UTF-8 until its end, `http` and `https` only.

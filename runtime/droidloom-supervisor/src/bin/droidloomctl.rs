@@ -140,6 +140,8 @@ enum Command {
     Launch {
         /// Android package name.
         package: String,
+        /// Link to open in the app, as tg://resolve?domain=NAME.
+        uri: Option<String>,
         /// Optional flattened PACKAGE/ACTIVITY component.
         #[arg(long)]
         component: Option<String>,
@@ -333,6 +335,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
             Command::Launch {
                 package,
+                uri,
                 component,
                 resolution,
                 user,
@@ -342,6 +345,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 package,
                 component,
                 resolution,
+                uri,
                 user,
             },
             Command::Applications { user } => ControlRequest::ListApplications { user },

@@ -19,6 +19,7 @@ public class SystemUIService extends Service {
     private com.android.systemui.media.MediaBridge media;
     private com.android.systemui.clipboard.ClipboardBridge clipboard;
     private com.android.systemui.wifi.WifiProvisioning wifi;
+    private com.android.systemui.links.HostBrowser browser;
     private com.android.systemui.levels.HostVolume volume;
     private com.android.systemui.levels.HostBrightness brightness;
     @Override public void onCreate() {
@@ -41,6 +42,8 @@ public class SystemUIService extends Service {
         media.start();
         wifi = new com.android.systemui.wifi.WifiProvisioning(this);
         wifi.start();
+        browser = new com.android.systemui.links.HostBrowser(this);
+        browser.start();
         volume = new com.android.systemui.levels.HostVolume(this);
         volume.start();
         brightness = new com.android.systemui.levels.HostBrightness(this);
@@ -55,6 +58,7 @@ public class SystemUIService extends Service {
         if (notifications != null) notifications.close();
         if (media != null) media.close();
         if (wifi != null) wifi.close();
+        if (browser != null) browser.close();
         if (volume != null) volume.close();
         if (brightness != null) brightness.close();
         super.onDestroy();

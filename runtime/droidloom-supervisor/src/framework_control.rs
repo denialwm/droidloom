@@ -68,12 +68,18 @@ pub(super) fn launch_in_cell(
     package: &str,
     component: Option<&str>,
     resolution: Option<&str>,
+    uri: Option<&str>,
     user: u32,
     progress: &Reporter,
 ) -> Result<String, ControlError> {
     let mut request = serde_json::json!({"user":user,"package":package});
     if let Some(component) = component {
         request["component"] = component.into();
+    }
+    if let Some(uri) = uri {
+        // The app goes on where it was, so a saved size never restarts it.
+        request["uri"] = uri.into();
+        return framework_request(init, framework_wire::LAUNCH, progress, &request);
     }
     if let Some(resolution) = resolution {
         let dimensions = parse_launch_resolution(resolution)?;

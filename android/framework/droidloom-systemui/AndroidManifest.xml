@@ -34,5 +34,19 @@
         <activity android:name=".mediaprojection.permission.MediaProjectionPermissionActivity"
             android:exported="true" android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay" />
+        <!-- HostBrowser enables it while no Android browser is installed. In a
+             task of its own, so the linking app stays on top of its own. -->
+        <activity android:name=".links.HostBrowserActivity" android:label="Web browser"
+            android:exported="true" android:enabled="false" android:excludeFromRecents="true"
+            android:launchMode="singleInstance" android:taskAffinity="droidloom.links"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

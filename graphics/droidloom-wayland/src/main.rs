@@ -21,6 +21,7 @@ mod insets;
 mod keyboard_layout;
 mod keys;
 mod layers;
+mod links;
 mod media;
 mod notifications;
 mod presentation_audit;
@@ -441,6 +442,7 @@ struct App {
     clipboard: clipboard::Clipboard,
     clipboard_inputs: VecDeque<(TaskObjectId, InputEvent, u64)>,
     text_input: text_input::TextInput,
+    links: links::Links,
     /// Android's hint for each group of the host keymap, and the active group.
     keyboard_groups: Vec<keyboard_layout::Hint>,
     keyboard_group: u32,
@@ -4230,6 +4232,7 @@ fn run() -> Result<(), PresenterError> {
             socket_path.with_file_name("text-input.sock"),
             globals.bind(&qh, 1..=1, ()).ok(),
         )?,
+        links: links::Links::start(socket_path.with_file_name("links.sock"))?,
         keyboard_groups: Vec::new(),
         keyboard_group: 0,
         registry_state: RegistryState::new(&globals),
@@ -4429,6 +4432,11 @@ fn poll_sources(
             revents: 0,
         });
     }
+    descriptors.push(libc::pollfd {
+        fd: app.links.fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    });
     if let Some((fd, events)) = app.direct_input.fd() {
         descriptors.push(libc::pollfd {
             fd,
@@ -4528,6 +4536,14 @@ fn poll_sources(
         .any(|event| Some(event.fd) == controllers && event.revents & libc::POLLIN != 0)
     {
         app.controllers.readable();
+    }
+    let links = app.links.fd();
+    if descriptors
+        .iter()
+        .any(|event| event.fd == links && event.revents & libc::POLLIN != 0)
+        && let Some(link) = app.links.next()
+    {
+        app.activation.open_link(&event_queue.handle(), link);
     }
     app.direct_input.notify_ready(descriptors);
     if app
