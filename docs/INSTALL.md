@@ -2,7 +2,7 @@
 
 This guide covers the preview packages for Arch Linux, Ubuntu, Debian, Fedora and
 NixOS on x86_64, and for Arch Linux ARM on aarch64. They are all in the
-[latest release](https://github.com/denialwm/droidloom/releases/latest). To
+[packages release](https://github.com/denialwm/droidloom/releases/tag/packages). To
 produce the packages yourself, follow [BUILDING.md](BUILDING.md), then return
 here.
 

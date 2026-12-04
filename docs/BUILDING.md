@@ -12,8 +12,10 @@ it does not rebuild every upstream Android component from source.
 `main`. It builds the matching x86_64 package pair, cross-builds the aarch64 pair,
 runs the package checks and uploads archives to the `packages` GitHub Release. A
 second job, on a GitHub machine, signs the APT and DNF indexes and deploys one
-pacman database per architecture and `install.sh` to GitHub Pages. Pull requests
-do not run on this machine.
+pacman database per architecture and `install.sh` to GitHub Pages. Last, a new
+version gets its own GitHub Release, `v<version>-<release>`, with the commits
+since the last one as notes and no files, so that watchers hear of it. Pull
+requests do not run on this machine.
 
 Before publishing changed packages, increment `packaging/arch/version.json`'s
 `release` (or update `version` and reset `release` to 1). Published filenames are

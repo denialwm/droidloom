@@ -85,6 +85,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: write
       pages: write
       id-token: write
@@ -124,3 +125,31 @@ jobs:
           path: site
       - uses: actions/deploy-pages@v4
         id: deployment
+      # Watchers hear only of new releases, and every package goes into the
+      # "packages" release. This one holds notes and no files.
+      - name: Announce a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          version=$(gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$GH_REPO/contents/packaging/arch/version.json?ref=$GITHUB_SHA" |
+            jq -r '.version + "-" + (.release | tostring)')
+          if gh release view "v$version" > /dev/null 2>&1; then
+            exit
+          fi
+          # This run is not a success yet: the newest one shipped the last version.
+          shipped=$(gh api "repos/$GH_REPO/actions/workflows/ship.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha')
+          {
+            echo 'Update with your package manager, or follow the'
+            echo "[installation guide](https://github.com/$GH_REPO/blob/main/docs/INSTALL.md)."
+            echo "The packages are in the [packages release](https://github.com/$GH_REPO/releases/tag/packages)."
+            echo
+            echo '## Changes'
+            echo
+            gh api "repos/$GH_REPO/compare/$shipped...$GITHUB_SHA" \
+              --jq '.commits | reverse[] | .commit.message | split("\n")[0] | select(startswith("Package release") | not) | "- " + .'
+          } > notes.md
+          gh release create "v$version" --target "$GITHUB_SHA" --title "Droidloom $version" --notes-file notes.md --latest
