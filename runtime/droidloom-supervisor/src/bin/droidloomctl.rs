@@ -541,6 +541,18 @@ fn gpu(choice: Option<&droidloom_supervisor::host_gpu::GpuChoice>) -> Result<(),
     Ok(())
 }
 
+/// Says before Android starts that the disk with its data is almost full.
+fn warn_low_storage() {
+    let spec = fs::read(DEFAULT_CELL_SPEC)
+        .ok()
+        .and_then(|spec| serde_json::from_slice::<droidloom_supervisor::CellSpec>(&spec).ok());
+    if let Some(shortage) =
+        spec.and_then(|spec| droidloom_supervisor::host_storage::shortage(&spec.data_dir))
+    {
+        eprintln!("Warning: {shortage}.");
+    }
+}
+
 fn session_lifecycle(
     operation: &str,
     json: bool,
@@ -561,6 +573,9 @@ fn session_lifecycle(
         if !status.success() {
             return Err("could not reload the installed Droidloom user service".into());
         }
+    }
+    if operation != "stop" {
+        warn_low_storage();
     }
     let mut operation = operation;
     if operation != "stop"

@@ -2,14 +2,132 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
-use super::{ControlError, io_error};
+use async_io::Async;
+use futures_lite::future;
+
+use super::host_lock::{self, Watch};
+use super::{ControlError, ControlRequest, ControlResponse, io_error};
+use crate::CellSpec;
 
 const MAX_OUTPUT: usize = 128 * 1024;
 
-pub(super) fn collect(
+/// The socket for logs beside the lifecycle socket `control`.
+pub(super) fn socket(control: &Path) -> PathBuf {
+    control.with_extension("logs.sock")
+}
+
+/// Answer `Diagnostics` requests while the cell runs. The lifecycle socket
+/// serves one request at a time, so there logs wait behind a boot that hangs.
+pub(super) fn serve(spec: &CellSpec, host_pid: u32, control: &Path) -> Option<Watch> {
+    let socket = socket(control);
+    let listener = match super::bind_listener(&socket) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("logs wait for other requests: {error}");
+            return None;
+        }
+    };
+    let spec = spec.clone();
+    host_lock::spawn("diagnostics", move |stop| async move {
+        if let Err(error) = answer(&spec, host_pid, listener, &stop).await {
+            eprintln!("logs wait for other requests: {error}");
+        }
+        let _ = super::remove_socket(&socket);
+    })
+}
+
+async fn answer(
+    spec: &CellSpec,
+    host_pid: u32,
+    listener: UnixListener,
+    stop: &Async<OwnedFd>,
+) -> io::Result<()> {
+    let listener = Async::new(listener)?;
+    loop {
+        let client = future::or(
+            async {
+                let _ = stop.readable().await;
+                None
+            },
+            async { Some(listener.accept().await) },
+        )
+        .await;
+        let Some(client) = client else {
+            return Ok(());
+        };
+        let mut stream = client?.0.into_inner()?;
+        stream.set_nonblocking(false)?;
+        let response = reply(spec, host_pid, &mut stream).unwrap_or_else(|error| {
+            let mut response = ControlResponse::new(Some(host_pid), error.to_string());
+            response.ok = false;
+            response
+        });
+        if let Err(error) = super::send_response(&mut stream, &response) {
+            eprintln!("could not deliver logs: {error}");
+        }
+    }
+}
+
+fn reply(
+    spec: &CellSpec,
+    host_pid: u32,
+    stream: &mut UnixStream,
+) -> Result<ControlResponse, ControlError> {
+    let (peer_uid, request, _, _) = super::receive_request(stream)?;
+    super::authorize_uid(peer_uid, spec.host_uid)?;
+    let ControlRequest::Diagnostics {
+        package,
+        user,
+        lines,
+        crashes,
+    } = request
+    else {
+        return Err(ControlError::Invalid("this socket only gives logs".into()));
+    };
+    respond(spec, host_pid, package.as_deref(), user, lines, crashes)
+}
+
+/// Android's logs or crash report, also during a failed or incomplete boot.
+pub(super) fn respond(
+    spec: &CellSpec,
+    host_pid: u32,
+    package: Option<&str>,
+    user: u32,
+    lines: u32,
+    crashes: bool,
+) -> Result<ControlResponse, ControlError> {
+    if let Some(package) = package {
+        super::validate_package(package)?;
+    }
+    super::validate_android_user(user)?;
+    if !(1..=2000).contains(&lines) {
+        return Err(ControlError::Invalid(
+            "log line count must be between 1 and 2000".into(),
+        ));
+    }
+    let pid = super::android_init_pid(spec)?.ok_or_else(|| {
+        ControlError::Invalid("Android init is not available for diagnostics".into())
+    })?;
+    let report = collect(pid, package, user, lines, crashes)?;
+    let mut response = ControlResponse::new(
+        Some(host_pid),
+        if crashes {
+            "Android crash report"
+        } else {
+            "Android logs"
+        },
+    );
+    response.diagnostics = Some(report);
+    Ok(response)
+}
+
+fn collect(
     pid: u32,
     package: Option<&str>,
     user: u32,
@@ -285,5 +403,42 @@ mod tests {
         assert!(error.contains("Android looks stuck"));
         assert!(error.contains("journalctl -b -u droidloomd.service"));
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn logs_answer_without_the_lifecycle_socket() {
+        let directory = tempfile::tempdir().unwrap();
+        let control = directory.path().join("control.sock");
+        let mut spec: CellSpec = serde_json::from_str(include_str!(
+            "../../../packaging/cell-spec-x86_64-u1000.json"
+        ))
+        .unwrap();
+        // SAFETY: getuid takes no arguments and cannot fail.
+        spec.host_uid = unsafe { libc::getuid() };
+        let watch = serve(&spec, 42, &control).unwrap();
+        // Zero lines are refused before anything looks for Android.
+        let request = ControlRequest::Diagnostics {
+            package: None,
+            user: 0,
+            lines: 0,
+            crashes: false,
+        };
+        let response = super::super::request(&control, &request).unwrap();
+        assert!(!response.ok);
+        assert!(response.message.contains("line count"));
+        assert_eq!(response.host_pid, Some(42));
+        // Only logs are answered here.
+        let mut stream = UnixStream::connect(socket(&control)).unwrap();
+        io::Write::write_all(
+            &mut stream,
+            &serde_json::to_vec(&ControlRequest::Stop).unwrap(),
+        )
+        .unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.contains("only gives logs"));
+        drop(watch);
+        assert!(!socket(&control).exists());
     }
 }

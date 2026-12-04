@@ -1,7 +1,9 @@
 //! Android writable state lives directly on the host filesystem.
 
+use std::ffi::CString;
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
@@ -10,6 +12,9 @@ pub const DIRECTORIES: [&str; 2] = ["data", "metadata"];
 /// The file below `CellSpec::data_dir` with the password that unlocks Android's
 /// user. Root alone reads it, and it is no part of Android's storage.
 pub const CREDENTIAL: &str = "credential";
+
+/// Below this Android itself reports low storage.
+const LOW_STORAGE: u64 = 500 * 1024 * 1024;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
@@ -91,6 +96,33 @@ pub fn prepare(parent: &Path) -> io::Result<()> {
     fs::File::open(parent)?.sync_all()
 }
 
+/// Why Android may not start or keep running on `parent`'s filesystem: its
+/// services run without root, so the space ext4 reserves for root is no help.
+#[must_use]
+pub fn shortage(parent: &Path) -> Option<String> {
+    let path = CString::new(parent.as_os_str().as_bytes()).ok()?;
+    // SAFETY: zero initializes a valid statvfs, and path is NUL terminated.
+    let mut space: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers stay valid throughout the call.
+    if unsafe { libc::statvfs(path.as_ptr(), &raw mut space) } != 0 {
+        return None;
+    }
+    low(
+        u64::from(space.f_bavail) * u64::from(space.f_frsize),
+        parent,
+    )
+}
+
+fn low(free: u64, parent: &Path) -> Option<String> {
+    (free < LOW_STORAGE).then(|| {
+        format!(
+            "The disk with Android's data is almost full: {} MB free for {}. Android may not start or keep running",
+            free / (1024 * 1024),
+            parent.display()
+        )
+    })
+}
+
 /// Let Android's system services into `metadata` when it was made private,
 /// as storage made before [`prepare`] created it 0755, or by other packaging,
 /// still is. Android init never adjusts that root (it does set `/data` to
@@ -137,5 +169,14 @@ mod tests {
         fs::set_permissions(&metadata, fs::Permissions::from_mode(0o711)).unwrap();
         open_metadata(root.path()).unwrap();
         assert_eq!(mode(&metadata), 0o711);
+    }
+
+    #[test]
+    fn low_storage_is_named_with_its_free_space() {
+        let parent = Path::new("/var/lib/droidloom/users/1000/data");
+        assert!(low(0, parent).unwrap().contains("0 MB free for /var/lib"));
+        assert!(low(LOW_STORAGE - 1, parent).is_some());
+        assert!(low(LOW_STORAGE, parent).is_none());
+        assert!(shortage(Path::new("/nonexistent/droidloom")).is_none());
     }
 }

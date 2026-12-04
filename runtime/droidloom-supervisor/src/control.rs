@@ -450,6 +450,32 @@ pub struct ControlResponse {
     pub games_driver: Option<GlDriver>,
 }
 
+impl ControlResponse {
+    /// A successful response; a cell runs when its owner has a PID.
+    fn new(host_pid: Option<u32>, message: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            state: if host_pid.is_some() {
+                CellState::Running
+            } else {
+                CellState::Stopped
+            },
+            message: message.into(),
+            host_pid,
+            launch: None,
+            applications: None,
+            application_icon: None,
+            application_icons: None,
+            diagnostics: None,
+            stats: None,
+            content: None,
+            application: None,
+            display: None,
+            games_driver: None,
+        }
+    }
+}
+
 /// Daemon filesystem and executable configuration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DaemonConfig {
@@ -495,6 +521,8 @@ struct ActiveCell {
     _power_relay: Option<host_lock::Watch>,
     /// Answers Android's credential prompts with the host's screen lock.
     _credential_prompts: Option<host_lock::Watch>,
+    /// Answers log requests while the daemon waits for Android.
+    _diagnostics: Option<host_lock::Watch>,
 }
 impl ActiveCell {
     fn ready_init(&self, progress: &Reporter) -> Result<u32, ControlError> {
@@ -671,7 +699,7 @@ impl Daemon {
         recover_development_cell(&spec).map_err(development_error)?;
         let cell = start_development_cell(spec_path, &spec, &self.config.supervisor)
             .map_err(development_error)?;
-        let pid = cell.host_pid();
+        let diagnostics = diagnostics::serve(&spec, cell.host_pid(), &self.config.socket);
         self.active = Some(ActiveCell {
             spec_path: spec_path.to_owned(),
             spec: spec.clone(),
@@ -683,24 +711,10 @@ impl Daemon {
             _fprintd_relay: fprintd_relay::start(&spec),
             _power_relay: power_relay::start(&spec),
             _credential_prompts: credential_prompt::start(&spec),
+            _diagnostics: diagnostics,
         });
         self.last_exit = None;
-        Ok(ControlResponse {
-            ok: true,
-            state: CellState::Running,
-            message: format!("started cell {}", spec.id()),
-            host_pid: Some(pid),
-            launch: None,
-            applications: None,
-            application_icon: None,
-            application_icons: None,
-            diagnostics: None,
-            stats: None,
-            content: None,
-            application: None,
-            display: None,
-            games_driver: None,
-        })
+        Ok(self.success(format!("started cell {}", spec.id())))
     }
 
     fn stop(&mut self, peer_uid: u32) -> Result<ControlResponse, ControlError> {
@@ -1457,50 +1471,21 @@ impl Daemon {
         crashes: bool,
     ) -> Result<ControlResponse, ControlError> {
         let active = self.require_active_cell(peer_uid, None)?;
-        if let Some(package) = package {
-            validate_package(package)?;
-        }
-        validate_android_user(user)?;
-        if !(1..=2000).contains(&lines) {
-            return Err(ControlError::Invalid(
-                "log line count must be between 1 and 2000".into(),
-            ));
-        }
-        // Diagnostics must remain available during a failed/incomplete boot.
-        let pid = android_init_pid(&active.spec)?.ok_or_else(|| {
-            ControlError::Invalid("Android init is not available for diagnostics".into())
-        })?;
-        let report = diagnostics::collect(pid, package, user, lines, crashes)?;
-        let mut response = self.success(if crashes {
-            "Android crash report"
-        } else {
-            "Android logs"
-        });
-        response.diagnostics = Some(report);
-        Ok(response)
+        diagnostics::respond(
+            &active.spec,
+            active.cell.host_pid(),
+            package,
+            user,
+            lines,
+            crashes,
+        )
     }
 
     fn success(&self, message: impl Into<String>) -> ControlResponse {
-        ControlResponse {
-            ok: true,
-            state: if self.active.is_some() {
-                CellState::Running
-            } else {
-                CellState::Stopped
-            },
-            message: message.into(),
-            host_pid: self.active.as_ref().map(|active| active.cell.host_pid()),
-            launch: None,
-            applications: None,
-            application_icon: None,
-            application_icons: None,
-            diagnostics: None,
-            stats: None,
-            content: None,
-            application: None,
-            display: None,
-            games_driver: None,
-        }
+        ControlResponse::new(
+            self.active.as_ref().map(|active| active.cell.host_pid()),
+            message,
+        )
     }
 
     fn failure(&self, message: impl Into<String>) -> ControlResponse {
@@ -2037,6 +2022,10 @@ fn wait_for_android_init(
         },
         |message| progress.report(message),
     )
+    .map_err(|error| match crate::host_storage::shortage(&spec.data_dir) {
+        Some(shortage) => ControlError::Invalid(format!("{shortage}.\n{error}")),
+        None => error,
+    })
 }
 
 /// Whether the cell's owner has exited. The daemon reaps it only between
