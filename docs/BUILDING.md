@@ -6,6 +6,50 @@ components, assembles the Android image, and produces matching
 when its Android partitions changed. It uses pinned upstream Android base and toolchain inputs;
 it does not rebuild every upstream Android component from source.
 
+## Build only the Rust programs
+
+A change to a Rust program that runs on the host does not need the Android build.
+Install the [published packages](INSTALL.md), which include the Android image, and
+check out the release `pacman` shows, so that both sides speak the same protocols:
+
+```console
+pacman -Q droidloom-runtime
+git checkout v0.1.0-62
+```
+
+Install the compiler and the libraries the programs link against. On Arch Linux:
+
+```console
+sudo pacman -S --needed rustup gcc pkgconf libpipewire wayland libxkbcommon mesa libdrm
+```
+
+Build the changed program, put it over the installed one and restart Droidloom,
+which closes the open Android apps:
+
+```console
+cargo build --locked --release -p droidloom-wayland
+sudo install -m755 target/release/droidloom-wayland /usr/bin/
+systemctl --user restart droidloom.service
+```
+
+| Cargo package | Programs in `/usr/bin` |
+|---|---|
+| `droidloom-wayland` | `droidloom-wayland` |
+| `droidloom-supervisor` | `droidloomd`, `droidloomctl`, `droidloom-supervisor`: install all three |
+| `droidloom-applications` | `droidloom-applications` |
+| `droidloom-audio` | `droidloom-audio` |
+| `droidloom-gpu-server` | `droidloom-gpu-server` |
+| `droidloom-devices` | `droidloom-devices` |
+| `droidloom-doctor` | `droidloom-doctor` |
+
+`sudo pacman -S droidloom-runtime` puts the published programs back, and so does the
+next update; restart Droidloom afterwards.
+
+Code that runs inside Android needs the full build below: everything in `android/`,
+and the crates the root `Android.bp` names, such as `droidloom-composer`. So do the
+packages themselves. `packaging/arch/PKGBUILD.in` is a template that the package builder
+fills in; `makepkg` cannot run it directly.
+
 ## Shipping with GitHub Actions
 
 `.github/workflows/ship.yml` runs on pushes to `main` or a manual dispatch of
