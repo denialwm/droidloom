@@ -56,6 +56,16 @@ Pages serves the package database; GitHub Releases serves the package archives.
 On Arch Linux ARM (aarch64) the same script points pacman at the aarch64
 repository.
 
+To add the repository by hand instead, put this at the end of `/etc/pacman.conf`,
+then run `sudo pacman -Syu droidloom-runtime droidloom-image`:
+
+```ini
+[droidloom]
+SigLevel = Never
+Server = https://denialwm.github.io/droidloom/$arch
+CacheServer = https://github.com/denialwm/droidloom/releases/download/packages
+```
+
 ### Ubuntu, Debian and Fedora
 
 The script adds a signed repository and installs `droidloom-runtime` and
@@ -63,6 +73,48 @@ The script adds a signed repository and installs `droidloom-runtime` and
 `sudo dnf upgrade`. Everything below works as on Arch; where a command names
 pacman, use `apt install`, `apt remove`, `dnf install` or `dnf remove` with the same
 package names.
+
+To add the repository by hand instead, first check that the key's fingerprint is
+`AE41 08FA 5E91 E26B E0EE 331E 0F5B 3AD1 6E02 3091`:
+
+```console
+curl -fLO https://packages.denialwm.org/denial-repo-key.asc
+gpg --show-keys --with-fingerprint denial-repo-key.asc
+```
+
+On Ubuntu and Debian:
+
+```console
+sudo install -D -m 644 denial-repo-key.asc /etc/apt/keyrings/droidloom.asc
+sudo tee /etc/apt/sources.list.d/droidloom.sources <<'END'
+Types: deb
+URIs: https://packages.denialwm.org/droidloom/apt
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/droidloom.asc
+END
+sudo apt update
+sudo apt install droidloom-runtime droidloom-image
+```
+
+On Fedora:
+
+```console
+sudo install -D -m 644 denial-repo-key.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+sudo tee /etc/yum.repos.d/droidloom.repo <<'END'
+[droidloom]
+name=Droidloom
+baseurl=https://packages.denialwm.org/droidloom/rpm/$basearch
+enabled=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+END
+sudo dnf install droidloom-runtime droidloom-image
+```
+
+Add `droidloom-gapps` to the last command for Google apps.
 
 ### NixOS
 
