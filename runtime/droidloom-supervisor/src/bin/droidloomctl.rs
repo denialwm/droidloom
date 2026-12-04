@@ -12,9 +12,10 @@ use std::{
 };
 
 use clap::{Parser, Subcommand, ValueEnum};
-use droidloom_supervisor::boot_notice::BootNotice;
+use droidloom_supervisor::boot_notice::{BootNotice, notify};
 use droidloom_supervisor::control::{
-    ControlRequest, DEFAULT_CELL_SPEC, DEFAULT_CONTROL_SOCKET, request, request_with_progress,
+    ControlError, ControlRequest, ControlResponse, DEFAULT_CELL_SPEC, DEFAULT_CONTROL_SOCKET,
+    found_stopped, install_apk_with_progress, request, request_with_progress,
 };
 use droidloom_window_policy::{
     LogicalSize, SessionMode, WindowPolicyPaths, WindowPolicyStore, WindowPreference,
@@ -39,12 +40,16 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Install a standalone APK, updating an existing app while retaining its data.
+    /// Starts Droidloom first when it is stopped.
     Install {
         /// Host path to a standalone APK (split APK bundles are unsupported).
         apk: PathBuf,
         /// Android user identifier.
         #[arg(long, default_value_t = 0)]
         user: u32,
+        /// Show the progress and the result as a desktop notification.
+        #[arg(long)]
+        notify: bool,
     },
     /// Write Android's whole storage to FILE, or to standard output for -.
     /// Android stops while it runs and starts again after.
@@ -131,7 +136,7 @@ enum Command {
         #[arg(short = 'n', long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=2000))]
         lines: u32,
     },
-    /// Launch one Android application in the boot-managed runtime.
+    /// Launch one Android application, starting Droidloom first when it is stopped.
     Launch {
         /// Android package name.
         package: String,
@@ -223,7 +228,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => None,
         };
         if let Some((operation, mode, no_wait)) = operation {
-            return session_lifecycle(operation, cli.json, mode, no_wait);
+            let message = session_lifecycle(operation, cli.json, mode, no_wait)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({"ok": true, "message": message, "state": if operation == "stop" { "stopped" } else { "running" }})
+                );
+            } else {
+                println!("{message}");
+            }
+            return Ok(());
         }
         if matches!(cli.command, Command::Status) && !cli.socket.exists() {
             if cli.json {
@@ -254,13 +268,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             cli.command,
             Command::Start { no_wait: false, .. } | Command::Restart { no_wait: false, .. }
         );
-    let mut response = if let Command::Install { apk, user } = &cli.command {
-        droidloom_supervisor::control::install_apk_with_progress(
-            &cli.socket,
-            apk,
-            *user,
-            &mut report,
-        )?
+    // Only the session's own Droidloom is started for a request.
+    let start_stopped = !cli.cell && cli.socket == PathBuf::from(DEFAULT_CONTROL_SOCKET);
+    let mut response = if let Command::Install { apk, user, notify } = &cli.command {
+        let notice = notify.then(|| InstallNotice::new(apk));
+        let answer = with_android(start_stopped, cli.json, &mut || {
+            install_apk_with_progress(&cli.socket, apk, *user, &mut report)
+        });
+        if let Some(notice) = notice {
+            notice.finish(&answer);
+        }
+        answer?
     } else {
         let control_request = match cli.command {
             Command::Install { .. } => unreachable!("handled with its APK file descriptor"),
@@ -389,7 +407,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             response?
         } else {
-            request_with_progress(&cli.socket, &control_request, &mut report)?
+            let launch = matches!(&control_request, ControlRequest::Launch { spec, .. }
+                if spec == &PathBuf::from(DEFAULT_CELL_SPEC));
+            with_android(start_stopped && launch, cli.json, &mut || {
+                request_with_progress(&cli.socket, &control_request, &mut report)
+            })?
         }
     };
     if response.ok && wait_after_start {
@@ -553,12 +575,62 @@ fn warn_low_storage() {
     }
 }
 
+/// Sends a request. With `start`, a stopped Droidloom starts first, as
+/// `droidloomctl start` does it, and the request goes out again.
+fn with_android(
+    start: bool,
+    json: bool,
+    send: &mut dyn FnMut() -> Result<ControlResponse, ControlError>,
+) -> Result<ControlResponse, Box<dyn std::error::Error>> {
+    let answer = send();
+    if !start || !found_stopped(&answer) {
+        return Ok(answer?);
+    }
+    // Requests at the same time join one systemd start job.
+    session_lifecycle("start", json, None, false)?;
+    Ok(send()?)
+}
+
+/// The notification of an APK opened on the desktop.
+struct InstallNotice {
+    id: u32,
+    file: String,
+}
+
+impl InstallNotice {
+    fn new(apk: &std::path::Path) -> Self {
+        let file = apk.file_name().unwrap_or(apk.as_os_str());
+        let file = file.to_string_lossy().into_owned();
+        let body = "Android starts first if it is not running.";
+        let id = notify(0, &format!("Installing {file}"), body, 0).unwrap_or(0);
+        Self { id, file }
+    }
+
+    fn finish(self, answer: &Result<ControlResponse, Box<dyn std::error::Error>>) {
+        let failure = match answer {
+            Ok(response) if response.ok => None,
+            Ok(response) => Some(response.message.clone()),
+            Err(error) => Some(error.to_string()),
+        };
+        let (summary, body, timeout) = match &failure {
+            None => (format!("Installed {}", self.file), "", 10_000),
+            Some(reason) => (
+                format!("Could not install {}", self.file),
+                reason.lines().next().unwrap_or_default(),
+                0,
+            ),
+        };
+        let _ = notify(self.id, &summary, body, timeout);
+    }
+}
+
+/// Starts, stops or restarts the session's Droidloom; what to tell the user.
 fn session_lifecycle(
     operation: &str,
     json: bool,
     requested_mode: Option<SessionMode>,
     no_wait: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<&'static str, Box<dyn std::error::Error>> {
     if operation != "stop" && PathBuf::from("/usr/share/droidloom/package.json").is_file() {
         let status =
             droidloom_cpu_placement::command("/usr/lib/droidloom/droidloom-package-helper")
@@ -703,15 +775,7 @@ fn session_lifecycle(
         }
         "Droidloom is running; Android is ready"
     };
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({"ok": true, "message": message, "state": if operation == "stop" { "stopped" } else { "running" }})
-        );
-    } else {
-        println!("{message}");
-    }
-    Ok(())
+    Ok(message)
 }
 
 #[cfg(test)]

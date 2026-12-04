@@ -1237,7 +1237,8 @@ this works on any host kernel.
   V5 service. It joins that access point with the callbacks wpa_supplicant
   sends for an open network and reports any other network as not found.
 - The supervisor answers DHCP on the host end of the link with the cell's one
-  lease, 10.177.0.2/30, gateway 10.177.0.1, resolvers 1.1.1.1 and 8.8.8.8. It
+  lease, 10.177.0.2/30, gateway 10.177.0.1, the host network's resolvers, then
+  1.1.1.1 and 8.8.8.8. It
   uses a packet socket, below netfilter, so the cell's input rule stays closed.
 - There is no Wi-Fi vendor HAL. The framework runs without one, as it does on
   devices whose driver has no vendor extensions.

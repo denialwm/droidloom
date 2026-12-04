@@ -24,13 +24,11 @@ const CELL_INTERFACE: &str = "wlan0";
 // Locally administered, so it never names real hardware. Android keeps one
 // address for its Wi-Fi interface across cell starts.
 const CELL_MAC: &str = "02:64:6c:00:00:02";
-// The lease DHCP gives the cell: the address above, the host as its gateway,
-// public resolvers so the cell does not depend on the host's resolver.
+// The lease DHCP gives the cell: the address above, the host as its gateway.
 const LEASE: Lease = Lease {
     server: Ipv4Addr::new(10, 177, 0, 1),
     client: Ipv4Addr::new(10, 177, 0, 2),
     prefix_len: 30,
-    dns: [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)],
 };
 const IPV4_FORWARD_PATH: &str = "/proc/sys/net/ipv4/ip_forward";
 const IPV4_FORWARD_STATE_FILE: &str = "host-ipv4-forward.before";

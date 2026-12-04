@@ -84,6 +84,10 @@ const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SPEC_BYTES: u64 = 1024 * 1024;
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 const ANDROID_READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a booted Android may still unlock its user before it counts as
+/// ready. One with a credential Droidloom did not set stays locked for good.
+const USER_UNLOCK_TIMEOUT: Duration = Duration::from_secs(20);
+const USER_LOCKED: &str = "Android boot completed; waiting for Android to unlock its user";
 const MIN_ICON_SIZE: u32 = 16;
 const MAX_ICON_SIZE: u32 = 512;
 const MAX_APPLICATIONS: usize = 1024;
@@ -1617,6 +1621,23 @@ pub fn request_with_progress(
     progress::request(socket, request, None, Some(report))
 }
 
+/// Whether a request failed because Droidloom is stopped: no daemon answers,
+/// or it has no Android yet.
+#[must_use]
+pub fn found_stopped(answer: &Result<ControlResponse, ControlError>) -> bool {
+    match answer {
+        Ok(response) => !response.ok && response.state == CellState::Stopped,
+        Err(ControlError::Io { context, source }) => {
+            context == progress::CONNECT
+                && matches!(
+                    source.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                )
+        }
+        Err(_) => false,
+    }
+}
+
 /// Install a standalone APK opened with the calling user's permissions.
 ///
 /// # Errors
@@ -2006,6 +2027,7 @@ fn wait_for_android_init(
     owner: u32,
     progress: &Reporter,
 ) -> Result<u32, ControlError> {
+    let mut locked_since = None;
     wait_for_boot(
         ANDROID_READY_TIMEOUT,
         Duration::from_millis(100),
@@ -2018,7 +2040,10 @@ fn wait_for_android_init(
                     "Android stopped before it was ready.\n{LOG_HINT}"
                 )));
             }
-            android_boot_snapshot(spec)
+            let (pid, phase) = android_boot_snapshot(spec)?;
+            let given_up = phase.as_deref() == Some(USER_LOCKED)
+                && locked_since.get_or_insert_with(Instant::now).elapsed() >= USER_UNLOCK_TIMEOUT;
+            Ok((pid, phase.filter(|_| !given_up)))
         },
         |message| progress.report(message),
     )
@@ -2144,6 +2169,9 @@ fn android_boot_phase(properties: &[u8], launcher: bool, task_control: bool) -> 
         Some("Android boot completed; waiting for Droidloom native framework endpoint".into())
     } else if !task_control {
         Some("Android boot completed; waiting for Droidloom task control".into())
+    } else if property("sys.droidloom.credential") != Some("verified") {
+        // Until then Android finds only the few apps that run before the unlock.
+        Some(USER_LOCKED.into())
     } else {
         None
     }
@@ -2599,7 +2627,7 @@ mod tests {
         );
         assert!(
             android_boot_phase(
-                b"[sys.boot_completed]: [1]\n[sys.droidloom.framework_ready]: [1]\n",
+                b"[sys.boot_completed]: [1]\n[sys.droidloom.framework_ready]: [1]\n[sys.droidloom.credential]: [verified]\n",
                 true,
                 true
             )
@@ -2625,7 +2653,16 @@ mod tests {
                 .unwrap()
                 .contains("task control")
         );
-        assert!(android_boot_phase(ready, true, true).is_none());
+        assert_eq!(
+            android_boot_phase(ready, true, true).as_deref(),
+            Some(USER_LOCKED)
+        );
+        let unlocked = [
+            ready.as_slice(),
+            b"[sys.droidloom.credential]: [verified]\n",
+        ]
+        .concat();
+        assert!(android_boot_phase(&unlocked, true, true).is_none());
     }
 
     #[test]
@@ -2753,12 +2790,14 @@ mod tests {
 
         let status = request(&socket, &ControlRequest::Status).unwrap();
         assert!(status.ok);
+        assert!(!found_stopped(&Ok(status.clone())));
         assert_eq!(status.state, CellState::Stopped);
         let apk_path = directory.path().join("app.apk");
         fs::write(&apk_path, b"PK\x03\x04test payload").unwrap();
         let install = install_apk(&socket, &apk_path, 0).unwrap();
         assert!(!install.ok);
         assert!(install.message.contains("not running"));
+        assert!(found_stopped(&Ok(install)));
         // A cancelled report does not stop the daemon, nor start a cold cell.
         let diagnostics = ControlRequest::Diagnostics {
             package: None,
@@ -2785,5 +2824,8 @@ mod tests {
         shutdown.request().unwrap();
         thread.join().unwrap().unwrap();
         assert!(!socket.exists());
+        assert!(found_stopped(&install_apk(&socket, &apk_path, 0)));
+        let missing = directory.path().join("none.apk");
+        assert!(!found_stopped(&install_apk(&socket, &missing, 0)));
     }
 }

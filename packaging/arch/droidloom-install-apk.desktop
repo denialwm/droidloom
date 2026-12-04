@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install in Android
+Comment=Install an Android app (APK) with Droidloom
+TryExec=droidloomctl
+Exec=droidloomctl install --notify %f
+Icon=application-vnd.android.package-archive
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+MimeType=application/vnd.android.package-archive;

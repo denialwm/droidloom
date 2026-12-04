@@ -93,6 +93,15 @@ fn run(command: &mut Command) -> Result<()> {
     }
     Ok(())
 }
+/// Runs pkexec; 126 and 127 are its own answers, when the command did not run.
+fn run_as_administrator(command: &mut Command) -> Result<()> {
+    match command.status()?.code() {
+        Some(0) => Ok(()),
+        Some(126) => Err("the administrator prompt was dismissed; nothing was changed".into()),
+        Some(127) => Err("administrator rights were refused, or this session has no prompt to ask for them; nothing was changed".into()),
+        _ => Err("setup failed; the reason is above".into()),
+    }
+}
 fn user(uid: u32) -> Result<User> {
     if uid == 0 {
         return Err("Droidloom's desktop owner must be an ordinary user".into());
@@ -358,7 +367,7 @@ fn prepare() -> Result<()> {
     eprintln!(
         "That system service needs root to create Android namespaces, mount the image files, and configure Droidloom's network connection."
     );
-    run(Command::new("pkexec")
+    run_as_administrator(Command::new("pkexec")
         .arg(HELPER)
         .args(["setup", "--uid"])
         .arg(uid.to_string())
@@ -469,7 +478,7 @@ fn gpu(choice: Option<GpuChoice>) -> Result<()> {
     }
     eprintln!("GPU choice {choice}: {graphics}.");
     eprintln!("Administrator authentication is needed to write {SPEC} and {ENVIRONMENT}.");
-    run(Command::new("pkexec")
+    run_as_administrator(Command::new("pkexec")
         .arg(HELPER)
         .args(["setup", "--uid"])
         .arg(uid.to_string())

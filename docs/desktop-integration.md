@@ -2,10 +2,10 @@
 
 ## Windows
 
-`droidloomctl start` and `droidloomctl stop` control the complete runtime. Startup
-is manual. The catalog exports Android launcher activities, labels and icons as
-XDG desktop applications. `droidloomctl applications` lists the catalog; launches
-require a running cell.
+`droidloomctl start` and `droidloomctl stop` control the complete runtime. The
+catalog exports Android launcher activities, labels and icons as XDG desktop
+applications. `droidloomctl applications` lists the catalog. Launching an app or
+installing an APK starts a stopped Droidloom first.
 
 The catalog subscribes to framework package/user/locale events. It snapshots on
 connection and changes, fetches missing icons in batches, and blocks while idle.
@@ -120,7 +120,8 @@ restart, PID reuse or incomplete setup invalidates the cache.
 
 ## Current limitations
 
-The pacman packages are built for x86_64 and aarch64. Install standalone APKs with `droidloomctl install /path/to/application.apk`.
+The pacman packages are built for x86_64 and aarch64. Open a standalone APK in your file manager to install it, or use
+`droidloomctl install /path/to/application.apk`.
 
 For apps needing explicit activity selection, use
 `droidloomctl launch PACKAGE --component PACKAGE/ACTIVITY`.

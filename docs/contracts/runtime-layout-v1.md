@@ -435,7 +435,8 @@ releases the cgroup. Repeating teardown must be safe.
 
 `running` means the namespace owner is alive. Android readiness additionally
 requires `sys.boot_completed=1`, `sys.droidloom.framework_ready=1`, the native
-framework RPC endpoint, and the task-control socket. Public `droidloomctl start`
+framework RPC endpoint, the task-control socket and, for up to 20 seconds, the
+unlocked Android user (`sys.droidloom.credential=verified`). Public `droidloomctl start`
 and `restart` wait for readiness; `--no-wait` and internal `--cell` orchestration
 retain service/cell-only startup. `droidloomctl wait` observes readiness without
 starting or restarting the cell. `status` reports the current observed stage.
