@@ -25,6 +25,7 @@ const ADB: &str = "adb";
 const TOOL_PATH: &str = "/usr/bin:/bin:/run/current-system/sw/bin";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const CONNECTED_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_OUTPUT: u64 = 8192;
 
 /// Android init owns the non-root adbd service and its restarts.
@@ -482,7 +483,12 @@ impl AdbConnection {
                         eprintln!("droidloom-supervisor: ADB connected to {endpoint}");
                     }
                     connected = online;
-                    if receiver.recv_timeout(interval) != Err(mpsc::RecvTimeoutError::Timeout) {
+                    let wait = if online && interval >= RETRY_INTERVAL {
+                        CONNECTED_INTERVAL
+                    } else {
+                        interval
+                    };
+                    if receiver.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout) {
                         break;
                     }
                 }

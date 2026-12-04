@@ -163,7 +163,42 @@ fn packet_socket(index: i32) -> io::Result<OwnedFd> {
     if bound < 0 {
         return Err(io::Error::last_os_error());
     }
+    attach_dhcp_filter(&socket)?;
     Ok(socket)
+}
+
+/// Filter the IPv4 packet socket in the kernel to UDP port 67 (DHCP server)
+/// so unrelated container traffic does not wake the responder thread.
+fn attach_dhcp_filter(socket: &OwnedFd) -> io::Result<()> {
+    let mut filter = [
+        libc::sock_filter { code: 0x30, jt: 0, jf: 0, k: 9 },
+        libc::sock_filter { code: 0x15, jt: 0, jf: 6, k: u32::from(PROTOCOL_UDP) },
+        libc::sock_filter { code: 0x28, jt: 0, jf: 0, k: 6 },
+        libc::sock_filter { code: 0x45, jt: 4, jf: 0, k: 0x1fff },
+        libc::sock_filter { code: 0xb1, jt: 0, jf: 0, k: 0 },
+        libc::sock_filter { code: 0x48, jt: 0, jf: 0, k: 2 },
+        libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: u32::from(SERVER_PORT) },
+        libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0xffff },
+        libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0 },
+    ];
+    let prog = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("BPF filter length fits u16"),
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: prog points to the valid filter array for the duration of setsockopt.
+    let rc = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ATTACH_FILTER,
+            (&raw const prog).cast(),
+            socklen::<libc::sock_fprog>(),
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn link_address(index: i32, mac: [u8; 6]) -> libc::sockaddr_ll {
