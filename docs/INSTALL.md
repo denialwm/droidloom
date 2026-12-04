@@ -115,6 +115,20 @@ sudo dnf install droidloom-runtime droidloom-image
 
 Add `droidloom-gapps` to the last command for Google apps.
 
+### Bazzite, Silverblue and other image-based Fedoras
+
+The same script works here. It layers the Fedora packages on the system with
+`rpm-ostree`, so restart the computer before `droidloomctl start`. From then on
+Droidloom updates with the system. To remove it, with its app launchers:
+
+```console
+droidloomctl stop
+droidloom-applications --remove-managed
+rpm-ostree uninstall droidloom-runtime droidloom-image
+```
+
+Add `droidloom-gapps` to the last command if it is installed.
+
 ### NixOS
 
 Droidloom is a flake. Add it to your system's inputs and import its module:

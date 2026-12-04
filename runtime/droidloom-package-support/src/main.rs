@@ -281,13 +281,20 @@ fn start_at_login(home: &Path) -> Result<()> {
     Ok(())
 }
 /// Render nodes can trade numbers between boots when there are several GPUs.
+/// rpm-ostree and NixOS change the package without running `after_install`.
 fn before_start() -> Result<()> {
     require_root()?;
     let sys = Path::new("/sys/class/drm");
     let Some(spec) = optional_json(Path::new(SPEC))? else {
         return Ok(());
     };
-    if HostGpu::list(sys)?.len() < 2 || is_current(&spec, &graphics(sys, &chosen_gpu(Some(&spec))?)?) {
+    let version = read_json(Path::new(VERSION))?;
+    let updated =
+        optional_json(Path::new(STATE))?.is_some_and(|state| state["version"] != version);
+    if !updated
+        && (HostGpu::list(sys)?.len() < 2
+            || is_current(&spec, &graphics(sys, &chosen_gpu(Some(&spec))?)?))
+    {
         return Ok(());
     }
     setup(owner(&spec)?, None, None, None, true)

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install or update Droidloom on Arch Linux (x86_64), Arch Linux ARM (aarch64),
-# Ubuntu, Debian and Fedora (x86_64).
+# Ubuntu, Debian and Fedora (x86_64), Bazzite and other image-based Fedoras included.
 set -eu
 
 packages='droidloom-runtime droidloom-image'
@@ -118,10 +118,17 @@ REPO
   other_install
   write_key /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
   as_root install -m 644 "$repository" /etc/yum.repos.d/droidloom.repo
-  # shellcheck disable=SC2086 # package names, split on purpose
-  as_root dnf install --refresh $packages
+  if [ -e /run/ostree-booted ]; then
+    # shellcheck disable=SC2086 # package names, split on purpose
+    as_root rpm-ostree install --idempotent $packages
+    next='Restart the computer, then run'
+  else
+    # shellcheck disable=SC2086 # package names, split on purpose
+    as_root dnf install --refresh $packages
+  fi
 }
 
+next=Run
 if command -v pacman >/dev/null; then
   pacman_install
 elif [ -e /etc/NIXOS ]; then
@@ -138,4 +145,4 @@ else
   echo 'Droidloom has packages for Arch Linux, Ubuntu, Debian, Fedora and NixOS.' >&2
   exit 1
 fi
-printf '\nDroidloom is installed. Run droidloomctl start as your ordinary desktop user.\n'
+printf '\nDroidloom is installed. %s droidloomctl start as your ordinary desktop user.\n' "$next"

@@ -4,7 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStartPre=-/usr/lib/droidloom/droidloom-package-helper before-start
+# Started directly, SELinux would keep it in systemd's own domain.
+ExecStartPre=-/usr/bin/env /usr/lib/droidloom/droidloom-package-helper before-start
 ExecStart=/usr/bin/droidloomd
 TimeoutStopSec=20s
 KillMode=mixed

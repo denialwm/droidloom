@@ -97,8 +97,12 @@ impl Package {
     fn debian_file(&self) -> String {
         format!("{}_{}-{}_amd64.deb", self.name, self.version, self.release)
     }
+    /// `.fedora` tells these from the first ones published, in RPM format 6.
     fn rpm_file(&self) -> String {
-        format!("{}-{}-{}.x86_64.rpm", self.name, self.version, self.release)
+        format!(
+            "{}-{}-{}.fedora.x86_64.rpm",
+            self.name, self.version, self.release
+        )
     }
     fn control(&self, kilobytes: u64) -> String {
         let mut depends: Vec<String> = self
@@ -317,14 +321,19 @@ fn rpm(package: &Package, archive: &Path, work: &Path, output: &Path) -> Result<
         .args(define("debug_package", "%{nil}"))
         .args(define("_build_id_links", "none"))
         .args(define("_binary_payload", "w9T0.zstdio"))
+        // rpm-ostree (Bazzite, Silverblue) cannot read format 6.
+        .args(define("_rpmformat", "4"))
         .args(define("use_source_date_epoch_as_buildtime", "1"))
         .args(define("clamp_mtime_to_source_date_epoch", "1"))
         .args(define("_buildhost", "droidloom"))
         .arg(&spec))?;
-    let file = package.rpm_file();
+    let built = format!(
+        "{}-{}-{}.x86_64.rpm",
+        package.name, package.version, package.release
+    );
     fs::copy(
-        top.path().join("RPMS/x86_64").join(&file),
-        output.join(&file),
+        top.path().join("RPMS/x86_64").join(built),
+        output.join(package.rpm_file()),
     )?;
     Ok(())
 }
@@ -408,7 +417,7 @@ fn converted(file: &str) -> Result<[String; 2]> {
     };
     Ok([
         format!("{name}_{version}-{release}_amd64.deb"),
-        format!("{name}-{version}-{release}.x86_64.rpm"),
+        format!("{name}-{version}-{release}.fedora.x86_64.rpm"),
     ])
 }
 
