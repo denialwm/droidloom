@@ -38,6 +38,8 @@ droidloomctl restart
 ```
 
 An NVIDIA GPU renders through forwarding, AMD and Intel natively with Mesa.
+Forwarding needs the NVIDIA driver 555 or newer, for timeline sync objects. `auto`
+skips an older one, and `droidloomctl gpu` lists it with its version.
 With forwarding, the cell's render node stays on an AMD or Intel GPU when the
 host has one. Setup (`runtime/droidloom-supervisor/src/host_gpu.rs`) names
 GPUs by PCI address, because render-node numbers follow driver load order. It

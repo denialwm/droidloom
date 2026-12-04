@@ -34,6 +34,26 @@ the same name and version with empty images. When they differ, or no record is
 published, the build packs `droidloom-base` with the release's own version. A
 build records its decision in `base.json` beside the packages.
 
+### Ubuntu, Debian, Fedora and NixOS
+
+`droidloom-package -- ship distros` turns the finished x86_64 pacman packages into
+`.deb` and `.rpm` packages in `dist/distros/<version>`, with the APT and DNF indexes
+beside them. Nothing is compiled again. `droidloom-base` and `droidloom-gapps` are
+converted once and reused while their version stays. It refuses a host program that
+needs a newer glibc than Ubuntu 24.04's. The packages go to the same GitHub
+release; their dependencies on each system are in
+`tools/droidloom-package/src/distros.rs`.
+
+A release also writes the flake of `packaging/nixos` to the `nixos` branch, with the
+addresses and hashes of its own packages.
+
+The indexes are signed and served by Denial's package server, so a release reaches
+Ubuntu, Debian and Fedora only after this, run from a Denial checkout:
+
+```console
+tools/denial-builder droidloom-packages
+```
+
 ### Manually controlled local worker
 
 The runner and all its build state live under `/mnt/puck/logix/droidloom`:

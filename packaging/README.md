@@ -1,6 +1,9 @@
 # Packaging internals
 
 For installation and source builds, use the [Arch Linux guide](arch/README.md).
+Packages for the other systems are converted from those
+([how](../docs/BUILDING.md#ubuntu-debian-fedora-and-nixos)); `fedora/` holds the SELinux
+module their RPM installs and `nixos/` the flake.
 
 The native package split is `droidloom-runtime`, `droidloom-image` and
 `droidloom-base`, with optional hardware-service packages. `droidloom-base`

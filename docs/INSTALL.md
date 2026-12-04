@@ -1,21 +1,23 @@
 # Install Droidloom
 
-This guide covers the preview packages for x86_64 Arch Linux and aarch64 Arch
-Linux ARM. Prebuilt packages for both are in the
+This guide covers the preview packages for Arch Linux, Ubuntu, Debian, Fedora and
+NixOS on x86_64, and for Arch Linux ARM on aarch64. They are all in the
 [latest release](https://github.com/denialwm/droidloom/releases/latest). To
 produce the packages yourself, follow [BUILDING.md](BUILDING.md), then return
 here.
 
 ## 1. Check prerequisites
 
-- An x86_64 machine running Arch Linux, or an aarch64 machine running Arch
-  Linux ARM, with a Wayland desktop.
+- An x86_64 machine running Arch Linux, Ubuntu 24.04, Debian 13, Fedora 44 or
+  NixOS 26.05 (or newer), or an aarch64 machine running Arch Linux ARM.
+- A Wayland desktop. Ubuntu picks an X11 session on some NVIDIA machines: choose
+  the Wayland one from the gear on the login screen.
 - An AMD, Intel or NVIDIA GPU, or on aarch64 a Qualcomm Adreno through the
   kernel's `msm` driver or an Arm Mali through `panthor` or `panfrost`. AMD,
   Intel, Adreno and Mali render natively. NVIDIA, on
   x86_64, renders through [GPU forwarding](gpu-forwarding.md) and needs the
-  proprietary driver with its Vulkan driver (`nvidia-utils`) and the
-  `nvidia-drm` module. With several GPUs, setup picks NVIDIA when there is one;
+  proprietary driver, version 555 or newer, with its Vulkan driver
+  (`nvidia-utils` on Arch) and the `nvidia-drm` module. With several GPUs, setup picks NVIDIA when there is one;
   `droidloomctl gpu` lists them and chooses another.
 - A working systemd user session and administrator access through sudo or polkit.
 - At least 20 GiB free for packages, installed files and Android app data.
@@ -28,7 +30,8 @@ your ordinary user. Do not run `droidloomctl start` or app launches with sudo.
 
 ## 2. Install the packages
 
-Install or update from the published pacman repository, with Google apps:
+On every system but NixOS, install or update with the same script. `--gapps` adds
+Google apps:
 
 ```console
 curl -fLO https://denialwm.github.io/droidloom/install.sh
@@ -37,6 +40,12 @@ sh install.sh --gapps
 ```
 
 Plain `sh install.sh` installs Droidloom without Google apps. The script adds
+Droidloom's repository to the system's package manager, so Droidloom updates
+with the rest of the system from then on.
+
+### Arch Linux and Arch Linux ARM
+
+The script adds
 `/etc/pacman.d/droidloom.conf` to pacman's configuration and runs `pacman -Syu
 --needed droidloom-runtime droidloom-image` (with `droidloom-gapps` for
 `--gapps`), with pacman's normal confirmation. This performs a full system upgrade to avoid partial Arch upgrades.
@@ -46,6 +55,40 @@ Never` applies only to `[droidloom]`. Other repositories keep their signing poli
 Pages serves the package database; GitHub Releases serves the package archives.
 On Arch Linux ARM (aarch64) the same script points pacman at the aarch64
 repository.
+
+### Ubuntu, Debian and Fedora
+
+The script adds a signed repository and installs `droidloom-runtime` and
+`droidloom-image` from it with APT or DNF. Updates come with `sudo apt upgrade` or
+`sudo dnf upgrade`. Everything below works as on Arch; where a command names
+pacman, use `apt install`, `apt remove`, `dnf install` or `dnf remove` with the same
+package names.
+
+### NixOS
+
+Droidloom is a flake. Add it to your system's inputs and import its module:
+
+```nix
+{
+  inputs.droidloom.url = "github:denialwm/droidloom/nixos";
+
+  outputs = { nixpkgs, droidloom, ... }: {
+    nixosConfigurations.HOSTNAME = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        droidloom.nixosModules.default
+        {
+          programs.droidloom.enable = true;
+          programs.droidloom.gapps = true; # Google apps; leave out for none
+        }
+      ];
+    };
+  };
+}
+```
+
+`nix flake update droidloom` followed by `nixos-rebuild switch` updates it. The new
+version runs from Droidloom's next start.
 
 ### Google apps
 
