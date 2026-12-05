@@ -1245,6 +1245,19 @@ this works on any host kernel.
 - SystemUI saves the `Droidloom` network and turns Wi-Fi on once per cell.
   After that, turning Wi-Fi off or forgetting the network is the user's choice,
   as on any phone.
+- SystemUI joins `Droidloom` as the user would and accepts that connection
+  without internet validation, always, so Android saves it as expected to
+  have no internet. Otherwise a cell started while the host is offline fails
+  its first internet check, Android disables the network for good, and the
+  cell stays offline after the host comes back. Whenever Android disables it
+  anyway, SystemUI joins it again, with growing pauses while joins fail.
+- SystemUI checks again whenever Wi-Fi reports a change, not once at start:
+  before Wi-Fi has read its store it lists no networks and refuses to add
+  one. A `Droidloom` that Wi-Fi lost (it writes 10 s after an add) is saved
+  again; one the user removed stays removed. The rules are in
+  `DroidloomNetwork`; `cargo test --locked -j 1 -p droidloom-update --test
+  systemui_wifi -- --ignored` runs them against a model of Android's Wi-Fi
+  with a host JDK.
 
 Both services read the access point from `android/wifi/include`.
 
