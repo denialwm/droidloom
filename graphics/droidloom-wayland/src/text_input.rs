@@ -378,7 +378,11 @@ fn content_type(
         (4, _) => P::Datetime,
         _ => P::Normal,
     };
-    (H::empty(), purpose)
+    // A multi-line text field: Enter from an on-screen keyboard types a
+    // line break there, as Android's own keyboards do, and the app's Enter
+    // action (send, search) stays with a hardware Enter.
+    let hint = if class == 1 && input_type & 0x2_0000 != 0 { H::Multiline } else { H::empty() };
+    (hint, purpose)
 }
 
 impl Dispatch<ZwpTextInputV3, ()> for App {
@@ -572,6 +576,8 @@ mod tests {
         assert_eq!(content_type(0x21).1, P::Email);
         assert_eq!(content_type(3).1, P::Phone);
         assert_eq!(content_type(2).1, P::Number);
+        assert_eq!(content_type(0x2_0001), (H::Multiline, P::Normal));
+        assert_eq!(content_type(0x2_0002).0, H::empty());
         for value in [0x81, 0x91, 0xe1, 0x12] {
             assert_eq!(
                 content_type(value),
