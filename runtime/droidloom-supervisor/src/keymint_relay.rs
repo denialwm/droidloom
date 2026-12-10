@@ -1,0 +1,214 @@
+//! Host KeyMint socket relay for TEE-capable phones.
+//!
+//! When the host exposes `/run/keymint/worker.sock` (root-only `0600`), the
+//! supervisor binds a cell-private relay socket at `<runtime_dir>/keymint.sock`
+//! owned by KeyMint's UID (`nobody`, 9999) with mode `0600`, which
+//! `development.rs` bind-mounts at `/dev/socket/droidloom/keymint` before
+//! Android init starts. Each accepted connection forwards length-prefixed
+//! `kmr-wire` CBOR frames to `/run/keymint/worker.sock` so `/dev/tee0` stays
+//! outside the Android cell and only Android's KeyMint HAL can reach the proxy.
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use async_io::Async;
+use futures_lite::future;
+
+use super::host_lock::{self, Watch};
+use crate::CellSpec;
+
+/// Host-side KeyMint proxy socket (root:root, 0600).
+const HOST_SOCKET: &str = "/run/keymint/worker.sock";
+/// Per-cell relay socket filename inside `spec.runtime_dir`.
+pub(crate) const CELL_RELAY_SOCKET_NAME: &str = "keymint.sock";
+/// KeyMint HAL's user inside Android (`nobody`).
+const KEYMINT_UID: u32 = 9999;
+/// Frame bounds matching `kmr-wire` over the host proxy.
+const MAX_FRAME_BYTES: usize = 32768;
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn is_socket(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_socket())
+        .unwrap_or(false)
+}
+
+fn prepare_listener(path: &Path, owner_uid: Option<u32>) -> io::Result<UnixListener> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(path)?;
+    if let Some(uid) = owner_uid {
+        std::os::unix::fs::chown(path, Some(uid), Some(uid))?;
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+fn read_frame(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
+    let mut header = [0_u8; 4];
+    match stream.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let len = u32::from_le_bytes(header) as usize;
+    if len == 0 || len > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid KeyMint frame length {len}"),
+        ));
+    }
+    let mut body = vec![0_u8; len];
+    stream.read_exact(&mut body)?;
+    Ok(Some(body))
+}
+
+fn write_frame(stream: &mut UnixStream, body: &[u8]) -> io::Result<()> {
+    let len = u32::try_from(body.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "frame too large"))?;
+    stream.write_all(&len.to_le_bytes())?;
+    stream.write_all(body)?;
+    Ok(())
+}
+
+fn forward_connection(mut cell: UnixStream, host_socket: &Path) -> io::Result<()> {
+    cell.set_read_timeout(Some(IO_TIMEOUT))?;
+    cell.set_write_timeout(Some(IO_TIMEOUT))?;
+    let mut host = UnixStream::connect(host_socket)?;
+    host.set_read_timeout(Some(IO_TIMEOUT))?;
+    host.set_write_timeout(Some(IO_TIMEOUT))?;
+
+    loop {
+        let Some(request) = read_frame(&mut cell)? else {
+            return Ok(());
+        };
+        write_frame(&mut host, &request)?;
+        let Some(response) = read_frame(&mut host)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "host KeyMint closed before replying",
+            ));
+        };
+        write_frame(&mut cell, &response)?;
+    }
+}
+
+fn start_with_paths(
+    cell_socket: PathBuf,
+    host_socket: PathBuf,
+    owner_uid: Option<u32>,
+) -> Option<Watch> {
+    if !is_socket(&host_socket) {
+        return None;
+    }
+    let listener = match prepare_listener(&cell_socket, owner_uid) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("keymint relay unavailable: {error}");
+            return None;
+        }
+    };
+    let cleanup_path = cell_socket.clone();
+    host_lock::spawn("keymint-relay", move |stop| async move {
+        let Ok(listener) = Async::new(listener) else {
+            let _ = fs::remove_file(&cleanup_path);
+            return;
+        };
+        loop {
+            let accepted = future::or(
+                async {
+                    let _ = stop.readable().await;
+                    None
+                },
+                async { Some(listener.accept().await) },
+            )
+            .await;
+            let Some(result) = accepted else {
+                break;
+            };
+            match result {
+                Ok((stream, _)) => {
+                    let Ok(std_stream) = stream.into_inner() else {
+                        continue;
+                    };
+                    let _ = std_stream.set_nonblocking(false);
+                    let target = host_socket.clone();
+                    let _ = thread::Builder::new()
+                        .name("keymint-client".into())
+                        .spawn(move || {
+                            if let Err(error) = forward_connection(std_stream, &target) {
+                                eprintln!("keymint relay connection ended: {error}");
+                            }
+                        });
+                }
+                Err(error) => {
+                    eprintln!("keymint relay accept failed: {error}");
+                    break;
+                }
+            }
+        }
+        let _ = fs::remove_file(&cleanup_path);
+    })
+}
+
+/// Starts the per-cell KeyMint relay before Android starts, when the host
+/// provides `/run/keymint/worker.sock`.
+pub(super) fn start(spec: &CellSpec) -> Option<Watch> {
+    start_with_paths(
+        spec.runtime_dir.join(CELL_RELAY_SOCKET_NAME),
+        PathBuf::from(HOST_SOCKET),
+        Some(KEYMINT_UID),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relays_length_prefixed_frames_and_cleans_up_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let host_path = dir.path().join("host.sock");
+        let cell_path = dir.path().join("cell.sock");
+
+        let host_listener = UnixListener::bind(&host_path).unwrap();
+        let host_thread = thread::spawn(move || {
+            let (mut conn, _) = host_listener.accept().unwrap();
+            let req = read_frame(&mut conn).unwrap().unwrap();
+            assert_eq!(req, b"ping");
+            write_frame(&mut conn, b"pong").unwrap();
+        });
+
+        let watch = start_with_paths(cell_path.clone(), host_path.clone(), None).unwrap();
+        let mut client = UnixStream::connect(&cell_path).unwrap();
+        write_frame(&mut client, b"ping").unwrap();
+        let rsp = read_frame(&mut client).unwrap().unwrap();
+        assert_eq!(rsp, b"pong");
+        drop(client);
+
+        host_thread.join().unwrap();
+        drop(watch);
+        assert!(!cell_path.exists());
+    }
+
+    #[test]
+    fn returns_none_when_host_socket_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let watch = start_with_paths(
+            dir.path().join("cell.sock"),
+            dir.path().join("missing.sock"),
+            None,
+        );
+        assert!(watch.is_none());
+    }
+}

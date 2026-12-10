@@ -198,6 +198,10 @@ const PATCHES: &[(&str, &str)] = &[
     ),
     (
         "hardware/interfaces",
+        "android/aosp-patches/0021-keymint-host-socket-channel.patch",
+    ),
+    (
+        "hardware/interfaces",
         "android/aosp-patches/0039-health-loop-no-wake-alarm.patch",
     ),
     (

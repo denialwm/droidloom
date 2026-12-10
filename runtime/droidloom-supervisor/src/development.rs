@@ -698,6 +698,10 @@ fn cleanup_runtime_directory(spec: &CellSpec) -> Result<(), DevelopmentError> {
             spec.runtime_dir.join("android-servicemanager.rc"),
             "remove servicemanager service",
         ),
+        (
+            spec.runtime_dir.join("keymint.sock"),
+            "remove host keymint relay socket",
+        ),
     ] {
         match fs::remove_file(path) {
             Ok(()) => {}
@@ -2053,6 +2057,21 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
             create_mount_target(&target)?;
             bind_mount(&socket, &target, false)?;
         }
+    }
+    let keymint_socket = spec.runtime_dir.join("keymint.sock");
+    if keymint_socket.exists() {
+        if !fs::symlink_metadata(&keymint_socket)
+            .map_err(|source| io_error("stat host keymint relay socket", source))?
+            .file_type()
+            .is_socket()
+        {
+            return Err(DevelopmentError::InvalidInput(
+                "keymint endpoint is not a socket".into(),
+            ));
+        }
+        let target = root.join("dev/socket/droidloom/keymint");
+        create_mount_target(&target)?;
+        bind_mount(&keymint_socket, &target, false)?;
     }
     Ok(())
 }

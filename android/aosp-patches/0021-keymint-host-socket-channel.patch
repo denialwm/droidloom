@@ -1,0 +1,201 @@
+From 84d8a3f38a4f5f43f8e59904eb63386496730f47 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Thu, 10 Dec 2026 18:48:35 +0100
+Subject: [PATCH] keymint: forward KeyMint/RKP/SecureClock to host socket when
+ present
+
+---
+ security/keymint/aidl/default/main.rs | 151 ++++++++++++++++++++++++--
+ 1 file changed, 140 insertions(+), 11 deletions(-)
+
+diff --git a/security/keymint/aidl/default/main.rs b/security/keymint/aidl/default/main.rs
+index bd39b62..4ddf3b7 100644
+--- a/security/keymint/aidl/default/main.rs
++++ b/security/keymint/aidl/default/main.rs
+@@ -23,14 +23,27 @@
+ //! The additional device-specific components that are required for a real implementation of KeyMint
+ //! that is based on the Rust reference implementation are described in system/keymint/README.md.
+ 
+-use kmr_hal::{register_binder_services, HalServiceError, SerializedChannel, ALL_HALS};
++use kmr_hal::{register_binder_services, Hal, HalServiceError, SerializedChannel, ALL_HALS};
+ use log::{error, info, warn};
++use std::ffi::CString;
++use std::io::{Read, Write};
+ use std::ops::DerefMut;
++use std::os::unix::net::UnixStream;
++use std::path::{Path, PathBuf};
+ use std::sync::{mpsc, Arc, Mutex};
++use std::time::Duration;
+ 
+ /// Name of KeyMint binder device instance.
+ static SERVICE_INSTANCE: &str = "default";
+ 
++/// Optional host-provided KeyMint CBOR socket bind-mounted into a Droidloom cell.
++const HOST_KEYMINT_SOCKET: &str = "/dev/socket/droidloom/keymint";
++const HOST_KEYMINT_MAX_REQUEST: usize = 32764;
++const HOST_KEYMINT_MAX_RESPONSE: usize = 32768;
++const HOST_KEYMINT_IO_TIMEOUT: Duration = Duration::from_secs(15);
++/// kmr-wire CBOR for SetHalVersionRequest { aidl_version: 400 }: [0x84, [400]].
++const SET_HAL_VERSION_400_CBOR: &[u8] = &[0x82, 0x18, 0x84, 0x81, 0x19, 0x01, 0x90];
++
+ fn main() {
+     if let Err(HalServiceError(e)) = inner_main() {
+         panic!("HAL service failed: {:?}", e);
+@@ -50,28 +63,144 @@ fn inner_main() -> Result<(), HalServiceError> {
+         error!("{}", panic_info);
+     }));
+ 
+-    warn!("Insecure KeyMint HAL service is starting.");
+-
+     info!("Starting thread pool now.");
+     binder::ProcessState::start_thread_pool();
+ 
+-    // Create a TA in-process, which acts as a local channel for communication.
+-    let channel = Arc::new(Mutex::new(LocalTa::new()));
++    if Path::new(HOST_KEYMINT_SOCKET).exists() {
++        info!(
++            "Host KeyMint socket present at {}; backing KeyMint/RKP/SecureClock with host TEE.",
++            HOST_KEYMINT_SOCKET
++        );
++        let host_channel = Arc::new(Mutex::new(SocketTa::connect(HOST_KEYMINT_SOCKET)?));
++
++        // Hardware TEE already holds ABL boot info and factory attestation IDs.
++        {
++            let mut guard = host_channel.lock().unwrap();
++            if let Err(e) = kmr_hal::send_hal_info(guard.deref_mut()) {
++                error!("Failed to send HAL info to host TEE: {:?}", e);
++            }
++            if !guard.set_hal_version_ok {
++                info!("Host TEE rejected latest HAL version; falling back to KeyMint v4 (400).");
++                match guard.execute(SET_HAL_VERSION_400_CBOR) {
++                    Ok(rsp) if rsp.len() >= 2 && rsp[0] == 0x82 && rsp[1] == 0x00 => {
++                        info!("Host TEE accepted SetHalVersion(400).");
++                    }
++                    Ok(rsp) => warn!("Host TEE SetHalVersion(400) non-Ok reply ({} B).", rsp.len()),
++                    Err(e) => warn!("Host TEE SetHalVersion(400) transport error: {:?}", e),
++                }
++            }
++        }
+ 
+-    kmr_hal_nonsecure::send_boot_info_and_attestation_id_info(&channel)?;
++        register_binder_services(
++            &host_channel,
++            &[Hal::KeyMintDevice, Hal::RemotelyProvisionedComponent, Hal::SecureClock],
++            SERVICE_INSTANCE,
++        )?;
+ 
+-    // Let the TA know information about the userspace environment.
+-    if let Err(e) = kmr_hal::send_hal_info(channel.lock().unwrap().deref_mut()) {
+-        error!("Failed to send HAL info: {:?}", e);
+-    }
++        // Keep local SharedSecret agreement with droidloom-authentication-service until
++        // hardware auth tokens are bridged from the host TEE.
++        let local_shared = Arc::new(Mutex::new(LocalTa::new()));
++        register_binder_services(&local_shared, &[Hal::SharedSecret], SERVICE_INSTANCE)?;
++    } else {
++        warn!("Insecure KeyMint HAL service is starting.");
++
++        // Create a TA in-process, which acts as a local channel for communication.
++        let channel = Arc::new(Mutex::new(LocalTa::new()));
++
++        kmr_hal_nonsecure::send_boot_info_and_attestation_id_info(&channel)?;
+ 
+-    register_binder_services(&channel, ALL_HALS, SERVICE_INSTANCE)?;
++        // Let the TA know information about the userspace environment.
++        if let Err(e) = kmr_hal::send_hal_info(channel.lock().unwrap().deref_mut()) {
++            error!("Failed to send HAL info: {:?}", e);
++        }
++
++        register_binder_services(&channel, ALL_HALS, SERVICE_INSTANCE)?;
++    }
+ 
+     binder::ProcessState::join_thread_pool();
+     info!("KeyMint HAL service is terminating."); // should not reach here
+     Ok(())
+ }
+ 
++/// SerializedChannel forwarding raw kmr-wire CBOR frames over a host Unix stream socket.
++#[derive(Debug)]
++pub struct SocketTa {
++    path: PathBuf,
++    stream: Option<UnixStream>,
++    set_hal_version_ok: bool,
++}
++
++impl SocketTa {
++    pub fn connect(path: &str) -> Result<Self, HalServiceError> {
++        let mut ta = Self {
++            path: PathBuf::from(path),
++            stream: None,
++            set_hal_version_ok: false,
++        };
++        ta.ensure_connected()
++            .map_err(|e| HalServiceError(format!("connect {path} failed: {e}")))?;
++        Ok(ta)
++    }
++
++    fn ensure_connected(&mut self) -> std::io::Result<&mut UnixStream> {
++        if self.stream.is_none() {
++            let stream = UnixStream::connect(&self.path)?;
++            stream.set_read_timeout(Some(HOST_KEYMINT_IO_TIMEOUT))?;
++            stream.set_write_timeout(Some(HOST_KEYMINT_IO_TIMEOUT))?;
++            self.stream = Some(stream);
++        }
++        Ok(self.stream.as_mut().expect("stream initialized"))
++    }
++
++    fn exchange_once(&mut self, req_data: &[u8]) -> std::io::Result<Vec<u8>> {
++        let len = u32::try_from(req_data.len()).map_err(|_| {
++            std::io::Error::new(std::io::ErrorKind::InvalidInput, "request too large")
++        })?;
++        let stream = self.ensure_connected()?;
++        stream.write_all(&len.to_le_bytes())?;
++        stream.write_all(req_data)?;
++
++        let mut hdr = [0_u8; 4];
++        stream.read_exact(&mut hdr)?;
++        let rsp_len = u32::from_le_bytes(hdr) as usize;
++        if rsp_len == 0 || rsp_len > HOST_KEYMINT_MAX_RESPONSE {
++            return Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidData,
++                format!("invalid host KeyMint response length {rsp_len}"),
++            ));
++        }
++        let mut rsp = vec![0_u8; rsp_len];
++        stream.read_exact(&mut rsp)?;
++        Ok(rsp)
++    }
++}
++
++impl SerializedChannel for SocketTa {
++    const MAX_SIZE: usize = HOST_KEYMINT_MAX_REQUEST;
++
++    fn execute(&mut self, req_data: &[u8]) -> binder::Result<Vec<u8>> {
++        let rsp = match self.exchange_once(req_data) {
++            Ok(rsp) => rsp,
++            Err(first_err) => {
++                warn!("Host KeyMint socket error ({first_err}); reconnecting once.");
++                self.stream = None;
++                self.exchange_once(req_data).map_err(|e| {
++                    self.stream = None;
++                    let msg = CString::new(format!("host KeyMint socket failed: {e}")).ok();
++                    binder::Status::new_exception(
++                        binder::ExceptionCode::TRANSACTION_FAILED,
++                        msg.as_deref(),
++                    )
++                })?
++            }
++        };
++        if req_data.len() >= 3 && req_data[0] == 0x82 && req_data[1] == 0x18 && req_data[2] == 0x84 {
++            self.set_hal_version_ok = rsp.len() >= 2 && rsp[0] == 0x82 && rsp[1] == 0x00;
++        }
++        Ok(rsp)
++    }
++}
++
+ /// Implementation of the KeyMint TA that runs locally in-process (and which is therefore
+ /// insecure).
+ #[derive(Debug)]
+-- 
+2.55.0
+
