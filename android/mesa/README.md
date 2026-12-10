@@ -35,6 +35,11 @@ Runtime patches under `android/aosp-patches/`:
   an image from its DRM modifier list, device-local memory exported as a
   DMA-BUF, cleared. Mapping one fails. Formats and sizes the driver lists no
   modifier for stay linear DMA-heap images.
+- `0043-minigbm-msm-cached-coherent.patch`: probes `MSM_BO_CACHED_COHERENT` at
+  MSM backend init and allocates linear CPU-read buffers (`BO_USE_SW_READ_*`,
+  excluding scanout and camera) with `MSM_BO_CACHED_COHERENT` instead of
+  uncached `MSM_BO_WC`, avoiding ~1000x slower CPU readbacks (such as software
+  video encoding from an input Surface).
 - `0011-mesa-zink-kgsl.patch`: when ordinary DRM matching fails on `msm_drm`,
   select a unique Turnip device without DRM identity only if external DMA-BUF
   memory and image modifier extensions are present. Other DRM drivers keep

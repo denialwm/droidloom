@@ -1,0 +1,111 @@
+diff --git a/msm.c b/msm.c
+index 90a602c..54434e4 100644
+--- a/msm.c
++++ b/msm.c
+@@ -36,6 +36,14 @@
+ 
+ #define MSM_UBWC_TILING 1
+ 
++#ifndef MSM_BO_CACHED_COHERENT
++#define MSM_BO_CACHED_COHERENT 0x080000
++#endif
++
++struct msm_priv {
++	bool has_cached_coherent;
++};
++
+ static const uint32_t render_target_formats[] = { DRM_FORMAT_ABGR8888,	   DRM_FORMAT_ARGB8888,
+ 						  DRM_FORMAT_RGB565,	   DRM_FORMAT_XBGR8888,
+ 						  DRM_FORMAT_XRGB8888,	   DRM_FORMAT_ABGR2101010,
+@@ -222,8 +230,43 @@ static bool should_avoid_ubwc(void)
+ 	return false;
+ }
+ 
++static bool msm_probe_cached_coherent(int fd)
++{
++	struct drm_msm_gem_new req = {
++		.size = BUFFER_SIZE_ALIGN,
++		.flags = MSM_BO_CACHED_COHERENT,
++	};
++
++	if (drmIoctl(fd, DRM_IOCTL_MSM_GEM_NEW, &req) != 0)
++		return false;
++
++	struct drm_gem_close close_req = {
++		.handle = req.handle,
++	};
++	drmIoctl(fd, DRM_IOCTL_GEM_CLOSE, &close_req);
++	return true;
++}
++
++static bool msm_use_cached_coherent(const struct bo *bo)
++{
++	const struct msm_priv *priv = bo->drv->priv;
++	const uint64_t non_coherent_hw =
++	    BO_USE_SCANOUT | BO_USE_CAMERA_READ | BO_USE_CAMERA_WRITE;
++
++	if (!priv || !priv->has_cached_coherent)
++		return false;
++	if (bo->meta.tiling != 0)
++		return false;
++	if (!(bo->meta.use_flags & (BO_USE_SW_READ_OFTEN | BO_USE_SW_READ_RARELY)))
++		return false;
++	if (bo->meta.use_flags & non_coherent_hw)
++		return false;
++	return true;
++}
++
+ static int msm_init(struct driver *drv)
+ {
++	struct msm_priv *priv;
+ 	struct format_metadata metadata;
+ 	uint64_t render_use_flags = BO_USE_RENDER_MASK | BO_USE_SCANOUT;
+ 	uint64_t texture_use_flags = BO_USE_TEXTURE_MASK | BO_USE_HW_VIDEO_DECODER;
+@@ -236,6 +279,12 @@ static int msm_init(struct driver *drv)
+ 	uint64_t sw_flags =
+ 	    (BO_USE_RENDERSCRIPT | BO_USE_SW_MASK | BO_USE_LINEAR | BO_USE_FRONT_RENDERING);
+ 
++	priv = calloc(1, sizeof(*priv));
++	if (!priv)
++		return -ENOMEM;
++	priv->has_cached_coherent = msm_probe_cached_coherent(drv->fd);
++	drv->priv = priv;
++
+ 	drv_add_combinations(drv, render_target_formats, ARRAY_SIZE(render_target_formats),
+ 			     &LINEAR_METADATA, render_use_flags);
+ 
+@@ -298,6 +347,12 @@ static int msm_init(struct driver *drv)
+ 	return 0;
+ }
+ 
++static void msm_close(struct driver *drv)
++{
++	free(drv->priv);
++	drv->priv = NULL;
++}
++
+ static int msm_bo_create_for_modifier(struct bo *bo, uint32_t width, uint32_t height,
+ 				      uint32_t format, const uint64_t modifier)
+ {
+@@ -307,7 +362,12 @@ static int msm_bo_create_for_modifier(struct bo *bo, uint32_t width, uint32_t he
+ 	bo->meta.tiling = (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED) ? MSM_UBWC_TILING : 0;
+ 	msm_calculate_layout(bo);
+ 
+-	req.flags = MSM_BO_WC | MSM_BO_SCANOUT;
++	if (msm_use_cached_coherent(bo)) {
++		req.flags = MSM_BO_CACHED_COHERENT;
++		bo->meta.cached = true;
++	} else {
++		req.flags = MSM_BO_WC | MSM_BO_SCANOUT;
++	}
+ 	req.size = bo->meta.total_size;
+ 
+ 	ret = drmIoctl(bo->drv->fd, DRM_IOCTL_MSM_GEM_NEW, &req);
+@@ -376,6 +436,7 @@ static void *msm_bo_map(struct bo *bo, struct vma *vma, uint32_t map_flags)
+ const struct backend backend_msm = {
+ 	.name = "msm",
+ 	.init = msm_init,
++	.close = msm_close,
+ 	.bo_create = msm_bo_create,
+ 	.bo_create_with_modifiers = msm_bo_create_with_modifiers,
+ 	.bo_destroy = drv_gem_bo_destroy,
