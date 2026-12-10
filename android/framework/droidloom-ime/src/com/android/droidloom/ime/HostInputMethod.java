@@ -27,7 +27,9 @@ public final class HostInputMethod extends InputMethodService {
     private long session;
     private long showRequest;
     private boolean composing;
+    private boolean hasSelection;
     private JSONObject state;
+    private String lastPublished;
     private final EditorVisibility visibility = new EditorVisibility();
     private final EditorTask task = new EditorTask();
     // The host's layout, kept until Android has attached this method: a
@@ -77,28 +79,93 @@ public final class HostInputMethod extends InputMethodService {
         followHostLayout();
         session++;
         composing = false;
+        hasSelection = editor.initialSelStart >= 0
+                && editor.initialSelEnd >= 0
+                && editor.initialSelStart != editor.initialSelEnd;
         task.start(editor.extras == null ? 0
                 : editor.extras.getInt("com.android.droidloom.ime.task", 0), restarting);
         visibility.start(editor.inputType != InputType.TYPE_NULL, restarting);
         publish(visibility.isVisible());
     }
 
+    @Override public void onUpdateSelection(
+            int oldSelStart, int oldSelEnd,
+            int newSelStart, int newSelEnd,
+            int candidatesStart, int candidatesEnd) {
+        super.onUpdateSelection(
+                oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd);
+        hasSelection = newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd;
+        if (visibility.isVisible() && task.get() > 0) {
+            publish(true);
+        }
+    }
+
     @Override public void onFinishInput() {
         android.util.Log.i("DroidloomIME", "finish input");
         visibility.finish();
+        hasSelection = false;
         publish(false);
         composing = false;
         super.onFinishInput();
+    }
+
+    private static boolean isPassword(int inputType) {
+        int cls = inputType & InputType.TYPE_MASK_CLASS;
+        int variation = inputType & InputType.TYPE_MASK_VARIATION;
+        return (cls == InputType.TYPE_CLASS_TEXT
+                        && (variation == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                                || variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                                || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD))
+                || (cls == InputType.TYPE_CLASS_NUMBER
+                        && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD);
     }
 
     private void publish(boolean active) {
         try {
             EditorInfo editor = getCurrentInputEditorInfo();
             int task = this.task.get();
-            state = new JSONObject().put("session", session).put("active", active && task > 0)
+            int inputType = editor == null ? 0 : editor.inputType;
+            boolean enabled = active && task > 0;
+            JSONObject next = new JSONObject()
+                    .put("session", session)
+                    .put("active", enabled)
                     .put("show_request", showRequest)
                     .put("task", active ? task : 0)
-                    .put("input_type", editor == null ? 0 : editor.inputType);
+                    .put("input_type", inputType);
+            if (enabled && !isPassword(inputType)) {
+                InputConnection connection = getCurrentInputConnection();
+                if (connection != null) {
+                    CharSequence beforeSeq = connection.getTextBeforeCursor(128, 0);
+                    if (beforeSeq != null) {
+                        String before = beforeSeq.toString();
+                        int anchor = before.getBytes(StandardCharsets.UTF_8).length;
+                        String surrounding = before;
+                        int cursor = anchor;
+                        if (hasSelection) {
+                            CharSequence selectedSeq = connection.getSelectedText(0);
+                            if (selectedSeq != null && selectedSeq.length() > 0) {
+                                String selected = selectedSeq.toString();
+                                if (selected.length() > 128) {
+                                    selected = selected.substring(0, 128);
+                                    if (Character.isHighSurrogate(
+                                            selected.charAt(selected.length() - 1))) {
+                                        selected = selected.substring(0, selected.length() - 1);
+                                    }
+                                }
+                                surrounding = before + selected;
+                                cursor = surrounding.getBytes(StandardCharsets.UTF_8).length;
+                            }
+                        }
+                        next.put("surrounding", surrounding)
+                                .put("cursor", cursor)
+                                .put("anchor", anchor);
+                    }
+                }
+            }
+            String serialized = next.toString();
+            if (serialized.equals(lastPublished)) return;
+            state = next;
+            lastPublished = serialized;
             sendState();
         } catch (Exception error) {
             android.util.Log.w("DroidloomIME", "Unable to publish editor lifecycle", error);

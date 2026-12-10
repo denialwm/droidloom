@@ -20,7 +20,7 @@ const MAX_RECORD: usize = 16_384;
 
 mod panel;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Editor {
     session: u64,
@@ -29,11 +29,25 @@ pub(super) struct Editor {
     task: u64,
     active: bool,
     input_type: u32,
+    #[serde(default)]
+    surrounding: Option<String>,
+    #[serde(default)]
+    cursor: i32,
+    #[serde(default)]
+    anchor: i32,
 }
 
 impl Editor {
-    fn needs_enable(self, previous: Option<Self>) -> bool {
+    fn needs_enable(&self, previous: Option<&Self>) -> bool {
         previous.is_none_or(|old| old.task != self.task || old.session != self.session)
+    }
+
+    fn same_lifecycle(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.show_request == other.show_request
+            && self.task == other.task
+            && self.active == other.active
+            && self.input_type == other.input_type
     }
 }
 
@@ -64,6 +78,7 @@ pub(super) struct TextInput {
     editor: Option<Editor>,
     enabled: Option<Editor>,
     serial: u32,
+    lifecycle_serial: u32,
     edit: Edit,
     last_touch: Option<std::time::Instant>,
     panel_manager: Option<panel::DenialTextInputPanelManagerV1>,
@@ -85,6 +100,7 @@ impl TextInput {
             resource.destroy();
         }
         self.serial = 0;
+        self.lifecycle_serial = 0;
     }
 
     pub fn new(path: PathBuf, manager: Option<ZwpTextInputManagerV3>) -> io::Result<Self> {
@@ -112,6 +128,7 @@ impl TextInput {
             editor: None,
             enabled: None,
             serial: 0,
+            lifecycle_serial: 0,
             edit: Edit::default(),
             last_touch: None,
             panel_manager: None,
@@ -135,24 +152,40 @@ impl TextInput {
         }
     }
 
+    fn serial_in_lifecycle(&self, serial: u32) -> bool {
+        if self.lifecycle_serial == 0 {
+            return serial == self.serial;
+        }
+        serial.wrapping_sub(self.lifecycle_serial)
+            <= self.serial.wrapping_sub(self.lifecycle_serial)
+    }
+
     fn dismiss(&mut self, serial: u32) {
-        let Some(editor) = self.enabled else { return };
-        if serial != self.serial || self.editor != Some(editor) || self.dismissed == Some(editor) {
+        let Some(editor) = self.enabled.clone() else { return };
+        if !self.serial_in_lifecycle(serial)
+            || !self
+                .editor
+                .as_ref()
+                .is_some_and(|current| current.same_lifecycle(&editor))
+            || self
+                .dismissed
+                .as_ref()
+                .is_some_and(|dismissed| dismissed.same_lifecycle(&editor))
+        {
             return;
         }
+        let session = editor.session;
+        let show_request = editor.show_request;
         self.dismissed = Some(editor);
         self.edit = Edit::default();
         self.queue_edit(&Edit {
-            session: editor.session,
+            session,
             dismiss: Some(true),
-            show_request: Some(editor.show_request),
+            show_request: Some(show_request),
             ..Edit::default()
         });
         if droidloom_timing::traced(droidloom_timing::Diagnostic::Input) {
-            eprintln!(
-                "Droidloom host panel dismissed session={} serial={serial}",
-                editor.session
-            );
+            eprintln!("Droidloom host panel dismissed session={session} serial={serial}");
         }
     }
 
@@ -237,37 +270,52 @@ impl TextInput {
     }
 
     pub fn update(&mut self, focused_task: Option<u64>) {
-        let desired = self.editor.filter(|editor| {
+        let desired = self.editor.as_ref().filter(|editor| {
             editor.active
                 && editor.task != 0
                 && Some(editor.task) == focused_task
                 && self.entered.is_some()
-        });
+        }).cloned();
         if desired == self.enabled {
             return;
         }
-        let previous = self.enabled;
-        self.edit = Edit::default();
-        self.enabled = desired;
+        let previous = self.enabled.take();
+        let lifecycle_changed = match (&desired, &previous) {
+            (Some(next), Some(old)) => !next.same_lifecycle(old),
+            _ => true,
+        };
+        if lifecycle_changed {
+            self.edit = Edit::default();
+        }
+        self.enabled = desired.clone();
         let Some(resource) = &self.resource else {
             self.enabled = None;
             return;
         };
-        if let Some(editor) = desired {
+        if let Some(editor) = desired.as_ref() {
             // Android reports both startInput and showSoftInput for one tap.
             // Re-enabling consumes the compositor's touch authorization twice
             // and dismisses the panel immediately. A show request refreshes
             // the existing editor, without resetting its Wayland lifecycle.
-            if editor.needs_enable(previous) {
+            if editor.needs_enable(previous.as_ref()) {
                 resource.enable();
             }
             let (hint, purpose) = content_type(editor.input_type);
             resource.set_content_type(hint, purpose);
+            if purpose != zwp_text_input_v3::ContentPurpose::Password
+                && let Some(surrounding) = editor.surrounding.as_deref()
+                && valid_surrounding(surrounding, editor.cursor, editor.anchor)
+            {
+                resource.set_surrounding_text(surrounding.to_owned(), editor.cursor, editor.anchor);
+            }
         } else {
             resource.disable();
         }
         resource.commit();
         self.serial = self.serial.wrapping_add(1);
+        if lifecycle_changed {
+            self.lifecycle_serial = self.serial;
+        }
         if droidloom_timing::traced(droidloom_timing::Diagnostic::Input) {
             eprintln!(
                 "Droidloom text-input editor={desired:?} focused_task={focused_task:?} serial={} touch_age_ms={:?}",
@@ -279,8 +327,13 @@ impl TextInput {
 
     fn done(&mut self, serial: u32) {
         let mut edit = std::mem::take(&mut self.edit);
-        let Some(editor) = self.enabled else { return };
-        if serial != self.serial || self.editor != Some(editor) {
+        let Some(editor) = self.enabled.as_ref() else { return };
+        if !self.serial_in_lifecycle(serial)
+            || !self
+                .editor
+                .as_ref()
+                .is_some_and(|current| current.same_lifecycle(editor))
+        {
             return;
         }
         if edit.commit.is_none() && edit.preedit.is_none() && edit.before == 0 && edit.after == 0 {
@@ -355,6 +408,19 @@ fn framework_peer(client: &UnixStream) -> io::Result<bool> {
     Ok(credentials.uid == 1000)
 }
 
+fn valid_surrounding(text: &str, cursor: i32, anchor: i32) -> bool {
+    if text.len() > 4000 {
+        return false;
+    }
+    let (Ok(cursor), Ok(anchor)) = (usize::try_from(cursor), usize::try_from(anchor)) else {
+        return false;
+    };
+    cursor <= text.len()
+        && anchor <= text.len()
+        && text.is_char_boundary(cursor)
+        && text.is_char_boundary(anchor)
+}
+
 fn content_type(
     input_type: u32,
 ) -> (
@@ -373,15 +439,39 @@ fn content_type(
         (3, _) => P::Phone,
         (1, 0x10) => P::Url,
         (1, 0x20 | 0xd0) => P::Email,
+        (1, 0x60) => P::Name,
         (4, 0x10) => P::Date,
         (4, 0x20) => P::Time,
         (4, _) => P::Datetime,
         _ => P::Normal,
     };
-    // A multi-line text field: Enter from an on-screen keyboard types a
-    // line break there, as Android's own keyboards do, and the app's Enter
-    // action (send, search) stays with a hardware Enter.
-    let hint = if class == 1 && input_type & 0x2_0000 != 0 { H::Multiline } else { H::empty() };
+    let mut hint = H::empty();
+    if class == 1 {
+        if input_type & 0x1000 != 0 {
+            hint |= H::Uppercase;
+        }
+        if input_type & 0x2000 != 0 {
+            hint |= H::Titlecase;
+        }
+        if input_type & 0x4000 != 0 {
+            hint |= H::AutoCapitalization;
+        }
+        let no_suggestions = input_type & 0x8_0000 != 0 || variation == 0xb0;
+        if !no_suggestions {
+            if input_type & 0x8000 != 0 || (purpose == P::Normal && input_type & 0x4000 != 0) {
+                hint |= H::Spellcheck;
+            }
+            if input_type & 0x1_0000 != 0 {
+                hint |= H::Completion;
+            }
+        }
+        // A multi-line text field: Enter from an on-screen keyboard types a
+        // line break there, as Android's own keyboards do, and the app's Enter
+        // action (send, search) stays with a hardware Enter.
+        if input_type & (0x2_0000 | 0x4_0000) != 0 {
+            hint |= H::Multiline;
+        }
+    }
     (hint, purpose)
 }
 
@@ -426,18 +516,25 @@ wayland_client::delegate_noop!(App: ignore ZwpTextInputManagerV3);
 mod tests {
     use super::*;
 
+    fn editor_with(session: u64, show_request: u64, task: u64, input_type: u32) -> Editor {
+        Editor {
+            session,
+            show_request,
+            task,
+            active: true,
+            input_type,
+            surrounding: None,
+            cursor: 0,
+            anchor: 0,
+        }
+    }
+
     #[test]
     fn dismissal_is_session_bound_idempotent_and_does_not_submit_text() {
         let mut input = fixture();
-        let editor = Editor {
-            session: 8,
-            show_request: 4,
-            task: 143,
-            active: true,
-            input_type: 1,
-        };
-        input.editor = Some(editor);
-        input.enabled = Some(editor);
+        let editor = editor_with(8, 4, 143, 1);
+        input.editor = Some(editor.clone());
+        input.enabled = Some(editor.clone());
         input.serial = 3;
         input.dismiss(2);
         assert!(input.outgoing.is_empty());
@@ -456,7 +553,7 @@ mod tests {
         });
         input.dismiss(3);
         assert!(input.outgoing.is_empty());
-        input.enabled = input.editor;
+        input.enabled = input.editor.clone();
         input.serial = 4;
         input.dismiss(4);
         assert!(!input.outgoing.is_empty());
@@ -464,34 +561,35 @@ mod tests {
 
     #[test]
     fn showing_an_existing_editor_does_not_reenable_it() {
-        let started = Editor {
-            session: 1,
-            show_request: 0,
-            task: 10,
-            active: true,
-            input_type: 1,
-        };
+        let started = editor_with(1, 0, 10, 1);
         let shown = Editor {
             show_request: 1,
-            ..started
+            ..started.clone()
         };
         let reshown = Editor {
             show_request: 2,
-            ..started
+            ..started.clone()
         };
         assert!(started.needs_enable(None));
         assert_ne!(started, shown); // A fresh show still sends a state commit.
-        assert!(!shown.needs_enable(Some(started)));
-        assert!(!reshown.needs_enable(Some(shown)));
+        assert!(!shown.needs_enable(Some(&started)));
+        assert!(!reshown.needs_enable(Some(&shown)));
         assert!(
             Editor {
                 session: 2,
-                ..shown
+                ..shown.clone()
             }
-            .needs_enable(Some(shown))
+            .needs_enable(Some(&shown))
         );
-        assert!(Editor { task: 11, ..shown }.needs_enable(Some(shown)));
+        assert!(
+            Editor {
+                task: 11,
+                ..shown.clone()
+            }
+            .needs_enable(Some(&shown))
+        );
     }
+
     fn fixture() -> TextInput {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -505,14 +603,8 @@ mod tests {
     #[test]
     fn edits_are_committed_as_one_session_bound_transaction() {
         let mut input = fixture();
-        let editor = Editor {
-            session: 8,
-            show_request: 0,
-            task: 143,
-            active: true,
-            input_type: 1,
-        };
-        input.editor = Some(editor);
+        let editor = editor_with(8, 0, 143, 1);
+        input.editor = Some(editor.clone());
         input.enabled = Some(editor);
         input.serial = 3;
         input.edit.commit = Some("caffè 🦊".into());
@@ -525,17 +617,36 @@ mod tests {
     }
 
     #[test]
+    fn surrounding_text_updates_keep_in_flight_edits_within_the_same_lifecycle() {
+        let mut input = fixture();
+        let editor = editor_with(8, 0, 143, 1);
+        input.editor = Some(Editor {
+            surrounding: Some("stai".into()),
+            cursor: 4,
+            anchor: 4,
+            ..editor.clone()
+        });
+        input.enabled = Some(editor);
+        input.lifecycle_serial = 3;
+        input.serial = 5;
+        input.edit.commit = Some("stain?".into());
+        input.edit.before = 4;
+        input.done(3);
+        let edit: serde_json::Value = serde_json::from_slice(&input.outgoing).unwrap();
+        assert_eq!(edit["commit"], "stain?");
+        assert_eq!(edit["before"], 4);
+        input.outgoing.clear();
+        input.edit.commit = Some("stale".into());
+        input.done(2);
+        assert!(input.outgoing.is_empty());
+    }
+
+    #[test]
     fn old_done_or_changed_android_editor_never_receives_text() {
         let mut input = fixture();
-        let editor = Editor {
-            session: 8,
-            show_request: 0,
-            task: 143,
-            active: true,
-            input_type: 1,
-        };
-        input.editor = Some(editor);
-        input.enabled = Some(editor);
+        let editor = editor_with(8, 0, 143, 1);
+        input.editor = Some(editor.clone());
+        input.enabled = Some(editor.clone());
         input.serial = 3;
         input.edit.commit = Some("stale".into());
         input.done(2);
@@ -564,20 +675,38 @@ mod tests {
             .write_all(b"\"active\":true,\"input_type\":1}\n")
             .unwrap();
         input.pump().unwrap();
-        assert_eq!(input.editor.unwrap().task, 143);
+        assert_eq!(input.editor.as_ref().unwrap().task, 143);
         drop(client);
         input.pump().unwrap();
         assert!(input.editor.is_none());
     }
 
     #[test]
-    fn android_editor_purposes_and_password_privacy() {
+    fn android_editor_purposes_capitalization_and_password_privacy() {
         use zwp_text_input_v3::{ContentHint as H, ContentPurpose as P};
         assert_eq!(content_type(0x21).1, P::Email);
         assert_eq!(content_type(3).1, P::Phone);
         assert_eq!(content_type(2).1, P::Number);
+        assert_eq!(content_type(0x61), (H::empty(), P::Name));
         assert_eq!(content_type(0x2_0001), (H::Multiline, P::Normal));
+        assert_eq!(content_type(0x4_0001), (H::Multiline, P::Normal));
         assert_eq!(content_type(0x2_0002).0, H::empty());
+        assert_eq!(
+            content_type(0x2_c001),
+            (H::AutoCapitalization | H::Spellcheck | H::Multiline, P::Normal)
+        );
+        assert_eq!(
+            content_type(0x2_4001),
+            (H::AutoCapitalization | H::Spellcheck | H::Multiline, P::Normal)
+        );
+        assert_eq!(
+            content_type(0x8_4001),
+            (H::AutoCapitalization, P::Normal)
+        );
+        assert_eq!(content_type(0x2001), (H::Titlecase, P::Normal));
+        assert_eq!(content_type(0x1001), (H::Uppercase, P::Normal));
+        assert_eq!(content_type(0x8001), (H::Spellcheck, P::Normal));
+        assert_eq!(content_type(0x1_0001), (H::Completion, P::Normal));
         for value in [0x81, 0x91, 0xe1, 0x12] {
             assert_eq!(
                 content_type(value),
