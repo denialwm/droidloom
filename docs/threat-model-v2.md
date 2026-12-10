@@ -107,6 +107,17 @@ and `droidloomd` remain trusted computing base.
 - Power supply: expose only a fixed allowlist of battery and charger status
   files through read-only mounts. Exclude identifiers, controls, device links,
   and unrecognized supply types.
+- Host KeyMint proxy: `/dev/tee*` never enters the cell. When a TEE-capable host
+  provides `/run/keymint/worker.sock` (`root:root`, `0600`), the supervisor
+  relays bounded (`<= 32768` bytes) length-prefixed `kmr-wire` CBOR frames
+  through a cell-private socket (`nobody:nobody`, `0600`) bind-mounted at
+  `/dev/socket/droidloom/keymint` for Android's KeyMint HAL alone. The host
+  proxy owns the TEE session and must filter destructive and provisioning
+  operations (`DeleteAllKeys`, `DestroyAttestationIds`,
+  `ConvertStorageKeyToEphemeral`, `SharedSecretComputeSharedSecret`,
+  `SetBootInfo`, `SetAttestationIds`) and `ROLLBACK_RESISTANCE`, `STORAGE_KEY`,
+  `BOOTLOADER_ONLY`, and `EARLY_BOOT_ONLY` key tags so Android cannot mutate
+  host or dual-boot RPMB state.
 - Resource exhaustion: cap processes, memory, CPU, file descriptors, Binder
   allocations, surfaces, buffers, and queued messages at the host cgroup and
   protocol layers.
@@ -115,8 +126,9 @@ and `droidloomd` remain trusted computing base.
 
 Kernel, Binder, GPU, and shared-filesystem vulnerabilities can cross the cell
 boundary. Android SELinux cannot install a private policy into a conventional
-shared host kernel. Protected media, hardware attestation, and Play Integrity
-are not supported claims. Workloads requiring containment after total cell
+shared host kernel. Optional host KeyMint/RKP passthrough enables hardware key
+attestation on TEE-capable hosts, but protected media and Play Integrity remain
+unsupported claims. Workloads requiring containment after total cell
 compromise must use a separately designed hardened VM mode.
 
 Any new device service, host portal, privileged capability, shared namespace,

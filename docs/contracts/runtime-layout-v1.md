@@ -335,6 +335,25 @@ unlock or a fingerprint match stays with root:
 - The authentication service runs as root and keeps its key and records in
   `/data/vendor/droidloom-authentication/private` (root, 0700).
 
+## Optional host KeyMint endpoint
+
+When the host exposes `/run/keymint/worker.sock` (`root:root`, `0600`), the
+supervisor creates a per-cell relay socket at `<runtime_dir>.keymint.sock`
+owned by KeyMint's UID (`nobody`, 9999) with mode `0600` and bind-mounts it at
+`/dev/socket/droidloom/keymint` before Android init starts. Each accepted
+connection relays `u32` little-endian length-prefixed `kmr-wire` CBOR frames up
+to `32768` bytes to `/run/keymint/worker.sock`. Idle connections wait between
+requests while mid-frame reads and host replies time out after 15 seconds. No
+`/dev/tee*` node enters the cell.
+
+When `/dev/socket/droidloom/keymint` is present, Android's KeyMint HAL runs in
+hybrid mode: `IRemotelyProvisionedComponent/default` and attested key creation
+(`attestation_key` or `Tag::AttestationChallenge`) plus operations on host-TEE
+key blobs route over the socket, while non-attested keys, `ISecureClock/default`
+and `ISharedSecret/default` remain on the local TA so existing Android storage
+and `droidloom-authentication-service` keep working unchanged. When the socket
+is absent, all KeyMint HALs use the local TA.
+
 ## Private audio endpoint (DLAUD001)
 
 The user `droidloom-audio.socket` unit owns `%t/droidloom/audio.sock` under a
@@ -400,13 +419,18 @@ cell uses Android’s local Perfetto producer and consumer Unix sockets, without
 an incoming VM relay listener. This avoids a `traced` restart loop on hosts
 without AF_VSOCK while preserving normal tracing and its enable setting.
 
-It names Android after the host as well. `ro.product.model` is the host's
-device-tree model, or `Droidloom` without one. When the model's first word is
-the vendor of the device tree's first compatible (`oneplus,iceland` for
-"OnePlus Pad 4"), that word becomes `ro.product.manufacturer` and
-`ro.product.brand`. `ro.droidloom.device_name` is
-the host's pretty hostname from `/etc/machine-info`, else its hostname, and
-system_server writes it to `Settings.Global.DEVICE_NAME` at every start.
+It names Android after the host as well across all partition `build.prop`
+overlays (including `vendor/vendor_dlkm/etc/build.prop`). `ro.product.model` is
+the host's device-tree model, or `Droidloom` without one. From the device tree's
+first compatible (`oneplus,iceland` for "OnePlus Pad 4"), the vendor prefix
+becomes `ro.product.manufacturer` and `ro.product.brand` when it matches the
+model's first word (else `Droidloom`), the board suffix becomes
+`ro.product.device` / `ro.build.product` (else `droidloom`), and
+`droidloom_<device>` (or `droidloom`) becomes `ro.product.name` and the product
+component of partition fingerprints, `ro.build.flavor`, `ro.build.description`
+and `ro.build.display.id`. `ro.droidloom.device_name` is the host's pretty
+hostname from `/etc/machine-info`, else its hostname, and `system_server` writes
+it to `Settings.Global.DEVICE_NAME` at every start.
 
 A connection worker uses bounded requests to the standard ADB host protocol
 to retry registration with the user's server, including after server restarts.
