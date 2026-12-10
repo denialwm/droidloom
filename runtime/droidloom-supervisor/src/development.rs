@@ -14,7 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
@@ -1988,6 +1988,7 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
             eprintln!("droidloom-supervisor: no media DMA heap, apps cannot decode media: {error}");
         }
     }
+    expose_v4l2_codec_devices(root);
 
     let denial_target = root.join(ANDROID_DENIAL_SOCKET);
     create_mount_target(&denial_target)?;
@@ -2113,6 +2114,134 @@ fn auxiliary_graphics_device_numbers(path: &Path) -> Result<(u32, u32), Developm
         u32::try_from(major).expect("Linux device major"),
         u32::try_from(minor).expect("Linux device minor"),
     ))
+}
+
+const V4L2_VIDIOC_QUERYCAP: libc::c_ulong = 0x8068_5600;
+const V4L2_VIDIOC_ENUM_FMT: libc::c_ulong = 0xc040_5602;
+const V4L2_CAP_VIDEO_M2M_MPLANE: u32 = 0x0000_4000;
+const V4L2_CAP_DEVICE_CAPS: u32 = 0x8000_0000;
+const V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE: u32 = 9;
+const V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE: u32 = 10;
+
+fn v4l2_fourcc(tag: &[u8; 4]) -> u32 {
+    u32::from_le_bytes(*tag)
+}
+
+fn v4l2_is_compressed_video(fourcc: u32) -> bool {
+    fourcc == v4l2_fourcc(b"H264")
+        || fourcc == v4l2_fourcc(b"HEVC")
+        || fourcc == v4l2_fourcc(b"VP90")
+        || fourcc == v4l2_fourcc(b"AV01")
+}
+
+fn v4l2_is_raw_yuv(fourcc: u32) -> bool {
+    fourcc == v4l2_fourcc(b"NV12") || fourcc == v4l2_fourcc(b"P010")
+}
+
+fn v4l2_enum_formats(fd: libc::c_int, buf_type: u32) -> Vec<u32> {
+    let mut formats = Vec::new();
+    for index in 0..32u32 {
+        let mut desc = [0u8; 64];
+        desc[0..4].copy_from_slice(&index.to_le_bytes());
+        desc[4..8].copy_from_slice(&buf_type.to_le_bytes());
+        // SAFETY: `desc` is a 64-byte `struct v4l2_fmtdesc` buffer for `VIDIOC_ENUM_FMT`.
+        let rc = unsafe { libc::ioctl(fd, V4L2_VIDIOC_ENUM_FMT as _, desc.as_mut_ptr()) };
+        if rc != 0 {
+            break;
+        }
+        let fourcc = u32::from_le_bytes(desc[44..48].try_into().expect("4-byte fourcc"));
+        formats.push(fourcc);
+    }
+    formats
+}
+
+fn probe_v4l2_codec_role(path: &Path) -> Option<(bool, bool)> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let fd = file.as_raw_fd();
+    let mut cap = [0u8; 104];
+    // SAFETY: `cap` is a 104-byte `struct v4l2_capability` buffer for `VIDIOC_QUERYCAP`.
+    if unsafe { libc::ioctl(fd, V4L2_VIDIOC_QUERYCAP as _, cap.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let caps = u32::from_le_bytes(cap[84..88].try_into().expect("caps"));
+    let dcaps = u32::from_le_bytes(cap[88..92].try_into().expect("dcaps"));
+    let active = if caps & V4L2_CAP_DEVICE_CAPS != 0 {
+        dcaps
+    } else {
+        caps
+    };
+    if active & V4L2_CAP_VIDEO_M2M_MPLANE == 0 {
+        return None;
+    }
+    let out_fmts = v4l2_enum_formats(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
+    let cap_fmts = v4l2_enum_formats(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    let is_decoder = out_fmts.iter().copied().any(v4l2_is_compressed_video)
+        && cap_fmts.iter().copied().any(v4l2_is_raw_yuv);
+    let is_encoder = out_fmts.iter().copied().any(v4l2_is_raw_yuv)
+        && cap_fmts.iter().copied().any(v4l2_is_compressed_video);
+    if is_decoder || is_encoder {
+        Some((is_decoder, is_encoder))
+    } else {
+        None
+    }
+}
+
+fn expose_v4l2_codec_devices(root: &Path) {
+    let Ok(entries) = fs::read_dir("/sys/class/video4linux") else {
+        return;
+    };
+    let mut nodes: Vec<(u32, String)> = entries
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            let num = name.strip_prefix("video")?.parse::<u32>().ok()?;
+            Some((num, name))
+        })
+        .collect();
+    nodes.sort_by_key(|(num, _)| *num);
+
+    let mut dec_bound = false;
+    let mut enc_bound = false;
+    for (_, name) in nodes {
+        if dec_bound && enc_bound {
+            break;
+        }
+        let host_path = PathBuf::from("/dev").join(&name);
+        let Ok((major, minor)) = auxiliary_graphics_device_numbers(&host_path) else {
+            continue;
+        };
+        let Some((is_decoder, is_encoder)) = probe_v4l2_codec_role(&host_path) else {
+            continue;
+        };
+        if is_decoder && !dec_bound {
+            let target = root.join("dev/droidloom-v4l2-dec");
+            match make_device_node(&target, "c", major, minor, "666") {
+                Ok(()) => {
+                    dec_bound = true;
+                    eprintln!("droidloom-supervisor: video-codec: exposed V4L2 decoder /dev/{name}");
+                }
+                Err(error) => {
+                    eprintln!("droidloom-supervisor: failed to expose V4L2 decoder {name}: {error}");
+                }
+            }
+        }
+        if is_encoder && !enc_bound {
+            let target = root.join("dev/droidloom-v4l2-enc");
+            match make_device_node(&target, "c", major, minor, "666") {
+                Ok(()) => {
+                    enc_bound = true;
+                    eprintln!("droidloom-supervisor: video-codec: exposed V4L2 encoder /dev/{name}");
+                }
+                Err(error) => {
+                    eprintln!("droidloom-supervisor: failed to expose V4L2 encoder {name}: {error}");
+                }
+            }
+        }
+    }
 }
 
 fn bind_boot_parameters(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentError> {

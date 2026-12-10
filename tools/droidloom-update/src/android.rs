@@ -1016,6 +1016,7 @@ pub fn build_targets(
         "android/haptics",
         "android/location",
         "android/camera",
+        "android/media",
         "android/authentication",
         "android/wifi",
         "android/lmkd-compat",

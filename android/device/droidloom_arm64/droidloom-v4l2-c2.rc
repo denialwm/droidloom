@@ -1,0 +1,9 @@
+# Hardware video codecs backed by host V4L2 M2M nodes (/dev/droidloom-v4l2-dec
+# and /dev/droidloom-v4l2-enc) when present. When neither node exists, the store
+# exposes no components and apps fall back to software codecs.
+service vendor.media-c2-droidloom /vendor/bin/hw/android.hardware.media.c2-service.droidloom
+    class hal
+    user mediacodec
+    group camera mediadrm drmrpc graphics
+    interface aidl android.hardware.media.c2.IComponentStore/default
+    stdio_to_kmsg

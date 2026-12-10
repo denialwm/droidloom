@@ -649,6 +649,40 @@ rust_test {
     ],
 }
 
+// Hardware video Codec2 AIDL V2 service backed by host V4L2 M2M codec nodes.
+cc_binary {
+    name: "android.hardware.media.c2-service.droidloom",
+    vendor: true,
+    relative_install_path: "hw",
+    defaults: [
+        "libcodec2-aidl-noisurface-defaults",
+    ],
+    init_rc: ["android/device/droidloom_arm64/droidloom-v4l2-c2.rc"],
+    vintf_fragments: ["android/device/droidloom_arm64/droidloom-v4l2-c2.xml"],
+    srcs: [
+        "android/media/droidloom-v4l2-c2/Service.cpp",
+        "android/media/droidloom-v4l2-c2/V4l2Component.cpp",
+        "android/media/droidloom-v4l2-c2/V4l2Decoder.cpp",
+        "android/media/droidloom-v4l2-c2/V4l2Device.cpp",
+        "android/media/droidloom-v4l2-c2/V4l2Encoder.cpp",
+    ],
+    header_libs: [
+        "libarect_headers",
+        "libhardware_headers",
+        "libnativewindow_headers",
+        "libsystem_headers",
+    ],
+    shared_libs: [
+        "libcutils",
+        "libstagefright_foundation",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Wno-unused-parameter",
+    ],
+}
+
 // Installed only by explicit clipboard validation, never by runtime packaging.
 android_app {
     name: "DroidloomClipboardProbe",
