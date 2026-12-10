@@ -1,24 +1,39 @@
-From 84d8a3f38a4f5f43f8e59904eb63386496730f47 Mon Sep 17 00:00:00 2001
+From f23f4989b9b4999768037ef5af2ea9d30af1e005 Mon Sep 17 00:00:00 2001
 From: Doctor Logix <doctor.logix@gmail.com>
-Date: Thu, 10 Dec 2026 18:48:35 +0100
-Subject: [PATCH] keymint: forward KeyMint/RKP/SecureClock to host socket when
- present
+Date: Thu, 10 Dec 2026 19:26:42 +0100
+Subject: [PATCH] keymint: hybrid local + host socket backend when present
 
 ---
- security/keymint/aidl/default/main.rs | 151 ++++++++++++++++++++++++--
- 1 file changed, 140 insertions(+), 11 deletions(-)
+ security/keymint/aidl/default/Android.bp |   1 +
+ security/keymint/aidl/default/main.rs    | 394 ++++++++++++++++++++++-
+ 2 files changed, 384 insertions(+), 11 deletions(-)
 
+diff --git a/security/keymint/aidl/default/Android.bp b/security/keymint/aidl/default/Android.bp
+index 30b4987..61bf95c 100644
+--- a/security/keymint/aidl/default/Android.bp
++++ b/security/keymint/aidl/default/Android.bp
+@@ -101,6 +101,7 @@ rust_binary {
+         "libkmr_hal",
+         "libkmr_hal_nonsecure",
+         "libkmr_ta_nonsecure",
++        "libkmr_wire",
+     ],
+     vintf_fragment_modules: [
+         "android.hardware.security.keymint-service.xml",
 diff --git a/security/keymint/aidl/default/main.rs b/security/keymint/aidl/default/main.rs
-index bd39b62..4ddf3b7 100644
+index bd39b62..2a176d8 100644
 --- a/security/keymint/aidl/default/main.rs
 +++ b/security/keymint/aidl/default/main.rs
-@@ -23,14 +23,27 @@
+@@ -23,14 +23,30 @@
  //! The additional device-specific components that are required for a real implementation of KeyMint
  //! that is based on the Rust reference implementation are described in system/keymint/README.md.
  
 -use kmr_hal::{register_binder_services, HalServiceError, SerializedChannel, ALL_HALS};
 +use kmr_hal::{register_binder_services, Hal, HalServiceError, SerializedChannel, ALL_HALS};
++use kmr_wire::keymint::{ErrorCode, KeyParam};
++use kmr_wire::{cbor, AbortResponse, AsCborValue, PerformOpReq, PerformOpResponse, PerformOpRsp};
  use log::{error, info, warn};
++use std::collections::HashMap;
 +use std::ffi::CString;
 +use std::io::{Read, Write};
  use std::ops::DerefMut;
@@ -41,7 +56,7 @@ index bd39b62..4ddf3b7 100644
  fn main() {
      if let Err(HalServiceError(e)) = inner_main() {
          panic!("HAL service failed: {:?}", e);
-@@ -50,28 +63,144 @@ fn inner_main() -> Result<(), HalServiceError> {
+@@ -50,28 +66,384 @@ fn inner_main() -> Result<(), HalServiceError> {
          error!("{}", panic_info);
      }));
  
@@ -54,11 +69,12 @@ index bd39b62..4ddf3b7 100644
 -    let channel = Arc::new(Mutex::new(LocalTa::new()));
 +    if Path::new(HOST_KEYMINT_SOCKET).exists() {
 +        info!(
-+            "Host KeyMint socket present at {}; backing KeyMint/RKP/SecureClock with host TEE.",
++            "Host KeyMint socket present at {}; backing RKP and hardware-attested keys with host TEE while keeping existing local keys.",
 +            HOST_KEYMINT_SOCKET
 +        );
 +        let host_channel = Arc::new(Mutex::new(SocketTa::connect(HOST_KEYMINT_SOCKET)?));
-+
+ 
+-    kmr_hal_nonsecure::send_boot_info_and_attestation_id_info(&channel)?;
 +        // Hardware TEE already holds ABL boot info and factory attestation IDs.
 +        {
 +            let mut guard = host_channel.lock().unwrap();
@@ -77,21 +93,33 @@ index bd39b62..4ddf3b7 100644
 +            }
 +        }
  
--    kmr_hal_nonsecure::send_boot_info_and_attestation_id_info(&channel)?;
-+        register_binder_services(
-+            &host_channel,
-+            &[Hal::KeyMintDevice, Hal::RemotelyProvisionedComponent, Hal::SecureClock],
-+            SERVICE_INSTANCE,
-+        )?;
- 
 -    // Let the TA know information about the userspace environment.
 -    if let Err(e) = kmr_hal::send_hal_info(channel.lock().unwrap().deref_mut()) {
 -        error!("Failed to send HAL info: {:?}", e);
 -    }
-+        // Keep local SharedSecret agreement with droidloom-authentication-service until
-+        // hardware auth tokens are bridged from the host TEE.
-+        let local_shared = Arc::new(Mutex::new(LocalTa::new()));
-+        register_binder_services(&local_shared, &[Hal::SharedSecret], SERVICE_INSTANCE)?;
++        // Local TA keeps existing non-attested Keystore blobs, synthetic-password keys,
++        // and SharedSecret/SecureClock agreement with droidloom-authentication-service.
++        let local_channel = Arc::new(Mutex::new(LocalTa::new()));
++        kmr_hal_nonsecure::send_boot_info_and_attestation_id_info(&local_channel)?;
++        if let Err(e) = kmr_hal::send_hal_info(local_channel.lock().unwrap().deref_mut()) {
++            error!("Failed to send HAL info to local TA: {:?}", e);
++        }
+ 
+-    register_binder_services(&channel, ALL_HALS, SERVICE_INSTANCE)?;
++        let hybrid_channel =
++            Arc::new(Mutex::new(HybridTa::new(host_channel.clone(), local_channel.clone())));
++
++        register_binder_services(&hybrid_channel, &[Hal::KeyMintDevice], SERVICE_INSTANCE)?;
++        register_binder_services(
++            &host_channel,
++            &[Hal::RemotelyProvisionedComponent],
++            SERVICE_INSTANCE,
++        )?;
++        register_binder_services(
++            &local_channel,
++            &[Hal::SecureClock, Hal::SharedSecret],
++            SERVICE_INSTANCE,
++        )?;
 +    } else {
 +        warn!("Insecure KeyMint HAL service is starting.");
 +
@@ -99,8 +127,7 @@ index bd39b62..4ddf3b7 100644
 +        let channel = Arc::new(Mutex::new(LocalTa::new()));
 +
 +        kmr_hal_nonsecure::send_boot_info_and_attestation_id_info(&channel)?;
- 
--    register_binder_services(&channel, ALL_HALS, SERVICE_INSTANCE)?;
++
 +        // Let the TA know information about the userspace environment.
 +        if let Err(e) = kmr_hal::send_hal_info(channel.lock().unwrap().deref_mut()) {
 +            error!("Failed to send HAL info: {:?}", e);
@@ -114,6 +141,234 @@ index bd39b62..4ddf3b7 100644
      Ok(())
  }
  
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Backend {
++    Local,
++    Host,
++}
++
++/// Hybrid KeyMint channel that routes hardware-attested keys (and operations on
++/// host-TEE key blobs) to `SocketTa` while keeping existing local Keystore blobs
++/// and auth-bound keys on `LocalTa`.
++#[derive(Debug)]
++pub struct HybridTa {
++    host: Arc<Mutex<SocketTa>>,
++    local: Arc<Mutex<LocalTa>>,
++    next_op_handle: i64,
++    ops: HashMap<i64, (Backend, i64)>,
++}
++
++impl HybridTa {
++    fn new(host: Arc<Mutex<SocketTa>>, local: Arc<Mutex<LocalTa>>) -> Self {
++        Self { host, local, next_op_handle: 1, ops: HashMap::new() }
++    }
++
++    fn alloc_op_handle(&mut self) -> i64 {
++        loop {
++            let candidate = self.next_op_handle;
++            self.next_op_handle = self.next_op_handle.wrapping_add(1);
++            if self.next_op_handle <= 0 {
++                self.next_op_handle = 1;
++            }
++            if candidate > 0 && !self.ops.contains_key(&candidate) {
++                return candidate;
++            }
++        }
++    }
++
++    fn exec_local(&self, req_data: &[u8]) -> binder::Result<Vec<u8>> {
++        self.local.lock().unwrap().execute(req_data)
++    }
++
++    fn exec_host(&self, req_data: &[u8]) -> binder::Result<Vec<u8>> {
++        self.host.lock().unwrap().execute(req_data)
++    }
++
++    fn exec_backend(&self, backend: Backend, req_data: &[u8]) -> binder::Result<Vec<u8>> {
++        match backend {
++            Backend::Local => self.exec_local(req_data),
++            Backend::Host => self.exec_host(req_data),
++        }
++    }
++
++    fn exec_local_then_host(&self, req_data: &[u8]) -> binder::Result<Vec<u8>> {
++        let local_rsp = self.exec_local(req_data)?;
++        if rsp_error_code(&local_rsp) == Some(ErrorCode::InvalidKeyBlob as i32) {
++            self.exec_host(req_data)
++        } else {
++            Ok(local_rsp)
++        }
++    }
++
++    fn exec_key_creation(
++        &self,
++        req_data: &[u8],
++        has_attest_key: bool,
++        params: &[KeyParam],
++    ) -> binder::Result<Vec<u8>> {
++        if has_attest_key || has_attestation_challenge(params) {
++            let host_rsp = self.exec_host(req_data)?;
++            if has_attest_key && rsp_error_code(&host_rsp) == Some(ErrorCode::InvalidKeyBlob as i32)
++            {
++                return self.exec_local(req_data);
++            }
++            Ok(host_rsp)
++        } else {
++            self.exec_local(req_data)
++        }
++    }
++
++    fn exec_begin(&mut self, req_data: &[u8]) -> binder::Result<Vec<u8>> {
++        let local_rsp = self.exec_local(req_data)?;
++        let (backend, rsp) = if rsp_error_code(&local_rsp) == Some(ErrorCode::InvalidKeyBlob as i32)
++        {
++            (Backend::Host, self.exec_host(req_data)?)
++        } else {
++            (Backend::Local, local_rsp)
++        };
++
++        if rsp_error_code(&rsp) == Some(0) {
++            if let Ok(PerformOpResponse {
++                error_code: 0,
++                rsp: Some(PerformOpRsp::DeviceBegin(mut begin_rsp)),
++            }) = PerformOpResponse::from_slice(&rsp)
++            {
++                let synthetic = self.alloc_op_handle();
++                let real = begin_rsp.ret.op_handle;
++                begin_rsp.ret.op_handle = synthetic;
++                let encoded = PerformOpResponse {
++                    error_code: 0,
++                    rsp: Some(PerformOpRsp::DeviceBegin(begin_rsp)),
++                }
++                .into_vec()
++                .map_err(kmr_hal::failed_cbor)?;
++                self.ops.insert(synthetic, (backend, real));
++                return Ok(encoded);
++            }
++        }
++        Ok(rsp)
++    }
++}
++
++fn has_attestation_challenge(params: &[KeyParam]) -> bool {
++    params.iter().any(|p| matches!(p, KeyParam::AttestationChallenge(_)))
++}
++
++fn rsp_error_code(rsp_data: &[u8]) -> Option<i32> {
++    let val = kmr_wire::read_to_value(rsp_data).ok()?;
++    let cbor::value::Value::Array(arr) = val else {
++        return None;
++    };
++    let cbor::value::Value::Integer(int) = arr.first()? else {
++        return None;
++    };
++    i32::try_from(*int).ok()
++}
++
++fn encode_error_rsp(code: ErrorCode) -> binder::Result<Vec<u8>> {
++    PerformOpResponse { error_code: code as i32, rsp: None }
++        .into_vec()
++        .map_err(kmr_hal::failed_cbor)
++}
++
++impl SerializedChannel for HybridTa {
++    const MAX_SIZE: usize = HOST_KEYMINT_MAX_REQUEST;
++
++    fn execute(&mut self, req_data: &[u8]) -> binder::Result<Vec<u8>> {
++        let req = match PerformOpReq::from_slice(req_data) {
++            Ok(req) => req,
++            Err(e) => {
++                warn!("HybridTa failed to decode PerformOpReq ({e:?}); falling back to local TA.");
++                return self.exec_local(req_data);
++            }
++        };
++
++        match req {
++            PerformOpReq::DeviceGetHardwareInfo(_) => self.exec_host(req_data),
++            PerformOpReq::DeviceAddRngEntropy(_) => {
++                let rsp = self.exec_local(req_data)?;
++                let _ = self.exec_host(req_data);
++                Ok(rsp)
++            }
++            PerformOpReq::DeviceGenerateKey(ref r) => {
++                self.exec_key_creation(req_data, r.attestation_key.is_some(), &r.key_params)
++            }
++            PerformOpReq::DeviceImportKey(ref r) => {
++                self.exec_key_creation(req_data, r.attestation_key.is_some(), &r.key_params)
++            }
++            PerformOpReq::DeviceImportWrappedKey(_)
++            | PerformOpReq::DeviceUpgradeKey(_)
++            | PerformOpReq::DeviceGetKeyCharacteristics(_) => self.exec_local_then_host(req_data),
++            PerformOpReq::DeviceBegin(_) => self.exec_begin(req_data),
++            PerformOpReq::OperationUpdateAad(mut r) => {
++                let syn = r.op_handle;
++                let Some((backend, real)) = self.ops.get(&syn).copied() else {
++                    return encode_error_rsp(ErrorCode::InvalidOperationHandle);
++                };
++                r.op_handle = real;
++                let wire = PerformOpReq::OperationUpdateAad(r)
++                    .into_vec()
++                    .map_err(kmr_hal::failed_cbor)?;
++                let rsp = self.exec_backend(backend, &wire)?;
++                if rsp_error_code(&rsp) != Some(0) {
++                    self.ops.remove(&syn);
++                }
++                Ok(rsp)
++            }
++            PerformOpReq::OperationUpdate(mut r) => {
++                let syn = r.op_handle;
++                let Some((backend, real)) = self.ops.get(&syn).copied() else {
++                    return encode_error_rsp(ErrorCode::InvalidOperationHandle);
++                };
++                r.op_handle = real;
++                let wire =
++                    PerformOpReq::OperationUpdate(r).into_vec().map_err(kmr_hal::failed_cbor)?;
++                let rsp = self.exec_backend(backend, &wire)?;
++                if rsp_error_code(&rsp) != Some(0) {
++                    self.ops.remove(&syn);
++                }
++                Ok(rsp)
++            }
++            PerformOpReq::OperationFinish(mut r) => {
++                let Some((backend, real)) = self.ops.remove(&r.op_handle) else {
++                    return encode_error_rsp(ErrorCode::InvalidOperationHandle);
++                };
++                r.op_handle = real;
++                let wire =
++                    PerformOpReq::OperationFinish(r).into_vec().map_err(kmr_hal::failed_cbor)?;
++                self.exec_backend(backend, &wire)
++            }
++            PerformOpReq::OperationAbort(mut r) => {
++                let Some((backend, real)) = self.ops.remove(&r.op_handle) else {
++                    return PerformOpResponse {
++                        error_code: 0,
++                        rsp: Some(PerformOpRsp::OperationAbort(AbortResponse {})),
++                    }
++                    .into_vec()
++                    .map_err(kmr_hal::failed_cbor);
++                };
++                r.op_handle = real;
++                let wire =
++                    PerformOpReq::OperationAbort(r).into_vec().map_err(kmr_hal::failed_cbor)?;
++                self.exec_backend(backend, &wire)
++            }
++            PerformOpReq::DeviceDeleteKey(_)
++            | PerformOpReq::DeviceDeleteAllKeys(_)
++            | PerformOpReq::DeviceDestroyAttestationIds(_)
++            | PerformOpReq::DeviceConvertStorageKeyToEphemeral(_)
++            | PerformOpReq::DeviceEarlyBootEnded(_) => self.exec_local(req_data),
++            PerformOpReq::SetAdditionalAttestationInfo(_) => {
++                let _ = self.exec_local(req_data);
++                self.exec_host(req_data)
++            }
++            PerformOpReq::GetRootOfTrustChallenge(_)
++            | PerformOpReq::GetRootOfTrust(_)
++            | PerformOpReq::SendRootOfTrust(_) => self.exec_host(req_data),
++            _ => self.exec_local(req_data),
++        }
++    }
++}
++
 +/// SerializedChannel forwarding raw kmr-wire CBOR frames over a host Unix stream socket.
 +#[derive(Debug)]
 +pub struct SocketTa {

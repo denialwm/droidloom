@@ -1,7 +1,7 @@
 //! Host KeyMint socket relay for TEE-capable phones.
 //!
 //! When the host exposes `/run/keymint/worker.sock` (root-only `0600`), the
-//! supervisor binds a cell-private relay socket at `<runtime_dir>/keymint.sock`
+//! supervisor binds a cell-private relay socket at `<runtime_dir>.keymint.sock`
 //! owned by KeyMint's UID (`nobody`, 9999) with mode `0600`, which
 //! `development.rs` bind-mounts at `/dev/socket/droidloom/keymint` before
 //! Android init starts. Each accepted connection forwards length-prefixed
@@ -58,7 +58,12 @@ fn prepare_listener(path: &Path, owner_uid: Option<u32>) -> io::Result<UnixListe
     Ok(listener)
 }
 
-fn read_frame(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
+fn read_frame(
+    stream: &mut UnixStream,
+    header_timeout: Option<Duration>,
+    body_timeout: Duration,
+) -> io::Result<Option<Vec<u8>>> {
+    stream.set_read_timeout(header_timeout)?;
     let mut header = [0_u8; 4];
     match stream.read_exact(&mut header) {
         Ok(()) => {}
@@ -72,6 +77,7 @@ fn read_frame(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
             format!("invalid KeyMint frame length {len}"),
         ));
     }
+    stream.set_read_timeout(Some(body_timeout))?;
     let mut body = vec![0_u8; len];
     stream.read_exact(&mut body)?;
     Ok(Some(body))
@@ -86,18 +92,18 @@ fn write_frame(stream: &mut UnixStream, body: &[u8]) -> io::Result<()> {
 }
 
 fn forward_connection(mut cell: UnixStream, host_socket: &Path) -> io::Result<()> {
-    cell.set_read_timeout(Some(IO_TIMEOUT))?;
     cell.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut host = UnixStream::connect(host_socket)?;
-    host.set_read_timeout(Some(IO_TIMEOUT))?;
     host.set_write_timeout(Some(IO_TIMEOUT))?;
 
     loop {
-        let Some(request) = read_frame(&mut cell)? else {
+        // Wait indefinitely between requests so idle persistent connections
+        // stay open, while still bounding mid-frame reads and host replies.
+        let Some(request) = read_frame(&mut cell, None, IO_TIMEOUT)? else {
             return Ok(());
         };
         write_frame(&mut host, &request)?;
-        let Some(response) = read_frame(&mut host)? else {
+        let Some(response) = read_frame(&mut host, Some(IO_TIMEOUT), IO_TIMEOUT)? else {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "host KeyMint closed before replying",
@@ -188,16 +194,24 @@ mod tests {
         let host_listener = UnixListener::bind(&host_path).unwrap();
         let host_thread = thread::spawn(move || {
             let (mut conn, _) = host_listener.accept().unwrap();
-            let req = read_frame(&mut conn).unwrap().unwrap();
-            assert_eq!(req, b"ping");
-            write_frame(&mut conn, b"pong").unwrap();
+            for expected in [&b"ping"[..], &b"again"[..]] {
+                let req = read_frame(&mut conn, Some(IO_TIMEOUT), IO_TIMEOUT)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(req, expected);
+                write_frame(&mut conn, b"pong").unwrap();
+            }
         });
 
         let watch = start_with_paths(cell_path.clone(), host_path.clone(), None).unwrap();
         let mut client = UnixStream::connect(&cell_path).unwrap();
-        write_frame(&mut client, b"ping").unwrap();
-        let rsp = read_frame(&mut client).unwrap().unwrap();
-        assert_eq!(rsp, b"pong");
+        for payload in [&b"ping"[..], &b"again"[..]] {
+            write_frame(&mut client, payload).unwrap();
+            let rsp = read_frame(&mut client, Some(IO_TIMEOUT), IO_TIMEOUT)
+                .unwrap()
+                .unwrap();
+            assert_eq!(rsp, b"pong");
+        }
         drop(client);
 
         host_thread.join().unwrap();
