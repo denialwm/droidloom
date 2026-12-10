@@ -4230,7 +4230,7 @@ fn run() -> Result<(), PresenterError> {
         clipboard_inputs: VecDeque::new(),
         text_input: text_input::TextInput::new(
             socket_path.with_file_name("text-input.sock"),
-            globals.bind(&qh, 1..=1, ()).ok(),
+            globals.bind(&qh, 1..=2, ()).ok(),
         )?,
         links: links::Links::start(socket_path.with_file_name("links.sock"))?,
         keyboard_groups: Vec::new(),

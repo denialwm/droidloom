@@ -7,7 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
     zwp_text_input_v3::{self, ZwpTextInputV3},
@@ -30,6 +30,10 @@ pub(super) struct Editor {
     active: bool,
     input_type: u32,
     #[serde(default)]
+    ime_options: u32,
+    #[serde(default)]
+    action_id: i32,
+    #[serde(default)]
     surrounding: Option<String>,
     #[serde(default)]
     cursor: i32,
@@ -48,6 +52,8 @@ impl Editor {
             && self.task == other.task
             && self.active == other.active
             && self.input_type == other.input_type
+            && self.ime_options == other.ime_options
+            && self.action_id == other.action_id
     }
 }
 
@@ -64,6 +70,8 @@ struct Edit {
     dismiss: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     show_request: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    perform_action: Option<bool>,
 }
 
 pub(super) struct TextInput {
@@ -143,7 +151,7 @@ impl TextInput {
         globals: &wayland_client::globals::GlobalList,
         qh: &QueueHandle<App>,
     ) {
-        self.panel_manager = globals.bind(qh, 1..=1, ()).ok();
+        self.panel_manager = globals.bind(qh, 1..=2, ()).ok();
     }
 
     pub fn attach_panel_feedback(&mut self, qh: &QueueHandle<App>) {
@@ -300,8 +308,26 @@ impl TextInput {
             if editor.needs_enable(previous.as_ref()) {
                 resource.enable();
             }
-            let (hint, purpose) = content_type(editor.input_type);
+            let (enter, submits) =
+                enter_action(editor.input_type, editor.ime_options, editor.action_id);
+            let (hint, purpose) =
+                content_type(editor.input_type, editor.ime_options, editor.action_id);
             resource.set_content_type(hint, purpose);
+            if resource.version() >= 2 {
+                let actions = if submits {
+                    (zwp_text_input_v3::Action::Submit as u32)
+                        .to_ne_bytes()
+                        .to_vec()
+                } else {
+                    Vec::new()
+                };
+                resource.set_available_actions(actions);
+            }
+            if let Some(panel) = &self.panel
+                && panel.version() >= 2
+            {
+                panel.set_enter_action(enter);
+            }
             if purpose != zwp_text_input_v3::ContentPurpose::Password
                 && let Some(surrounding) = editor.surrounding.as_deref()
                 && valid_surrounding(surrounding, editor.cursor, editor.anchor)
@@ -336,7 +362,12 @@ impl TextInput {
         {
             return;
         }
-        if edit.commit.is_none() && edit.preedit.is_none() && edit.before == 0 && edit.after == 0 {
+        if edit.commit.is_none()
+            && edit.preedit.is_none()
+            && edit.before == 0
+            && edit.after == 0
+            && edit.perform_action.is_none()
+        {
             return;
         }
         edit.session = editor.session;
@@ -421,8 +452,48 @@ fn valid_surrounding(text: &str, cursor: i32, anchor: i32) -> bool {
         && text.is_char_boundary(anchor)
 }
 
+fn enter_action(input_type: u32, ime_options: u32, action_id: i32) -> (panel::EnterAction, bool) {
+    use panel::EnterAction;
+    const TYPE_CLASS_TEXT: u32 = 1;
+    const TYPE_TEXT_FLAG_MULTI_LINE: u32 = 0x2_0000;
+    const IME_MASK_ACTION: u32 = 0xff;
+    const IME_ACTION_GO: u32 = 2;
+    const IME_ACTION_SEARCH: u32 = 3;
+    const IME_ACTION_SEND: u32 = 4;
+    const IME_ACTION_NEXT: u32 = 5;
+    const IME_ACTION_DONE: u32 = 6;
+    const IME_ACTION_PREVIOUS: u32 = 7;
+    const IME_FLAG_NO_ENTER_ACTION: u32 = 0x4000_0000;
+
+    // Only TYPE_TEXT_FLAG_MULTI_LINE makes an Android field multi-line;
+    // TYPE_TEXT_FLAG_IME_MULTI_LINE (0x4_0000) only asks fullscreen IMEs to
+    // wrap text and is commonly set on single-line search boxes.
+    let multiline =
+        (input_type & 0xf) == TYPE_CLASS_TEXT && (input_type & TYPE_TEXT_FLAG_MULTI_LINE) != 0;
+    let no_enter_action = (ime_options & IME_FLAG_NO_ENTER_ACTION) != 0;
+    if !no_enter_action {
+        match ime_options & IME_MASK_ACTION {
+            IME_ACTION_GO => return (EnterAction::Go, true),
+            IME_ACTION_SEARCH => return (EnterAction::Search, true),
+            IME_ACTION_SEND => return (EnterAction::Send, true),
+            IME_ACTION_NEXT => return (EnterAction::Next, true),
+            IME_ACTION_DONE => return (EnterAction::Done, true),
+            IME_ACTION_PREVIOUS => return (EnterAction::Previous, true),
+            _ if action_id != 0 => return (EnterAction::Done, true),
+            _ => {}
+        }
+    }
+    if multiline {
+        (EnterAction::Newline, false)
+    } else {
+        (EnterAction::Default, false)
+    }
+}
+
 fn content_type(
     input_type: u32,
+    ime_options: u32,
+    action_id: i32,
 ) -> (
     zwp_text_input_v3::ContentHint,
     zwp_text_input_v3::ContentPurpose,
@@ -465,10 +536,9 @@ fn content_type(
                 hint |= H::Completion;
             }
         }
-        // A multi-line text field: Enter from an on-screen keyboard types a
-        // line break there, as Android's own keyboards do, and the app's Enter
-        // action (send, search) stays with a hardware Enter.
-        if input_type & (0x2_0000 | 0x4_0000) != 0 {
+        // Only mark Multiline when Enter should insert a line break rather
+        // than run an explicit IME action (search, go, send, next, done).
+        if enter_action(input_type, ime_options, action_id).0 == panel::EnterAction::Newline {
             hint |= H::Multiline;
         }
     }
@@ -504,6 +574,11 @@ impl Dispatch<ZwpTextInputV3, ()> for App {
                 state.text_input.edit.before = before_length;
                 state.text_input.edit.after = after_length;
             }
+            zwp_text_input_v3::Event::Action { action, .. } => {
+                if action == WEnum::Value(zwp_text_input_v3::Action::Submit) {
+                    state.text_input.edit.perform_action = Some(true);
+                }
+            }
             zwp_text_input_v3::Event::Done { serial } => state.text_input.done(serial),
             _ => {}
         }
@@ -523,6 +598,8 @@ mod tests {
             task,
             active: true,
             input_type,
+            ime_options: 0,
+            action_id: 0,
             surrounding: None,
             cursor: 0,
             anchor: 0,
@@ -684,34 +761,90 @@ mod tests {
     #[test]
     fn android_editor_purposes_capitalization_and_password_privacy() {
         use zwp_text_input_v3::{ContentHint as H, ContentPurpose as P};
-        assert_eq!(content_type(0x21).1, P::Email);
-        assert_eq!(content_type(3).1, P::Phone);
-        assert_eq!(content_type(2).1, P::Number);
-        assert_eq!(content_type(0x61), (H::empty(), P::Name));
-        assert_eq!(content_type(0x2_0001), (H::Multiline, P::Normal));
-        assert_eq!(content_type(0x4_0001), (H::Multiline, P::Normal));
-        assert_eq!(content_type(0x2_0002).0, H::empty());
+        assert_eq!(content_type(0x21, 0, 0).1, P::Email);
+        assert_eq!(content_type(3, 0, 0).1, P::Phone);
+        assert_eq!(content_type(2, 0, 0).1, P::Number);
+        assert_eq!(content_type(0x61, 0, 0), (H::empty(), P::Name));
+        assert_eq!(content_type(0x2_0001, 0, 0), (H::Multiline, P::Normal));
+        // TYPE_TEXT_FLAG_IME_MULTI_LINE alone does not turn a field into multiline.
+        assert_eq!(content_type(0x4_0001, 0, 0), (H::empty(), P::Normal));
+        assert_eq!(content_type(0x2_0002, 0, 0).0, H::empty());
         assert_eq!(
-            content_type(0x2_c001),
-            (H::AutoCapitalization | H::Spellcheck | H::Multiline, P::Normal)
+            content_type(0x2_c001, 0, 0),
+            (
+                H::AutoCapitalization | H::Spellcheck | H::Multiline,
+                P::Normal
+            )
         );
         assert_eq!(
-            content_type(0x2_4001),
-            (H::AutoCapitalization | H::Spellcheck | H::Multiline, P::Normal)
+            content_type(0x2_4001, 0, 0),
+            (
+                H::AutoCapitalization | H::Spellcheck | H::Multiline,
+                P::Normal
+            )
         );
         assert_eq!(
-            content_type(0x8_4001),
+            content_type(0x8_4001, 0, 0),
             (H::AutoCapitalization, P::Normal)
         );
-        assert_eq!(content_type(0x2001), (H::Titlecase, P::Normal));
-        assert_eq!(content_type(0x1001), (H::Uppercase, P::Normal));
-        assert_eq!(content_type(0x8001), (H::Spellcheck, P::Normal));
-        assert_eq!(content_type(0x1_0001), (H::Completion, P::Normal));
+        assert_eq!(content_type(0x2001, 0, 0), (H::Titlecase, P::Normal));
+        assert_eq!(content_type(0x1001, 0, 0), (H::Uppercase, P::Normal));
+        assert_eq!(content_type(0x8001, 0, 0), (H::Spellcheck, P::Normal));
+        assert_eq!(content_type(0x1_0001, 0, 0), (H::Completion, P::Normal));
         for value in [0x81, 0x91, 0xe1, 0x12] {
             assert_eq!(
-                content_type(value),
+                content_type(value, 0, 0),
                 (H::HiddenText | H::SensitiveData, P::Password)
             );
         }
+    }
+
+    #[test]
+    fn android_enter_actions_distinguish_search_submit_and_chat_newline() {
+        use panel::EnterAction as A;
+        use zwp_text_input_v3::{ContentHint as H, ContentPurpose as P};
+        const NO_ENTER: u32 = 0x4000_0000;
+
+        // Search box (even with IME_MULTI_LINE or MULTI_LINE when NO_ENTER_ACTION is clear).
+        assert_eq!(enter_action(0x1, 3, 0), (A::Search, true));
+        assert_eq!(enter_action(0x4_0001, 3, 0), (A::Search, true));
+        assert_eq!(enter_action(0x2_0001, 3, 0), (A::Search, true));
+        assert_eq!(content_type(0x2_0001, 3, 0), (H::empty(), P::Normal));
+
+        // URL / Go, Next, Done, Previous, custom action_id.
+        assert_eq!(enter_action(0x11, 2, 0), (A::Go, true));
+        assert_eq!(enter_action(0x1, 5, 0), (A::Next, true));
+        assert_eq!(enter_action(0x1, 6, 0), (A::Done, true));
+        assert_eq!(enter_action(0x1, 7, 0), (A::Previous, true));
+        assert_eq!(enter_action(0x1, 0, 42), (A::Done, true));
+
+        // Chat box with Enter-is-send disabled: MULTI_LINE + NO_ENTER_ACTION -> newline.
+        assert_eq!(enter_action(0x2_0001, 4 | NO_ENTER, 0), (A::Newline, false));
+        assert_eq!(
+            content_type(0x2_0001, 4 | NO_ENTER, 0),
+            (H::Multiline, P::Normal)
+        );
+        // Chat box with Enter-is-send enabled: MULTI_LINE + SEND without NO_ENTER_ACTION -> send.
+        assert_eq!(enter_action(0x2_0001, 4, 0), (A::Send, true));
+        assert_eq!(content_type(0x2_0001, 4, 0), (H::empty(), P::Normal));
+
+        // Single-line editor without action (e.g. terminal) -> ordinary Enter key.
+        assert_eq!(enter_action(0x1, 0, 0), (A::Default, false));
+        assert_eq!(enter_action(0x1, 1, 0), (A::Default, false));
+        assert_eq!(enter_action(0x1, 6 | NO_ENTER, 0), (A::Default, false));
+    }
+
+    #[test]
+    fn submit_action_is_forwarded_in_done_transaction() {
+        let mut input = fixture();
+        let editor = editor_with(8, 0, 143, 1);
+        input.editor = Some(editor.clone());
+        input.enabled = Some(editor);
+        input.serial = 3;
+        input.edit.perform_action = Some(true);
+        input.done(3);
+        let edit: serde_json::Value = serde_json::from_slice(&input.outgoing).unwrap();
+        assert_eq!(edit["session"], 8);
+        assert_eq!(edit["perform_action"], true);
     }
 }

@@ -6,6 +6,7 @@ import com.android.droidloom.runtime.HostChannel;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
@@ -125,13 +126,17 @@ public final class HostInputMethod extends InputMethodService {
             EditorInfo editor = getCurrentInputEditorInfo();
             int task = this.task.get();
             int inputType = editor == null ? 0 : editor.inputType;
+            int imeOptions = editor == null ? 0 : editor.imeOptions;
+            int actionId = editor == null ? 0 : editor.actionId;
             boolean enabled = active && task > 0;
             JSONObject next = new JSONObject()
                     .put("session", session)
                     .put("active", enabled)
                     .put("show_request", showRequest)
                     .put("task", active ? task : 0)
-                    .put("input_type", inputType);
+                    .put("input_type", inputType)
+                    .put("ime_options", imeOptions)
+                    .put("action_id", actionId);
             if (enabled && !isPassword(inputType)) {
                 InputConnection connection = getCurrentInputConnection();
                 if (connection != null) {
@@ -238,32 +243,53 @@ public final class HostInputMethod extends InputMethodService {
         }
         InputConnection connection = getCurrentInputConnection();
         if (connection == null) return;
-        connection.beginBatchEdit();
-        try {
-            int beforeBytes = edit.optInt("before");
-            int afterBytes = edit.optInt("after");
-            if (beforeBytes != 0 || afterBytes != 0) {
-                if (composing) connection.setComposingText("", 1);
+        boolean performAction = edit.optBoolean("perform_action");
+        int beforeBytes = edit.optInt("before");
+        int afterBytes = edit.optInt("after");
+        boolean hasTextEdit = beforeBytes != 0
+                || afterBytes != 0
+                || edit.has("commit")
+                || edit.has("preedit");
+        if (hasTextEdit) {
+            connection.beginBatchEdit();
+            try {
+                if (beforeBytes != 0 || afterBytes != 0) {
+                    if (composing) connection.setComposingText("", 1);
+                    connection.finishComposingText();
+                    composing = false;
+                }
+                int before = beforeBytes == 0 ? 0 : ByteOffsets.utf16Length(
+                        connection.getTextBeforeCursor(4096, 0), beforeBytes, true);
+                int after = afterBytes == 0 ? 0 : ByteOffsets.utf16Length(
+                        connection.getTextAfterCursor(4096, 0), afterBytes, false);
+                if (before < 0 || after < 0) return;
+                if (before != 0 || after != 0) connection.deleteSurroundingText(before, after);
+                if (edit.has("commit")) {
+                    connection.commitText(edit.optString("commit"), 1);
+                    composing = false;
+                }
+                if (edit.has("preedit")) {
+                    String preedit = edit.optString("preedit");
+                    if (!preedit.isEmpty() || composing) connection.setComposingText(preedit, 1);
+                    composing = !preedit.isEmpty();
+                    if (!composing) connection.finishComposingText();
+                }
+            } finally { connection.endBatchEdit(); }
+        }
+        if (performAction) {
+            if (composing) {
                 connection.finishComposingText();
                 composing = false;
             }
-            int before = beforeBytes == 0 ? 0 : ByteOffsets.utf16Length(
-                    connection.getTextBeforeCursor(4096, 0), beforeBytes, true);
-            int after = afterBytes == 0 ? 0 : ByteOffsets.utf16Length(
-                    connection.getTextAfterCursor(4096, 0), afterBytes, false);
-            if (before < 0 || after < 0) return;
-            if (before != 0 || after != 0) connection.deleteSurroundingText(before, after);
-            if (edit.has("commit")) {
-                connection.commitText(edit.optString("commit"), 1);
-                composing = false;
+            EditorInfo editor = getCurrentInputEditorInfo();
+            if (editor != null
+                    && editor.actionId != 0
+                    && (editor.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0) {
+                connection.performEditorAction(editor.actionId);
+            } else if (!sendDefaultEditorAction(true)) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
             }
-            if (edit.has("preedit")) {
-                String preedit = edit.optString("preedit");
-                if (!preedit.isEmpty() || composing) connection.setComposingText(preedit, 1);
-                composing = !preedit.isEmpty();
-                if (!composing) connection.finishComposingText();
-            }
-        } finally { connection.endBatchEdit(); }
+        }
     }
 
     /**

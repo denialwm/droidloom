@@ -44,10 +44,13 @@ text-bridge failures do not terminate graphics or ordinary key injection.
 
 Committed text and preedit return through Android's `InputConnection`.
 UTF-8 deletion lengths are converted to UTF-16 without splitting code points.
-Password fields advertise sensitive/hidden text hints. This first bridge does
-not export surrounding text, cursor rectangles, selection, or editor-action
-metadata; full prediction/context and precise IME candidate placement remain
-future work. Physical key delivery remains on the existing routed-key path.
+Password fields advertise sensitive/hidden text hints and omit surrounding text.
+Android `EditorInfo.imeOptions` and `actionId` decide whether the on-screen
+Enter key triggers an editor action (advertised via `zwp_text_input_v3` v2
+`set_available_actions(submit)`, performed through `InputConnection.performEditorAction`
+on the `action(submit)` event), inserts a line break (`ContentHint::Multiline`
+when multi-line without an active Enter action), or sends a normal Enter key.
+Physical key delivery remains on the existing routed-key path.
 
 ## Host keyboard layout
 
@@ -95,10 +98,12 @@ Denial uses focus-scoped touch authorization for keyboard activation and revokes
 it on shell touches. Activation is counted when an editor consumes authorization,
 not on raw protocol-client touches.
 
-## Host keyboard dismissal
+## Host keyboard dismissal and Enter-action hints
 
-The optional `denial_text_input_panel_manager_v1` Wayland extension associates
-dismissal feedback with our ordinary text-input-v3 object. Denial sends only a
+The optional `denial_text_input_panel_manager_v1` Wayland extension (v2)
+associates dismissal feedback and Enter-key role hints (`default`, `newline`,
+`go`, `search`, `send`, `next`, `done`, `previous`) with our ordinary
+text-input-v3 object. Denial sends only a
 completed user dismissal, identified by the text input's commit serial. The
 presenter ignores stale and duplicate feedback and relays a bounded JSON record
 containing `dismiss: true`, `session`, and `show_request` to the headless IME.
@@ -111,7 +116,9 @@ the application.
 The protocol XML is vendored in `graphics/droidloom-wayland/protocol/` and must
 match Denial's copy in `compositor/protocol/`. No Denial checkout is needed to
 build the presenter. Absence of the extension leaves ordinary text input usable
-but cannot report manual host dismissal to Android. The extension has no Android-specific wire semantics.
+(including `zwp_text_input_v3` v2 submit actions) but cannot report manual host
+dismissal to Android or hint the specific Enter-key icon. The extension has no
+Android-specific wire semantics.
 
 Tests cover dismissal serials, duplicate events, stale Android show requests,
 hide/restart preservation, and reopening the same editor.

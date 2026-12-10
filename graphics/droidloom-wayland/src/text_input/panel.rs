@@ -26,7 +26,7 @@ use super::{App, Connection, Dispatch, QueueHandle};
 use protocol::denial_text_input_panel_v1;
 pub(super) use protocol::{
     denial_text_input_panel_manager_v1::DenialTextInputPanelManagerV1,
-    denial_text_input_panel_v1::DenialTextInputPanelV1,
+    denial_text_input_panel_v1::{DenialTextInputPanelV1, EnterAction},
 };
 
 wayland_client::delegate_noop!(App: ignore DenialTextInputPanelManagerV1);
