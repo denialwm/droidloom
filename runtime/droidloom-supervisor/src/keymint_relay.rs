@@ -23,10 +23,14 @@ use crate::CellSpec;
 
 /// Host-side KeyMint proxy socket (root:root, 0600).
 const HOST_SOCKET: &str = "/run/keymint/worker.sock";
-/// Per-cell relay socket filename inside `spec.runtime_dir`.
-pub(crate) const CELL_RELAY_SOCKET_NAME: &str = "keymint.sock";
 /// KeyMint HAL's user inside Android (`nobody`).
 const KEYMINT_UID: u32 = 9999;
+
+/// Per-cell relay socket placed beside `spec.runtime_dir` so `start_development_cell`
+/// still sees a fresh `spec.runtime_dir` path.
+pub(crate) fn cell_socket_path(spec: &CellSpec) -> PathBuf {
+    spec.runtime_dir.with_extension("keymint.sock")
+}
 /// Frame bounds matching `kmr-wire` over the host proxy.
 const MAX_FRAME_BYTES: usize = 32768;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -165,7 +169,7 @@ fn start_with_paths(
 /// provides `/run/keymint/worker.sock`.
 pub(super) fn start(spec: &CellSpec) -> Option<Watch> {
     start_with_paths(
-        spec.runtime_dir.join(CELL_RELAY_SOCKET_NAME),
+        cell_socket_path(spec),
         PathBuf::from(HOST_SOCKET),
         Some(KEYMINT_UID),
     )

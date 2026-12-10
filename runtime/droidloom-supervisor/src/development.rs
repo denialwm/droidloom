@@ -699,7 +699,7 @@ fn cleanup_runtime_directory(spec: &CellSpec) -> Result<(), DevelopmentError> {
             "remove servicemanager service",
         ),
         (
-            spec.runtime_dir.join("keymint.sock"),
+            spec.runtime_dir.with_extension("keymint.sock"),
             "remove host keymint relay socket",
         ),
     ] {
@@ -2058,7 +2058,7 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
             bind_mount(&socket, &target, false)?;
         }
     }
-    let keymint_socket = spec.runtime_dir.join("keymint.sock");
+    let keymint_socket = spec.runtime_dir.with_extension("keymint.sock");
     if keymint_socket.exists() {
         if !fs::symlink_metadata(&keymint_socket)
             .map_err(|source| io_error("stat host keymint relay socket", source))?
