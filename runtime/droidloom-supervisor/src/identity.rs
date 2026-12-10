@@ -18,8 +18,22 @@ const DMI_CHASSIS: &str = "/sys/class/dmi/id/chassis_type";
 const MACHINE_INFO: &str = "/etc/machine-info";
 const HOSTNAME: &str = "/proc/sys/kernel/hostname";
 const DEFAULT_MODEL: &str = "Droidloom";
+const DEFAULT_BRAND: &str = "Droidloom";
+const DEFAULT_DEVICE: &str = "droidloom";
 /// Android's limit for a property value, without the terminating NUL.
 const VALUE_BYTES: usize = 91;
+const DEVICE_BYTES: usize = 32;
+const PRODUCT_PARTITIONS: [&str; 9] = [
+    "bootimage",
+    "system",
+    "system_ext",
+    "vendor",
+    "odm",
+    "product",
+    "system_dlkm",
+    "vendor_dlkm",
+    "odm_dlkm",
+];
 const MODEL_PROPERTIES: [&str; 2] = ["ro.product.model", "ro.product.product.model"];
 const MAKER_PROPERTIES: [&str; 4] = [
     "ro.product.manufacturer",
@@ -27,6 +41,12 @@ const MAKER_PROPERTIES: [&str; 4] = [
     "ro.product.brand",
     "ro.product.product.brand",
 ];
+const DEVICE_PROPERTIES: [&str; 3] = [
+    "ro.product.device",
+    "ro.product.product.device",
+    "ro.build.product",
+];
+const NAME_PROPERTIES: [&str; 2] = ["ro.product.name", "ro.product.product.name"];
 pub(crate) const DEVICE_NAME_PROPERTY: &str = "ro.droidloom.device_name";
 const CHASSIS_PROPERTY: &str = "ro.droidloom.chassis";
 
@@ -34,17 +54,32 @@ const CHASSIS_PROPERTY: &str = "ro.droidloom.chassis";
 pub(crate) struct Identity {
     pub model: String,
     pub maker: Option<String>,
+    pub device: String,
+    pub product: String,
     pub name: Option<String>,
     /// As hostnamectl names it; only `handset` and `tablet` matter.
     pub chassis: Option<String>,
 }
 
+impl Identity {
+    pub(crate) fn brand(&self) -> &str {
+        self.maker.as_deref().unwrap_or(DEFAULT_BRAND)
+    }
+}
+
 pub(crate) fn host() -> Identity {
     let read = |path| fs::read_to_string(path).ok();
     let tree_model = read(DEVICE_TREE_MODEL).and_then(|model| value(&model));
-    let maker = tree_model.as_deref().zip(read(DEVICE_TREE_COMPATIBLE)).and_then(
-        |(model, compatible)| maker(model, &compatible),
-    );
+    let compatible = read(DEVICE_TREE_COMPATIBLE);
+    let maker = tree_model
+        .as_deref()
+        .zip(compatible.as_deref())
+        .and_then(|(model, compatible)| maker(model, compatible));
+    let device = compatible
+        .as_deref()
+        .and_then(device_code)
+        .unwrap_or_else(|| DEFAULT_DEVICE.to_owned());
+    let product = product_name(&device);
     let model = tree_model.unwrap_or_else(|| DEFAULT_MODEL.to_owned());
     let info = read(MACHINE_INFO);
     let name = info
@@ -56,7 +91,7 @@ pub(crate) fn host() -> Identity {
         .and_then(|info| machine_info(info, "CHASSIS"))
         .or_else(|| read(DEVICE_TREE_CHASSIS).and_then(|chassis| value(&chassis)))
         .or_else(|| read(DMI_CHASSIS).and_then(|number| dmi_chassis(&number)));
-    Identity { model, maker, name, chassis }
+    Identity { model, maker, device, product, name, chassis }
 }
 
 /// The SMBIOS chassis types that are phones and tablets. Laptops, convertibles
@@ -77,15 +112,59 @@ fn maker(model: &str, compatible: &str) -> Option<String> {
     (vendor == word.to_lowercase()).then(|| word.to_owned())
 }
 
-/// Replaces the image's model and device name in product properties, which
-/// Android loads last.
+/// The board codename from the first devicetree compatible (`vendor,board`).
+fn device_code(compatible: &str) -> Option<String> {
+    let (_, board) = compatible.split('\0').next()?.split_once(',')?;
+    let clean: String = board
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .collect();
+    let clean = clean.trim_matches(|c| matches!(c, '_' | '-' | '.'));
+    (!clean.is_empty() && clean.len() <= DEVICE_BYTES).then(|| clean.to_owned())
+}
+
+fn product_name(device: &str) -> String {
+    if device == DEFAULT_DEVICE {
+        DEFAULT_DEVICE.to_owned()
+    } else {
+        format!("{DEFAULT_DEVICE}_{device}")
+    }
+}
+
+/// Maps a partition-scoped `ro.product.<partition>.<field>` property key to its
+/// host-derived replacement value.
+pub(crate) fn partition_property<'a>(key: &str, identity: &'a Identity) -> Option<&'a str> {
+    let field = if let Some(rest) = key.strip_prefix("ro.product.") {
+        match rest.split_once('.') {
+            Some((partition, field)) if PRODUCT_PARTITIONS.contains(&partition) => field,
+            None => rest,
+            Some(_) => return None,
+        }
+    } else if key == "ro.build.product" {
+        return Some(identity.device.as_str());
+    } else {
+        return None;
+    };
+    match field {
+        "brand" | "manufacturer" => Some(identity.brand()),
+        "model" => Some(identity.model.as_str()),
+        "device" => Some(identity.device.as_str()),
+        "name" => Some(identity.product.as_str()),
+        _ => None,
+    }
+}
+
+/// Replaces the image's model, brand, device, product name, and device name in
+/// product properties, which Android loads last.
 pub(crate) fn product_properties(original: &str, identity: &Identity) -> String {
-    let mut output = String::with_capacity(original.len() + 160);
+    let mut output = String::with_capacity(original.len() + 256);
     for line in original.lines() {
         if line.split_once('=').is_some_and(|(key, _)| {
             let key = key.trim();
             MODEL_PROPERTIES.contains(&key)
-                || (identity.maker.is_some() && MAKER_PROPERTIES.contains(&key))
+                || MAKER_PROPERTIES.contains(&key)
+                || DEVICE_PROPERTIES.contains(&key)
+                || NAME_PROPERTIES.contains(&key)
                 || key == DEVICE_NAME_PROPERTY
                 || key == CHASSIS_PROPERTY
         }) {
@@ -97,10 +176,15 @@ pub(crate) fn product_properties(original: &str, identity: &Identity) -> String 
     for key in MODEL_PROPERTIES {
         output.push_str(&format!("{key}={}\n", identity.model));
     }
-    if let Some(maker) = &identity.maker {
-        for key in MAKER_PROPERTIES {
-            output.push_str(&format!("{key}={maker}\n"));
-        }
+    let brand = identity.brand();
+    for key in MAKER_PROPERTIES {
+        output.push_str(&format!("{key}={brand}\n"));
+    }
+    for key in DEVICE_PROPERTIES {
+        output.push_str(&format!("{key}={}\n", identity.device));
+    }
+    for key in NAME_PROPERTIES {
+        output.push_str(&format!("{key}={}\n", identity.product));
     }
     if let Some(name) = &identity.name {
         output.push_str(&format!("{DEVICE_NAME_PROPERTY}={name}\n"));
@@ -193,33 +277,43 @@ mod tests {
         let identity = Identity {
             model: "OnePlus 12R".into(),
             maker: Some("OnePlus".into()),
+            device: "aston".into(),
+            product: "droidloom_aston".into(),
             name: Some("AstonDenial".into()),
             chassis: Some("handset".into()),
         };
-        let input = "# image\nro.product.product.model=Cuttlefish arm64 phone\nro.product.product.brand=generic\nro.product.product.name=aosp_cf\n";
+        let input = "# image\nro.product.product.model=Cuttlefish arm64 phone\nro.product.product.brand=generic\nro.product.product.device=vsoc_arm64_only\nro.product.product.name=aosp_cf\n";
         let result = product_properties(input, &identity);
         assert_eq!(
             result,
-            "# image\nro.product.product.name=aosp_cf\nro.product.model=OnePlus 12R\nro.product.product.model=OnePlus 12R\nro.product.manufacturer=OnePlus\nro.product.product.manufacturer=OnePlus\nro.product.brand=OnePlus\nro.product.product.brand=OnePlus\nro.droidloom.device_name=AstonDenial\nro.droidloom.chassis=handset\n"
+            "# image\nro.product.model=OnePlus 12R\nro.product.product.model=OnePlus 12R\nro.product.manufacturer=OnePlus\nro.product.product.manufacturer=OnePlus\nro.product.brand=OnePlus\nro.product.product.brand=OnePlus\nro.product.device=aston\nro.product.product.device=aston\nro.build.product=aston\nro.product.name=droidloom_aston\nro.product.product.name=droidloom_aston\nro.droidloom.device_name=AstonDenial\nro.droidloom.chassis=handset\n"
         );
         assert_eq!(product_properties(&result, &identity), result);
         let unnamed = Identity {
             model: DEFAULT_MODEL.into(),
             maker: None,
+            device: DEFAULT_DEVICE.into(),
+            product: DEFAULT_DEVICE.into(),
             name: None,
             chassis: None,
         };
         let result = product_properties(input, &unnamed);
         assert!(!result.contains(DEVICE_NAME_PROPERTY));
-        assert!(result.contains("ro.product.product.brand=generic\n"));
+        assert!(result.contains("ro.product.product.brand=Droidloom\n"));
+        assert!(result.contains("ro.product.product.device=droidloom\n"));
+        assert!(result.contains("ro.product.product.name=droidloom\n"));
     }
 
     #[test]
-    fn maker_needs_the_compatible_vendor() {
+    fn maker_and_device_code_come_from_first_compatible() {
         let compatible = "oneplus,iceland\0qcom,kaanapali\0";
         assert_eq!(maker("OnePlus Pad 4", compatible).as_deref(), Some("OnePlus"));
+        assert_eq!(device_code(compatible).as_deref(), Some("iceland"));
+        assert_eq!(product_name("iceland"), "droidloom_iceland");
+        assert_eq!(product_name("droidloom"), "droidloom");
         assert_eq!(maker("Pad 4", compatible), None);
         assert_eq!(maker("OnePlus Pad 4", "qcom,kaanapali\0"), None);
         assert_eq!(maker("OnePlus Pad 4", "oneplus\0"), None);
+        assert_eq!(device_code("oneplus\0"), None);
     }
 }

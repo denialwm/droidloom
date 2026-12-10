@@ -905,13 +905,14 @@ pub fn enter_development_cell(spec: &CellSpec) -> Result<(), DevelopmentError> {
     if let Some(policy) = &controllers.cpu_policy {
         bind_cpu_policy(spec, &root, policy)?;
     }
-    for (source, target) in crate::app_properties::prepare(&root, &spec.runtime_dir)
+    let identity = crate::identity::host();
+    for (source, target) in crate::app_properties::prepare(&root, &spec.runtime_dir, &identity)
         .map_err(|source| io_error("prepare Android application properties", source))?
     {
         bind_mount(&source, &target, true)?;
     }
     bind_adb_configuration(spec, &root)?;
-    bind_product_properties(spec, &root)?;
+    bind_product_properties(spec, &root, &identity)?;
     bind_root_servicemanager(spec, &root)?;
 
     // The reusable base is a system-as-root image, but Droidloom has already
@@ -2272,7 +2273,11 @@ fn bind_adb_configuration(spec: &CellSpec, root: &Path) -> Result<(), Developmen
 
 // Application properties, tracing and host identity apply even without ADB
 // authentication keys. Product defaults load after all other partitions.
-fn bind_product_properties(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentError> {
+fn bind_product_properties(
+    spec: &CellSpec,
+    root: &Path,
+    identity: &crate::identity::Identity,
+) -> Result<(), DevelopmentError> {
     let target = ["product/etc/build.prop", "product/build.prop"]
         .into_iter()
         .map(|path| root.join(path))
@@ -2283,8 +2288,8 @@ fn bind_product_properties(spec: &CellSpec, root: &Path) -> Result<(), Developme
     let original = fs::read_to_string(&target)
         .map_err(|source| io_error("read Android product properties", source))?;
     let properties = crate::tracing::container_properties(&original);
-    let properties = crate::identity::product_properties(&properties, &crate::identity::host());
-    let properties = crate::app_properties::product_properties(&properties);
+    let properties = crate::identity::product_properties(&properties, identity);
+    let properties = crate::app_properties::product_properties(&properties, identity);
     let properties = spec.graphics_backend.product_properties(&properties);
     let source = spec.runtime_dir.join("android-product.prop");
     fs::write(&source, properties)
