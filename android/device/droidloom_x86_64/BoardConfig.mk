@@ -47,4 +47,8 @@ BOARD_MESA3D_BUILD_LIBGBM := true
 # Mesa 26 can compile RadeonSI shaders with ACO. Keep the Android vendor image
 # independent from an otherwise unused target LLVM runtime; RADV already uses
 # ACO by default.
-BOARD_MESA3D_MESON_ARGS := -Damd-use-llvm=false
+# Mesa's android-strict (on by default) makes RADV report Vulkan 1.1 on
+# Android, where Linux gets 1.4, and hides extensions outside Android's list.
+# Turnip on the phones has no such cap. Unreal games that need more than 1.1
+# then refuse Vulkan and stop ("device does not support Vulkan").
+BOARD_MESA3D_MESON_ARGS := -Damd-use-llvm=false -Dandroid-strict=false
