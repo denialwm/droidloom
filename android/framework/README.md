@@ -127,6 +127,11 @@ completes to match a bootloader picture a cell does not have. Android reports
 every override as a window's, and SystemUI gives a window's level to the host's
 backlight, so the host's screen flashed to that default at each start.
 
+`0013-droidloom-host-owns-low-battery.patch` keeps BatteryService from shutting
+Android down at 0 % or a critical battery level. The cell runs on the host's
+power and the host shuts down when its battery is empty; Android stopping first
+only took the user's apps away, as on a charger too slow to show as charging.
+
 `DroidloomCredential` gives Android user 0 a random 32-character password that
 nobody types. The lifecycle daemon keeps it beside the cell's storage on the
 host, readable by root alone, and gives it to system_server at each start

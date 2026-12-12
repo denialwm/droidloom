@@ -1,0 +1,34 @@
+From: Droidloom <droidloom@localhost>
+Subject: [PATCH] battery: a Droidloom cell never shuts down for a flat battery
+
+Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+
+BatteryService shuts Android down at 0 % unless the battery reports
+charging, and at a critical capacity level even while it charges. A cell
+runs on its host's power, and the host shuts down when its battery is
+really empty: Android stopping first only took the user's apps away while
+the host ran on, as on a charger too slow to show as charging
+(droidloom#120). The read-only Droidloom product marker confines this to
+Droidloom cells.
+diff --git a/services/core/java/com/android/server/BatteryService.java b/services/core/java/com/android/server/BatteryService.java
+index e0b36ab69..526b3c405 100644
+--- a/services/core/java/com/android/server/BatteryService.java
++++ b/services/core/java/com/android/server/BatteryService.java
+@@ -612,7 +612,17 @@ public final class BatteryService extends SystemService {
+                     || mHealthInfo.batteryLevel > mLastLowBatteryWarningLevel);
+     }
+ 
++    // The read-only product marker of Droidloom cells. A cell runs on its host's
++    // power: the host shuts down when its battery is really empty, and Android
++    // stopping on its own only took the user's apps away while the host ran on,
++    // as on a charger too slow to show as charging.
++    private static final boolean DROIDLOOM = SystemProperties.getBoolean(
++            "ro.vendor.droidloom.surfaceflinger_tasks", false);
++
+     private boolean shouldShutdownLocked() {
++        if (DROIDLOOM) {
++            return false;
++        }
+         if (mHealthInfo.batteryCapacityLevel != BatteryCapacityLevel.UNSUPPORTED) {
+             return (mHealthInfo.batteryCapacityLevel == BatteryCapacityLevel.CRITICAL);
+         }

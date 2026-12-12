@@ -520,6 +520,10 @@ const PATCHES: &[(&str, &str)] = &[
         "frameworks/base",
         "android/framework/0012-droidloom-host-wake-alarms.patch",
     ),
+    (
+        "frameworks/base",
+        "android/framework/0013-droidloom-host-owns-low-battery.patch",
+    ),
 ];
 #[derive(Serialize, Deserialize)]
 struct Original {
