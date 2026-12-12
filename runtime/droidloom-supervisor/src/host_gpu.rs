@@ -73,7 +73,10 @@ impl HostGpu {
             "amdgpu" => Some(Vendor::Amd),
             "i915" | "xe" => Some(Vendor::Intel),
             "nvidia" => Some(Vendor::Nvidia),
-            "msm" | "msm_dpu" | "msm_mdp5" => Some(Vendor::Qualcomm),
+            // `adreno` binds the GPU when the kernel gives it a render device
+            // of its own, apart from the display (mainline msm). Its DRM driver
+            // is still msm, so Mesa and minigbm take it as before.
+            "msm" | "msm_dpu" | "msm_mdp5" | "adreno" => Some(Vendor::Qualcomm),
             "panthor" | "panfrost" => Some(Vendor::Mali),
             _ => None,
         }
@@ -222,7 +225,7 @@ impl Graphics {
         };
         let renderer = renderer.ok_or_else(|| format!("no GPU matches {choice}; found: {}", found()))?;
         if renderer.vendor().is_none() {
-            return Err(format!("{renderer} has no Droidloom driver; AMD (amdgpu), Intel (i915, xe), NVIDIA (nvidia {NVIDIA} or newer), Qualcomm Adreno (msm) and Arm Mali (panthor, panfrost) are supported"));
+            return Err(format!("{renderer} has no Droidloom driver; AMD (amdgpu), Intel (i915, xe), NVIDIA (nvidia {NVIDIA} or newer), Qualcomm Adreno (msm, adreno) and Arm Mali (panthor, panfrost) are supported"));
         }
         Ok(if renderer.native() {
             // minigbm has no allocator for panfrost or panthor: a Mali takes
@@ -280,13 +283,15 @@ mod tests {
         node("renderD131", "ae01000.display-controller", "msm_dpu");
         node("renderD132", "1c00000.gpu", "vc4");
         node("renderD133", "13000000.gpu", "panthor");
+        node("renderD134", "3d00000.gpu", "adreno");
         assert_eq!(
             HostGpu::list(&root.join("drm")).unwrap(),
             [
                 gpu(128, "0000:04:00.0", "nvidia"),
                 gpu(129, "0000:0a:00.0", "amdgpu"),
                 gpu(131, "ae01000.display-controller", "msm_dpu"),
-                gpu(133, "13000000.gpu", "panthor")
+                gpu(133, "13000000.gpu", "panthor"),
+                gpu(134, "3d00000.gpu", "adreno")
             ]
         );
     }
@@ -316,6 +321,14 @@ mod tests {
     #[test]
     fn an_adreno_renders_natively() {
         let phone = [gpu(128, "ae01000.display-controller", "msm_dpu")];
+        let auto = Graphics::resolve(&GpuChoice::Auto, &phone).unwrap();
+        assert_eq!((auto.render_node.as_str(), auto.backend, auto.forwarded()), ("/dev/dri/renderD128", GraphicsBackend::Drm, None));
+        assert_eq!(Graphics::resolve(&"qualcomm".parse().unwrap(), &phone).unwrap(), auto);
+    }
+
+    #[test]
+    fn an_adreno_with_its_own_render_device_renders_natively() {
+        let phone = [gpu(128, "3d00000.gpu", "adreno")];
         let auto = Graphics::resolve(&GpuChoice::Auto, &phone).unwrap();
         assert_eq!((auto.render_node.as_str(), auto.backend, auto.forwarded()), ("/dev/dri/renderD128", GraphicsBackend::Drm, None));
         assert_eq!(Graphics::resolve(&"qualcomm".parse().unwrap(), &phone).unwrap(), auto);
