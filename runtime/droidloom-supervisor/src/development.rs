@@ -2022,7 +2022,7 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
     // media volume and the device broker's brightness are framework-only
     // host channels. Their systemd-owned sockets
     // survive broker restarts, preserving the inodes bind-mounted into the
-    // Android cell.
+    // Android cell; droidloom.service restarts with the socket units.
     for name in [
         "clipboard",
         "notifications",

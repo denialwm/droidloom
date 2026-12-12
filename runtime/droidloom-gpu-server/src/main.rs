@@ -111,7 +111,8 @@ fn main() {
 }
 
 /// The socket systemd passes (`droidloom-gpu.socket`), whose inode the cell
-/// keeps across server restarts, else a new one at `path`.
+/// keeps across server restarts (a socket unit restart restarts the cell),
+/// else a new one at `path`.
 fn listener(path: &str) -> UnixListener {
     let activated = std::env::var("LISTEN_PID").is_ok_and(|pid| pid == std::process::id().to_string());
     if activated {
