@@ -91,8 +91,16 @@ pub struct Server {
     pub streams: HashMap<usize, Box<crate::compressed::Stream>>,
     /// The stream of `cb`.
     pub stream: *mut crate::compressed::Stream,
+    /// What barriers name for `QUEUE_FAMILY_FOREIGN`: itself, or the external
+    /// family on a GPU without `VK_EXT_queue_family_foreign`.
+    pub foreign_family: u32,
     _shm: Shm,
 }
+
+/// `VK_QUEUE_FAMILY_EXTERNAL`.
+pub const QUEUE_FAMILY_EXTERNAL: u32 = !1;
+/// `VK_QUEUE_FAMILY_FOREIGN_EXT`.
+pub const QUEUE_FAMILY_FOREIGN: u32 = !2;
 
 impl Server {
     pub fn new(shm: Shm, socket: OwnedFd, drm: Drm, gipa: PFN_vkGetInstanceProcAddr, gpu: String, host_memory: Vec<Shareable>, imported: Option<Vec<(u32, u64)>>, android: bool) -> Self {
@@ -140,6 +148,7 @@ impl Server {
             pools: HashMap::new(),
             streams: HashMap::new(),
             stream: core::ptr::null_mut(),
+            foreign_family: QUEUE_FAMILY_FOREIGN,
             _shm: shm,
         }
     }
@@ -149,6 +158,12 @@ impl Server {
     pub fn h(&self, id: u64) -> u64 {
         // SAFETY: client ids stay below MAX_IDS.
         unsafe { *self.table.add(id as usize) }
+    }
+
+    /// A barrier's queue family as the host takes it.
+    #[inline(always)]
+    pub fn queue_family(&self, family: u32) -> u32 {
+        if family == QUEUE_FAMILY_FOREIGN { self.foreign_family } else { family }
     }
 
     #[inline(always)]

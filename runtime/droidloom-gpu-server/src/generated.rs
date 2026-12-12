@@ -857,11 +857,15 @@ pub unsafe fn patch_VkMemoryBarrier2(s: &mut Server, rec: *mut u8, p: *mut VkMem
 
 pub unsafe fn patch_VkBufferMemoryBarrier2(s: &mut Server, rec: *mut u8, p: *mut VkBufferMemoryBarrier2) {
     patch_chain(s, rec, (&raw mut (*p).pNext).cast());
+    (*p).srcQueueFamilyIndex = s.queue_family((*p).srcQueueFamilyIndex);
+    (*p).dstQueueFamilyIndex = s.queue_family((*p).dstQueueFamilyIndex);
     (*p).buffer = s.h((*p).buffer);
 }
 
 pub unsafe fn patch_VkImageMemoryBarrier2(s: &mut Server, rec: *mut u8, p: *mut VkImageMemoryBarrier2) {
     patch_chain(s, rec, (&raw mut (*p).pNext).cast());
+    (*p).srcQueueFamilyIndex = s.queue_family((*p).srcQueueFamilyIndex);
+    (*p).dstQueueFamilyIndex = s.queue_family((*p).dstQueueFamilyIndex);
     (*p).image = s.h((*p).image);
 }
 
@@ -921,11 +925,15 @@ pub unsafe fn patch_VkMemoryBarrier(s: &mut Server, rec: *mut u8, p: *mut VkMemo
 
 pub unsafe fn patch_VkBufferMemoryBarrier(s: &mut Server, rec: *mut u8, p: *mut VkBufferMemoryBarrier) {
     patch_chain(s, rec, (&raw mut (*p).pNext).cast());
+    (*p).srcQueueFamilyIndex = s.queue_family((*p).srcQueueFamilyIndex);
+    (*p).dstQueueFamilyIndex = s.queue_family((*p).dstQueueFamilyIndex);
     (*p).buffer = s.h((*p).buffer);
 }
 
 pub unsafe fn patch_VkImageMemoryBarrier(s: &mut Server, rec: *mut u8, p: *mut VkImageMemoryBarrier) {
     patch_chain(s, rec, (&raw mut (*p).pNext).cast());
+    (*p).srcQueueFamilyIndex = s.queue_family((*p).srcQueueFamilyIndex);
+    (*p).dstQueueFamilyIndex = s.queue_family((*p).dstQueueFamilyIndex);
     (*p).image = s.h((*p).image);
 }
 

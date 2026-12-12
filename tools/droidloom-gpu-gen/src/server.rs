@@ -50,6 +50,11 @@ fn emit_struct(api: &Api, name: &str, out: &mut String) {
                     writeln!(out, "    for i in 0..{elements} {{\n        patch_{inner}(s, rec, (&raw mut (*p).{field}).cast::<{inner}>().add(i));\n    }}").ok();
                 }
             }
+            // Barriers name the foreign family, which a GPU without
+            // VK_EXT_queue_family_foreign takes as the external one.
+            _ if matches!(member.name.as_str(), "srcQueueFamilyIndex" | "dstQueueFamilyIndex") => {
+                writeln!(out, "    (*p).{field} = s.queue_family((*p).{field});").ok();
+            }
             _ => {}
         }
     }

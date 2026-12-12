@@ -39,7 +39,7 @@ const DEVICE_EXTENSIONS: [&CStr; 8] = [
     c"VK_KHR_external_memory_fd",
     c"VK_EXT_external_memory_dma_buf",
     c"VK_EXT_image_drm_format_modifier",
-    c"VK_EXT_queue_family_foreign",
+    QUEUE_FAMILY_FOREIGN,
     c"VK_KHR_external_semaphore_fd",
     c"VK_KHR_push_descriptor",
 ];
@@ -51,6 +51,10 @@ const INSTANCE_VERSION: u32 = (1 << 22) | (1 << 12);
 const NATIVE_BUFFER: &CStr = c"VK_ANDROID_native_buffer";
 /// AHardwareBuffers, which the client imports as the DMA-BUFs inside them.
 const HARDWARE_BUFFER: &CStr = c"VK_ANDROID_external_memory_android_hardware_buffer";
+/// Listed to Android on every GPU: ANGLE offers `EGL_ANDROID_image_native_buffer`,
+/// which SurfaceFlinger's screen captures need, only beside it. A GPU without
+/// it (NVIDIA Maxwell) takes the external family in its place (`Server::queue_family`).
+const QUEUE_FAMILY_FOREIGN: &CStr = c"VK_EXT_queue_family_foreign";
 const VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT: i32 = 0x200;
 
 /// Device extensions Android's loader implements itself on top of
@@ -189,7 +193,11 @@ pub unsafe fn h_vkEnumerateDeviceExtensionProperties(s: &mut Server, record: *mu
         all.retain(|extension| !crate::generated::UNFORWARDED_EXTENSIONS.contains(&CStr::from_ptr(extension.extensionName.as_ptr())));
         if s.android {
             all.retain(|extension| !LOADER_OWNED.contains(&CStr::from_ptr(extension.extensionName.as_ptr())));
-            for (name, specVersion) in [(NATIVE_BUFFER, 8), (HARDWARE_BUFFER, 5)] {
+            let listed = |all: &[VkExtensionProperties], name: &CStr| all.iter().any(|extension| CStr::from_ptr(extension.extensionName.as_ptr()) == name);
+            for (name, specVersion) in [(NATIVE_BUFFER, 8), (HARDWARE_BUFFER, 5), (QUEUE_FAMILY_FOREIGN, 1)] {
+                if listed(&all, name) {
+                    continue;
+                }
                 let mut extension = VkExtensionProperties { extensionName: [0; 256], specVersion };
                 for (to, &from) in extension.extensionName.iter_mut().zip(name.to_bytes()) {
                     *to = from as core::ffi::c_char;
@@ -314,6 +322,18 @@ pub unsafe fn h_vkGetPhysicalDeviceQueueFamilyProperties2(s: &mut Server, record
     }
 }
 
+/// Whether the host GPU offers device extension `name`.
+unsafe fn host_has_extension(s: &Server, physical: usize, name: &CStr) -> bool {
+    unsafe {
+        let enumerate = s.fns.vkEnumerateDeviceExtensionProperties;
+        let mut count = 0u32;
+        enumerate(physical, core::ptr::null(), &raw mut count, core::ptr::null_mut());
+        let mut all = vec![core::mem::zeroed::<VkExtensionProperties>(); count as usize];
+        enumerate(physical, core::ptr::null(), &raw mut count, all.as_mut_ptr());
+        all[..count as usize].iter().any(|extension| CStr::from_ptr(extension.extensionName.as_ptr()) == name)
+    }
+}
+
 pub unsafe fn h_vkCreateDevice(s: &mut Server, record: *mut u8) -> *mut u8 {
     unsafe {
         let f = record.add(8).cast::<frame::vkCreateDevice>();
@@ -335,6 +355,13 @@ pub unsafe fn h_vkCreateDevice(s: &mut Server, record: *mut u8) -> *mut u8 {
             if !extensions.iter().any(|&name| CStr::from_ptr(name) == wanted) {
                 extensions.push(wanted.as_ptr());
             }
+        }
+        if !host_has_extension(s, physical, QUEUE_FAMILY_FOREIGN) {
+            extensions.retain(|&name| CStr::from_ptr(name) != QUEUE_FAMILY_FOREIGN);
+            if s.foreign_family != crate::rt::QUEUE_FAMILY_EXTERNAL {
+                eprintln!("droidloom-gpu-server: the GPU lacks VK_EXT_queue_family_foreign; hand-overs take the external queue family");
+            }
+            s.foreign_family = crate::rt::QUEUE_FAMILY_EXTERNAL;
         }
         (*info).enabledExtensionCount = extensions.len() as u32;
         (*info).ppEnabledExtensionNames = extensions.as_ptr();
