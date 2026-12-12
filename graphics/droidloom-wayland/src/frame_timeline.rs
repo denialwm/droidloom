@@ -1,7 +1,6 @@
 //! Optional compositor grants. Once selected, exact mode never invents a clock.
 use super::{
-    AcceptedWireFrame, App, Connection, Dispatch, FrameFeedback, FrameId, OwnedFd,
-    PresentationTimeState, PresenterError, Proxy, QueueHandle, SceneFeedback, TaskObjectId,
+    AcceptedWireFrame, App, Connection, Dispatch, FrameFeedback, FrameId, OwnedFd, PresenterError, Proxy, QueueHandle, SceneFeedback, TaskObjectId,
     monotonic_timestamp_nanos, presentation_timestamp_nanos, readiness, split_point, wl_output,
     wl_surface,
 };
@@ -570,18 +569,15 @@ impl Dispatch<OutputTimeline, TaskObjectId> for App {
 impl Dispatch<WpPresentation, GlobalData> for App {
     fn event(
         state: &mut Self,
-        proxy: &WpPresentation,
+        _: &WpPresentation,
         event: wp_presentation::Event,
-        data: &GlobalData,
-        conn: &Connection,
-        qh: &QueueHandle<Self>,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
     ) {
         if let wp_presentation::Event::ClockId { clk_id } = event {
             state.presentation_clock = Some(clk_id);
         }
-        <PresentationTimeState as Dispatch<WpPresentation, GlobalData, App>>::event(
-            state, proxy, event, data, conn, qh,
-        );
     }
 }
 

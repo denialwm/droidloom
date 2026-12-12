@@ -24,6 +24,7 @@ mod layers;
 mod links;
 mod media;
 mod notifications;
+mod presentation;
 mod presentation_audit;
 mod readiness;
 mod resize;
@@ -62,9 +63,7 @@ use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Reg
 use smithay_client_toolkit::dmabuf::{DmabufFeedback, DmabufHandler, DmabufState};
 use smithay_client_toolkit::globals::ProvidesBoundGlobal;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
-use smithay_client_toolkit::presentation_time::{
-    PresentTime, PresentationTimeHandler, PresentationTimeState,
-};
+use smithay_client_toolkit::presentation_time::PresentTime;
 use smithay_client_toolkit::reexports::csd_frame::WindowState;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::registry_handlers;
@@ -453,7 +452,7 @@ struct App {
     idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1>,
     host_display_powered: Option<bool>,
     published_display_power: Option<bool>,
-    presentation_time: PresentationTimeState,
+    presentation_time: presentation::Presentation,
     presentation_clock: Option<u32>,
     seat_state: SeatState,
     dmabuf_state: DmabufState,
@@ -3244,11 +3243,8 @@ impl Dispatch<ZwlrOutputPowerV1, wl_output::WlOutput> for App {
     }
 }
 
-impl PresentationTimeHandler for App {
-    fn presentation_time_state(&mut self) -> &mut PresentationTimeState {
-        &mut self.presentation_time
-    }
-
+impl App {
+    #[allow(clippy::too_many_arguments)]
     fn presented(
         &mut self,
         _conn: &Connection,
@@ -4089,7 +4085,6 @@ smithay_client_toolkit::delegate_output!(App);
 smithay_client_toolkit::delegate_xdg_shell!(App);
 smithay_client_toolkit::delegate_xdg_window!(App);
 smithay_client_toolkit::delegate_dmabuf!(App);
-wayland_client::delegate_dispatch!(App: [WpPresentationFeedback: smithay_client_toolkit::presentation_time::PresentationTimeData] => PresentationTimeState);
 smithay_client_toolkit::delegate_seat!(App);
 smithay_client_toolkit::delegate_keyboard!(App);
 smithay_client_toolkit::delegate_pointer!(App);
@@ -4196,7 +4191,7 @@ fn run() -> Result<(), PresenterError> {
     let viewporter: WpViewporter = globals.bind(&qh, 1..=1, ())?;
     let fractional_scale_manager: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, ())?;
     let dmabuf_state = DmabufState::new(&globals, &qh);
-    let presentation_time = PresentationTimeState::bind(&globals, &qh);
+    let presentation_time = presentation::Presentation::bind(&globals, &qh);
     if !matches!(dmabuf_state.version(), Some(4..)) {
         return Err(PresenterError::DmabufV4Required);
     }
