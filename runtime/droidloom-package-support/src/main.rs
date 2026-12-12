@@ -21,7 +21,8 @@ const RULE: &str = "/etc/polkit-1/rules.d/49-droidloom.rules";
 /// This helper runs as root for a desktop user, so it finds programs here and
 /// never in the caller's PATH. The last two directories are NixOS's.
 const PATH: &str = "/usr/bin:/usr/sbin:/run/wrappers/bin:/run/current-system/sw/bin";
-const USER_UNIT: &str = "/usr/lib/systemd/user/droidloom.service";
+/// The user unit: the package's, or on NixOS the one its module links into /etc.
+const USER_UNITS: [&str; 2] = ["/usr/lib/systemd/user/droidloom.service", "/etc/systemd/user/droidloom.service"];
 const HELPER: &str = "/usr/lib/droidloom/droidloom-package-helper";
 const RECIPE: &str = "/usr/share/droidloom/cell-template.json";
 const VERSION: &str = "/usr/share/droidloom/package.json";
@@ -274,13 +275,15 @@ fn start_at_login(home: &Path) -> Result<()> {
         std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(default))
     };
     let done = folder("XDG_STATE_HOME", ".local/state").join("droidloom/starts-at-login");
-    // NixOS has the unit elsewhere; its module does this.
-    if done.exists() || !Path::new(USER_UNIT).exists() {
+    let Some(unit) = USER_UNITS.into_iter().find(|unit| Path::new(unit).exists()) else {
+        return Ok(());
+    };
+    if done.exists() {
         return Ok(());
     }
     let wants = folder("XDG_CONFIG_HOME", ".config").join("systemd/user/graphical-session.target.wants");
     fs::create_dir_all(&wants)?;
-    match std::os::unix::fs::symlink(USER_UNIT, wants.join("droidloom.service")) {
+    match std::os::unix::fs::symlink(unit, wants.join("droidloom.service")) {
         Ok(()) => eprintln!("Droidloom now starts with your session. To turn that off: systemctl --user disable droidloom.service"),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),

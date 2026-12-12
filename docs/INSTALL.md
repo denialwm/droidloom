@@ -258,8 +258,7 @@ systemctl --user disable droidloom.service
 systemctl --user enable droidloom.service
 ```
 
-Settings on Denial has the same switch. NixOS starts it through the module: there,
-`systemctl --user mask droidloom.service` turns it off. A compositor started without
+Settings on Denial has the same switch. A compositor started without
 a systemd session (`graphical-session.target`), such as plain Hyprland or Sway,
 needs `droidloomctl start` among its startup commands.
 

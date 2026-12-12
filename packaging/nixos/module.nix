@@ -50,8 +50,9 @@ in
       "droidloom-wayland"
       "droidloomctl"
     ];
+    # Not wanted by every user's session: the greeter's and other users' would
+    # start it too. The configured user's first start links it, as elsewhere.
     systemd.user.services.droidloom = {
-      wantedBy = [ "graphical-session.target" ];
       enableDefaultPath = false;
       restartIfChanged = false;
     };
