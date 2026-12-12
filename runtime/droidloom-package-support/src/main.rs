@@ -293,7 +293,9 @@ fn start_at_login(home: &Path) -> Result<()> {
     Ok(())
 }
 /// Render nodes can trade numbers between boots when there are several GPUs.
-/// rpm-ostree and NixOS change the package without running `after_install`.
+/// rpm-ostree and NixOS change the package without running `after_install`,
+/// nor the Google apps add-on's: setup also runs when the add-on is there for
+/// storage it can still join, and when setup never finished (no state).
 fn before_start() -> Result<()> {
     require_root()?;
     let sys = Path::new("/sys/class/drm");
@@ -302,8 +304,12 @@ fn before_start() -> Result<()> {
     };
     let version = read_json(Path::new(VERSION))?;
     let updated =
-        optional_json(Path::new(STATE))?.is_some_and(|state| state["version"] != version);
+        optional_json(Path::new(STATE))?.is_none_or(|state| state["version"] != version);
+    let gapps = spec["data_dir"]
+        .as_str()
+        .is_some_and(|data| selects_gapps(&spec, Path::new(GAPPS), Path::new(data)));
     if !updated
+        && !gapps
         && (HostGpu::list(sys)?.len() < 2
             || is_current(&spec, &graphics(sys, &chosen_gpu(Some(&spec))?)?))
     {
