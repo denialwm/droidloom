@@ -27,7 +27,7 @@ outside BLASTBufferQueue: platform code built against the unpatched header
 allocates the queue, so its layout stays as it was.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index 8000691..4ac4510 100644
+index 8000691..d407920 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
 @@ -32,6 +32,13 @@
@@ -44,11 +44,13 @@ index 8000691..4ac4510 100644
  
  #include <gui/FrameRateUtils.h>
  #include <gui/GLConsumer.h>
-@@ -43,6 +50,11 @@
+@@ -43,6 +50,13 @@
  
  #include <private/gui/ComposerService.h>
  #include <private/gui/ComposerServiceAIDL.h>
 +#include <private/gui/DroidloomFrameLane.h>
++#include <utils/AndroidThreads.h>
++#include <utils/ThreadDefs.h>
 +
 +#include <memory>
 +#include <set>
@@ -56,7 +58,7 @@ index 8000691..4ac4510 100644
  
  #include <android-base/thread_annotations.h>
  
-@@ -238,6 +250,193 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+@@ -238,6 +252,204 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
      mName = name + "#" + std::to_string(mProducerId);
  }
  
@@ -213,8 +215,19 @@ index 8000691..4ac4510 100644
 +    }
 +
 +private:
++    // Created through libutils so an app's runtime attaches the thread to its
++    // VM, as it does binder threads: a callback's promoted queue can be the
++    // last reference, and its destructor drops HWUI's JNI global references.
 +    LaneWatcher() : mEpoll(epoll_create1(EPOLL_CLOEXEC)) {
-+        if (mEpoll.ok()) std::thread([this] { run(); }).detach();
++        if (!mEpoll.ok()) return;
++        if (!androidCreateThreadEtc(
++                    [](void* self) {
++                        static_cast<LaneWatcher*>(self)->run();
++                        return 0;
++                    },
++                    this, "DroidloomLanes", PRIORITY_DEFAULT, 0, nullptr)) {
++            ALOGE("Frame lane watcher thread not started");
++        }
 +    }
 +
 +    void run() {
@@ -250,7 +263,7 @@ index 8000691..4ac4510 100644
  BLASTBufferQueue::~BLASTBufferQueue() {
      TransactionCompletedListener::getInstance()->removeQueueStallListener(this);
  
-@@ -245,6 +444,9 @@ BLASTBufferQueue::~BLASTBufferQueue() {
+@@ -245,6 +457,9 @@ BLASTBufferQueue::~BLASTBufferQueue() {
      SurfaceComposerClient::Transaction* transaction;
      {
          std::lock_guard<std::mutex> lock(mMutex);
@@ -260,7 +273,7 @@ index 8000691..4ac4510 100644
          callback = mTransactionReadyCallback;
          transaction = mSyncTransaction;
          mTransactionReadyCallback = nullptr;
-@@ -285,6 +487,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+@@ -285,6 +500,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
          BQA_LOGD("Updating SurfaceControl without recreating BBQ");
          mSetBufferBarrier = false;
      }
@@ -268,7 +281,7 @@ index 8000691..4ac4510 100644
  
      // Always update the native object even though they might have the same layer handle, so we can
      // get the updated transform hint from WM.
-@@ -324,6 +527,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+@@ -324,6 +540,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
      if (applyTransaction) {
          // All transactions on our apply token are one-way. See comment on mAppliedLastTransaction
          t.setApplyToken(mApplyToken).apply(false /* synchronous */, true /* oneWay */);
@@ -276,7 +289,7 @@ index 8000691..4ac4510 100644
      }
  }
  
-@@ -392,6 +596,7 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+@@ -392,6 +609,7 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
          std::lock_guard _lock{mMutex};
          BBQ_TRACE();
          BQA_LOGV("transactionCallback");
@@ -284,7 +297,7 @@ index 8000691..4ac4510 100644
  
          if (!mSurfaceControlsWithPendingCallback.empty()) {
              sp<SurfaceControl> pendingSC = mSurfaceControlsWithPendingCallback.front();
-@@ -434,6 +639,11 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+@@ -434,6 +652,11 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
                      if (currFrameNumber <= key.framenumber) {
                          continue; // not stale.
                      }
@@ -296,7 +309,7 @@ index 8000691..4ac4510 100644
                      releaseBufferCallbackLocked(key,
                                                  stat.previousReleaseFence
                                                          ? stat.previousReleaseFence
-@@ -448,6 +658,11 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+@@ -448,6 +671,11 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
              BQA_LOGE("No matching SurfaceControls found: mSurfaceControlsWithPendingCallback was "
                       "empty.");
          }
@@ -308,7 +321,7 @@ index 8000691..4ac4510 100644
      }
  }
  
-@@ -489,10 +704,18 @@ void BLASTBufferQueue::releaseBufferCallback(
+@@ -489,10 +717,18 @@ void BLASTBufferQueue::releaseBufferCallback(
  
  void BLASTBufferQueue::releaseBufferCallbackLocked(
          const ReleaseCallbackId& id, const sp<Fence>& releaseFence,
@@ -328,7 +341,7 @@ index 8000691..4ac4510 100644
      // Calculate how many buffers we need to hold before we release them back
      // to the buffer queue. This will prevent higher latency when we are running
      // on a lower refresh rate than the max supported. We only do that for EGL
-@@ -507,7 +730,7 @@ void BLASTBufferQueue::releaseBufferCallbackLocked(
+@@ -507,7 +743,7 @@ void BLASTBufferQueue::releaseBufferCallbackLocked(
      const uint32_t numPendingBuffersToHold =
              isEGL ? std::max(0, mMaxAcquiredBuffers - (int32_t)mCurrentMaxAcquiredBufferCount) : 0;
  
@@ -337,7 +350,7 @@ index 8000691..4ac4510 100644
      if (std::find(mPendingRelease.begin(), mPendingRelease.end(), rb) == mPendingRelease.end()) {
          mPendingRelease.emplace_back(rb);
          if (fakeRelease) {
-@@ -586,6 +809,10 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -586,6 +822,10 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
          return NAME_NOT_FOUND;
      }
  
@@ -348,7 +361,7 @@ index 8000691..4ac4510 100644
      SurfaceComposerClient::Transaction localTransaction;
      bool applyTransaction = true;
      SurfaceComposerClient::Transaction* t = &localTransaction;
-@@ -650,6 +877,32 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -650,6 +890,32 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
                             bufferItem.mGraphicBuffer->getHeight(), bufferItem.mTransform,
                             bufferItem.mScalingMode, crop);
  
@@ -381,7 +394,7 @@ index 8000691..4ac4510 100644
      auto releaseBufferCallback = makeReleaseBufferCallbackThunk();
      sp<Fence> fence =
              bufferItem.mFence ? sp<Fence>::make(bufferItem.mFence->dup()) : Fence::NO_FENCE;
-@@ -738,6 +991,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -738,6 +1004,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
          mAppliedLastTransaction = true;
          mLastAppliedFrameNumber = bufferItem.mFrameNumber;
          mSetBufferBarrier = true;
@@ -389,7 +402,7 @@ index 8000691..4ac4510 100644
      } else {
          if (mSetBufferBarrier) {
            t->setBufferHasBarrier(mSurfaceControl, mLastAppliedFrameNumber);
-@@ -1229,6 +1483,14 @@ public:
+@@ -1229,6 +1496,14 @@ public:
      void interruptBlockingRead();
      void clearInterrupts();
  
@@ -404,7 +417,7 @@ index 8000691..4ac4510 100644
  private:
      std::unique_ptr<gui::BufferReleaseChannel::ConsumerEndpoint> mConsumerEndpoint;
      android::base::unique_fd mEpollFd;
-@@ -1571,4 +1833,287 @@ void BufferReleaseReader::clearInterrupts() {
+@@ -1571,4 +1846,287 @@ void BufferReleaseReader::clearInterrupts() {
      }
  }
  
