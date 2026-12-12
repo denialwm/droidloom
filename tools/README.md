@@ -32,6 +32,7 @@ source-generation roles.
 | `droidloom-frame-timing` | Report sampled frame-stage elapsed/CPU percentiles and compare saved captures. See [frame timing baselines](../docs/BUILDING.md#frame-stage-timing-baselines). |
 | `droidloom-gpu-usage` | Read DRM per-client GPU engine counters and memory, deduplicate shared handles and retain bounded captures. Built by the `droidloom-frame-timing` package; see [GPU accounting](../docs/BUILDING.md#gpu-client-accounting). |
 | `droidloom-inspect.rs` | Optional read-only diagnostics for the development workstation's u1000 cell; fixed `features`, `properties`, and `configuration` modes. |
+| `droidloom-telephony-report.rs` | Count selected Android telephony framework diagnostics for one app UID. |
 
 The Rust updater and package workflow own x86_64 installation, init projection
 and Mesa builds. New orchestration should be Rust; legacy scripts are not a
@@ -51,3 +52,33 @@ Remove `/etc/sudoers.d/droidloom-inspect` to revoke the local passwordless grant
 
 The package builder also provides `ship prepare`, `ship publish`, and
 `runner setup|start|stop|status` for the [GitHub shipping workflow](../docs/BUILDING.md#shipping-with-github-actions).
+
+## Telephony diagnostics
+
+Build the reader with `rustc --edition 2024 tools/droidloom-telephony-report.rs
+-o "$scratch/droidloom-telephony-report"` on the development host. It reads
+standard input and only prints fixed method names and counts. Keep raw logs
+out of files and issue reports.
+
+Use Android's `cmd package list packages -U` to identify the app UID. Check
+`cmd package list packages --uid NUMBER` for a shared UID before attributing
+events to a single app. From a host with authorized Android log access, set
+`app_uid` to that numeric UID and pipe the filtered buffers directly into the reader.
+
+```sh
+set -o pipefail
+adb shell logcat -d -b main -b system -b radio -v threadtime -v epoch -v uid \
+  --uid="$app_uid" -s TelephonyManager:V SubscriptionManager:V |
+  "$scratch/droidloom-telephony-report" "$app_uid"
+```
+
+For a cell reached over SSH, use the same logcat arguments with the cell's
+`/system/bin/logcat` in its Android namespaces. Check the pipeline exit status.
+The reader checks the UID again and discards unrecognized entries. Each
+snapshot covers the retained buffers, including earlier processes of that UID.
+
+Counts describe diagnostic messages. A library in the app can issue a call,
+one call can log more than once, and logs can rotate. The pinned framework can
+read carrier properties or return an empty subscription list silently. Only
+some SIM-state paths write to the radio buffer. A missing entry cannot rule
+out a call or establish why an app operation failed.
