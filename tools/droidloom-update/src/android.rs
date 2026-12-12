@@ -205,6 +205,10 @@ const PATCHES: &[(&str, &str)] = &[
         "android/aosp-patches/0039-health-loop-no-wake-alarm.patch",
     ),
     (
+        "hardware/interfaces",
+        "android/aosp-patches/0044-health-example-declare-interface.patch",
+    ),
+    (
         "frameworks/av",
         "android/audio/0001-host-buffered-playback.patch",
     ),

@@ -1,0 +1,24 @@
+From: Droidloom development build
+Subject: [PATCH] health: name the service's interface, so a lazy start finds it
+
+The example health HAL's rc never names its interface. Upstream does not
+need it: class_start hal starts the service early enough. When it is not
+running yet, system_server's BatteryService waits for the declared
+android.hardware.health.IHealth/default and falls back to
+ctl.interface_start, which init refuses for an interface no service
+names, and the boot stops in StartCoreServices. With the interface named,
+init starts vendor.health-default for that request. The loop's timer and
+the capabilities of 0039 stay as they are.
+
+From Gibbz's patch in denialwm/droidloom#67, checked on barbet.
+
+diff --git a/health/aidl/default/android.hardware.health-service.example.rc b/health/aidl/default/android.hardware.health-service.example.rc
+index 0e99c47..0f91dbe 100644
+--- a/health/aidl/default/android.hardware.health-service.example.rc
++++ b/health/aidl/default/android.hardware.health-service.example.rc
+@@ -1,4 +1,5 @@
+ service vendor.health-default /vendor/bin/hw/android.hardware.health-service.example
++    interface aidl android.hardware.health.IHealth/default
+     class hal
+     user system
+     group system
