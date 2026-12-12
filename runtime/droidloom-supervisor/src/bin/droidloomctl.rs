@@ -628,6 +628,36 @@ impl InstallNotice {
     }
 }
 
+/// The user units a start may find failed or at their start limit.
+const USER_UNITS: [&str; 6] = [
+    "droidloom.service",
+    "droidloom-applications.service",
+    "droidloom-recovery.service",
+    "droidloom-gpu.service",
+    "droidloom-audio.service",
+    "droidloom-devices.service",
+];
+
+/// The middle of a failed start's message: the main unit's last log lines
+/// since `since` (Unix seconds), so it names its reason, then the words that
+/// lead to journalctl.
+fn failure_lines(since: u64) -> String {
+    let none = String::from("; see");
+    let Ok(output) = droidloom_cpu_placement::command("journalctl")
+        .args(["--user", "-u", "droidloom.service", "-o", "cat", "-n", "12", "--no-pager"])
+        .arg(format!("--since=@{since}"))
+        .output()
+    else {
+        return none;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<_> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return none;
+    }
+    format!(":\n  {}\nMore in", lines.join("\n  "))
+}
+
 /// Starts, stops or restarts the session's Droidloom; what to tell the user.
 fn session_lifecycle(
     operation: &str,
@@ -726,9 +756,21 @@ fn session_lifecycle(
             }
         }
     }
+    if operation != "stop" {
+        // A start asked for by the user is a fresh try: a failed unit, or one
+        // whose earlier failures hit systemd's start limit, would refuse it.
+        let _ = droidloom_cpu_placement::command("systemctl")
+            .args(["--user", "reset-failed"])
+            .args(USER_UNITS)
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
     if !json {
         eprintln!("Waiting for Droidloom services to {operation} (up to 160 seconds)...");
     }
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
     let mut child = droidloom_cpu_placement::command("systemctl")
         .args(["--user", operation, "droidloom.service"])
         .spawn()?;
@@ -756,9 +798,11 @@ fn session_lifecycle(
         thread::sleep(Duration::from_millis(100));
     };
     if !status.success() {
-        return Err(
-            format!("{operation} failed; see journalctl --user -u droidloom.service").into(),
-        );
+        return Err(format!(
+            "{operation} failed{} journalctl --user -u droidloom.service",
+            failure_lines(since)
+        )
+        .into());
     }
     let message = if operation == "stop" {
         "Droidloom is stopped"
