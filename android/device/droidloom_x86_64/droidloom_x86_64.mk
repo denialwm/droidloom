@@ -42,6 +42,7 @@ PRODUCT_PACKAGES += \
     android.hardware.drm-service.clearkey \
     android.hardware.health-service.example \
     android.hardware.power-service.droidloom \
+    droidloom-authentication-service \
     com.android.hardware.audio.droidloom \
     DroidloomFrameworkDisplayOverlay \
     DroidloomWifiOverlay \
