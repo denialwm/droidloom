@@ -31,6 +31,8 @@ struct Options {
     render_node: Option<String>,
     /// Offer every modifier of the GPU, whatever the compositor imports.
     all_layouts: bool,
+    /// Open the GPU once and exit.
+    prepare_devices: bool,
 }
 
 fn options() -> Options {
@@ -39,6 +41,7 @@ fn options() -> Options {
         gpu: std::env::var("DROIDLOOM_GPU").ok().filter(|gpu| !gpu.is_empty()),
         render_node: None,
         all_layouts: false,
+        prepare_devices: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -48,7 +51,8 @@ fn options() -> Options {
             "--gpu" => options.gpu = Some(value()),
             "--render-node" => options.render_node = Some(value()),
             "--all-layouts" => options.all_layouts = true,
-            _ => rt::fail(&format!("unknown argument {arg}; use --socket PATH, --gpu PCI-ADDRESS, --render-node PATH, --all-layouts")),
+            "--prepare-devices" => options.prepare_devices = true,
+            _ => rt::fail(&format!("unknown argument {arg}; use --socket PATH, --gpu PCI-ADDRESS, --render-node PATH, --all-layouts, --prepare-devices")),
         }
     }
     options
@@ -67,6 +71,12 @@ fn main() {
         // The loader would start every installed driver in every server.
         // SAFETY: single-threaded; nothing has read the environment yet.
         unsafe { std::env::set_var("VK_LOADER_DRIVERS_SELECT", "*nvidia*") };
+    }
+    if options.prepare_devices {
+        // The unit runs this without NoNewPrivileges (ExecStartPre=+), so
+        // NVIDIA's driver can create its device files; see the unit.
+        probe::host_gpu(&gpu, None);
+        return;
     }
     let listener = listener(&options.socket);
     let source = if chosen { "chosen by Droidloom setup" } else { "the first NVIDIA GPU" };

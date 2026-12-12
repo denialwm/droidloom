@@ -9,6 +9,10 @@ Requires=droidloom-gpu.socket
 # installs keep it in different files.
 EnvironmentFile=-/etc/droidloom/runtime.env
 EnvironmentFile=-/usr/lib/environment.d/60-droidloom.conf
+# NVIDIA's driver creates its device files on first use through setuid
+# nvidia-modprobe, which NoNewPrivileges stops; "+" opens the GPU once
+# without it, so a fresh boot needs nothing else to have touched the GPU.
+ExecStartPre=+/usr/bin/droidloom-gpu-server --prepare-devices
 ExecStart=/usr/bin/droidloom-gpu-server
 Restart=on-failure
 RestartSec=1
