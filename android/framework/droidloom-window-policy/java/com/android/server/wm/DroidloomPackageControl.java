@@ -8,6 +8,7 @@ package com.android.server.wm;
 
 import android.app.ActivityManager;
 import android.app.AppGlobals;
+import android.app.AppOpsManager;
 import android.app.usage.StorageStats;
 import android.app.usage.StorageStatsManager;
 import android.content.Context;
@@ -19,11 +20,14 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.VersionedPackage;
 import android.net.Uri;
+import android.os.DeviceIdleManager;
+import android.os.PowerExemptionManager;
 import android.os.UserHandle;
 import android.provider.Settings;
 
 import org.json.JSONObject;
 
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -56,6 +60,8 @@ final class DroidloomPackageControl {
         // Android counts the cache inside the data.
         details.put("data_bytes", Math.max(0, stats.getDataBytes() - stats.getCacheBytes()));
         details.put("cache_bytes", stats.getCacheBytes());
+        details.put("background", runsInBackground(context, application));
+        details.put("background_fixed", keptByAndroid(context, name));
         return details;
     }
 
@@ -101,6 +107,15 @@ final class DroidloomPackageControl {
                 outcome.await("Clearing the storage");
                 return "Cleared the storage of " + name;
             }
+            case "allow_background":
+                setBackground(context, application, true);
+                return name + " may run in the background";
+            case "restrict_background":
+                if (keptByAndroid(context, name)) {
+                    throw new IllegalArgumentException("Android keeps this app running");
+                }
+                setBackground(context, application, false);
+                return name + " no longer runs in the background";
             case "settings": {
                 Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", name, null));
@@ -109,6 +124,35 @@ final class DroidloomPackageControl {
             default:
                 throw new IllegalArgumentException("Unknown package action");
         }
+    }
+
+    /** Android's own Settings calls this "Allow background usage". */
+    private static boolean runsInBackground(Context context, ApplicationInfo application) {
+        return context.getSystemService(AppOpsManager.class).unsafeCheckOpRawNoThrow(
+                AppOpsManager.OP_RUN_ANY_IN_BACKGROUND, application.uid, application.packageName)
+                != AppOpsManager.MODE_IGNORED;
+    }
+
+    /**
+     * Android's Settings restricts background usage the same way: the app op,
+     * and off the user's battery allow list. Allowing it again leaves the
+     * app "Optimized", as Settings' switch does.
+     */
+    private static void setBackground(Context context, ApplicationInfo application, boolean on) {
+        if (!on) {
+            context.getSystemService(PowerExemptionManager.class)
+                    .removeFromPermanentAllowList(application.packageName);
+        }
+        context.getSystemService(AppOpsManager.class).setMode(
+                AppOpsManager.OP_RUN_ANY_IN_BACKGROUND, application.uid,
+                application.packageName,
+                on ? AppOpsManager.MODE_ALLOWED : AppOpsManager.MODE_IGNORED);
+    }
+
+    /** Apps the system allow-lists, Play services among them: Settings locks them too. */
+    private static boolean keptByAndroid(Context context, String name) {
+        return Arrays.asList(context.getSystemService(DeviceIdleManager.class)
+                .getSystemPowerWhitelist()).contains(name);
     }
 
     private static boolean isSystem(ApplicationInfo application) {

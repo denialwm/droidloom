@@ -317,6 +317,10 @@ pub enum ApplicationAction {
     ClearData,
     /// Open Android's own settings screen for it.
     Settings,
+    /// Let it run in the background, as Android's "Optimized".
+    AllowBackground,
+    /// Keep it from running in the background, as Android's "Restricted".
+    RestrictBackground,
 }
 
 impl ApplicationAction {
@@ -327,6 +331,8 @@ impl ApplicationAction {
             Self::ClearCache => "clear_cache",
             Self::ClearData => "clear_data",
             Self::Settings => "settings",
+            Self::AllowBackground => "allow_background",
+            Self::RestrictBackground => "restrict_background",
         }
     }
 }
@@ -403,6 +409,10 @@ pub struct ApplicationDetails {
     pub data_bytes: u64,
     /// Bytes of cache.
     pub cache_bytes: u64,
+    /// It may run in the background.
+    pub background: bool,
+    /// Android keeps it running in the background; it cannot be restricted.
+    pub background_fixed: bool,
 }
 
 /// A package's busy threads, as the host numbers them, and the cycle
@@ -2603,6 +2613,22 @@ mod tests {
                 action: ApplicationAction::ClearCache,
             }
         );
+        for action in [
+            ApplicationAction::AllowBackground,
+            ApplicationAction::RestrictBackground,
+        ] {
+            assert_eq!(
+                parse(&format!(
+                    r#"{{"command":"application_action","package":"org.example","user":0,"action":"{}"}}"#,
+                    action.wire()
+                )),
+                ControlRequest::ApplicationAction {
+                    package: "org.example".into(),
+                    user: 0,
+                    action,
+                }
+            );
+        }
         assert_eq!(parse(r#"{"command":"display"}"#), ControlRequest::Display);
         let display = DisplayDensity {
             dpi: 360,
