@@ -529,6 +529,74 @@ fn framework_peer(s: &UnixStream) -> io::Result<bool> {
     }
     Ok(cred.uid == 1000)
 }
+/// Drains every pipe at once: a source writes the types in its own order and
+/// blocks on a full pipe, so reading one type to its end before the next
+/// stalled both sides (a browser froze copying an image, issue 109).
+fn read_pipes(
+    pipes: Vec<(String, File)>,
+    directory: &tempfile::TempDir,
+    generation: &AtomicU64,
+    rev: u64,
+) -> io::Result<Vec<(String, tempfile::NamedTempFile, u64)>> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut reads = Vec::with_capacity(pipes.len());
+    for (mime, input) in pipes {
+        let temp = tempfile::NamedTempFile::new_in(directory.path())?;
+        reads.push((mime, Some(input), temp, 0u64));
+    }
+    let mut buffer = [0; 65536];
+    loop {
+        if generation.load(Ordering::Acquire) != rev || Instant::now() > deadline {
+            return Err(wire::invalid());
+        }
+        let mut polls: Vec<_> = reads
+            .iter()
+            .filter_map(|(_, input, _, _)| input.as_ref())
+            .map(|input| libc::pollfd {
+                fd: input.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        if polls.is_empty() {
+            break;
+        }
+        // SAFETY: valid pollfds of the given count, no retained pointer.
+        let ready = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, 100) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        for poll in polls.iter().filter(|p| p.revents != 0) {
+            let (mime, input, temp, size) = reads
+                .iter_mut()
+                .find(|(_, input, _, _)| input.as_ref().is_some_and(|i| i.as_raw_fd() == poll.fd))
+                .expect("polled pipe");
+            let n = input.as_mut().expect("open pipe").read(&mut buffer)?;
+            if n == 0 {
+                *input = None;
+                continue;
+            }
+            *size += n as u64;
+            let limit = if mime.starts_with("image/") {
+                MAX_BYTES
+            } else {
+                MAX_TEXT as u64
+            };
+            if *size > limit {
+                return Err(wire::invalid());
+            }
+            temp.write_all(&buffer[..n])?;
+        }
+    }
+    Ok(reads
+        .into_iter()
+        .map(|(mime, _, temp, size)| (mime, temp, size))
+        .collect())
+}
 fn read_native(
     mut desc: Description,
     pipes: Vec<(String, File)>,
@@ -538,44 +606,7 @@ fn read_native(
 ) -> io::Result<Clip> {
     let mut files = vec![];
     let mut total = 0;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    for (mime, mut input) in pipes {
-        let mut temp = tempfile::NamedTempFile::new_in(directory.path())?;
-        let mut buffer = [0; 65536];
-        let mut size = 0;
-        loop {
-            if generation.load(Ordering::Acquire) != rev || Instant::now() > deadline {
-                return Err(wire::invalid());
-            }
-            let mut p = libc::pollfd {
-                fd: input.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd, no retained pointer.
-            let ready = unsafe { libc::poll(&raw mut p, 1, 100) };
-            if ready < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if ready == 0 {
-                continue;
-            }
-            let n = input.read(&mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            size += n as u64;
-            if size
-                > if mime.starts_with("image/") {
-                    MAX_BYTES
-                } else {
-                    MAX_TEXT as u64
-                }
-            {
-                return Err(wire::invalid());
-            }
-            temp.write_all(&buffer[..n])?;
-        }
+    for (mime, temp, size) in read_pipes(pipes, directory, generation, rev)? {
         if mime.starts_with("image/") {
             desc.blobs.push(Blob {
                 mime: mime.clone(),
@@ -779,6 +810,32 @@ mod tests {
             fs::read(clip.files[0].path()).unwrap(),
             b"file contents\0\xff"
         );
+    }
+    #[test]
+    fn a_source_writing_the_image_before_the_text_does_not_stall() {
+        let dir = tempfile::tempdir().unwrap();
+        let (text_read, mut text_write) = pipe().unwrap();
+        let (image_read, mut image_write) = pipe().unwrap();
+        // Larger than a pipe holds: the source blocks until it is read.
+        let image = vec![7u8; 1 << 20];
+        let expected = image.clone();
+        let source = std::thread::spawn(move || {
+            image_write.write_all(&image).unwrap();
+            drop(image_write);
+            text_write.write_all(b"caption").unwrap();
+        });
+        let pipes = vec![(TEXT.into(), text_read), ("image/png".into(), image_read)];
+        let desc = Description {
+            id: "test-1".into(),
+            base: 1,
+            ..Default::default()
+        };
+        let started = Instant::now();
+        let clip = read_native(desc, pipes, &dir, &AtomicU64::new(1), 1).unwrap();
+        source.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(clip.description.text.as_deref(), Some("caption"));
+        assert_eq!(fs::read(clip.files[0].path()).unwrap(), expected);
     }
     #[test]
     fn superseded_transfer_and_special_files_never_publish() {
