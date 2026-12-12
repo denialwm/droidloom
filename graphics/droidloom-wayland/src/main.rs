@@ -126,6 +126,9 @@ const RELEASE_POLL_FALLBACK: Duration = Duration::from_millis(4);
 /// The longest a suspended task keeps running while SurfaceFlinger composes
 /// the frame that takes its buffers off the window.
 const HIDE_GRACE: Duration = Duration::from_millis(250);
+/// The status bar and home indicator over a phone window, in logical pixels,
+/// of a Denial too old to report them (insets protocol before version 3).
+const OLDER_DENIAL_PHONE_INSETS: (u32, u32) = (48, 24);
 /// How long a task keeps its composition targets after `SurfaceFlinger` last
 /// composed it: the time `SurfaceFlinger` keeps its `RenderEngine` after a draw.
 const IDLE_TARGETS: Duration = Duration::from_secs(10);
@@ -931,7 +934,16 @@ impl App {
         let Some(task) = self.tasks.get(&object) else {
             return Ok(());
         };
-        if task.system_insets.is_none() || task.closing || task.configure_serial == 0 {
+        // Denial before insets version 3 has its bars over phone windows but
+        // cannot say so: those keep the heights its phone shell has.
+        let older_denial = self
+            .insets_manager
+            .as_ref()
+            .is_some_and(|manager| manager.version() < 3);
+        if (task.system_insets.is_none() && !older_denial)
+            || task.closing
+            || task.configure_serial == 0
+        {
             return Ok(());
         }
         let buffer = |logical: u32| {
@@ -943,7 +955,11 @@ impl App {
             .unwrap_or(u32::MAX)
             .min(task.buffer_size.1)
         };
-        let (top, bottom) = task.system_insets_logical;
+        let (top, bottom) = match (&task.system_insets, task.phone) {
+            (Some(_), _) => task.system_insets_logical,
+            (None, true) => OLDER_DENIAL_PHONE_INSETS,
+            (None, false) => (0, 0),
+        };
         let insets = (buffer(top), buffer(bottom));
         if task.system_insets_sent == Some(insets) {
             return Ok(());

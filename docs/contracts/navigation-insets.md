@@ -37,7 +37,10 @@ which its window most likely gets too, so its first layout already has them.
 
 A compositor without the protocol, and every desktop compositor, reports
 nothing: Android then gives app windows no status or navigation bar insets,
-and apps use the whole window.
+and apps use the whole window. A Denial whose insets global is older than
+version 3 has bars over its phone windows but cannot report them: the
+presenter gives those windows 48 and 24 logical pixels, the heights of its
+phone shell, and other windows none.
 
 `android/framework/0001-droidloom-bottom-navigation-insets.patch` makes Android
 report a visible top status bar and bottom navigation indicator of the task's
