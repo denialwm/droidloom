@@ -465,9 +465,20 @@ fn dispatch_event(
                 }
             }
         }
-        AppliedDenialEvent::FormatFeedback { .. }
-        | AppliedDenialEvent::Insets { .. }
-        | AppliedDenialEvent::BufferReleased(_) => {}
+        AppliedDenialEvent::Insets { top, bottom, .. } => {
+            if coordinator.is_direct_task(object) {
+                if let Err(error) = coordinator.queue_window_command(
+                    object,
+                    droidloom_task_control::TaskAction::SystemInsets { top, bottom },
+                ) {
+                    eprintln!(
+                        "Droidloom deferred Android object {} system insets: {error}",
+                        object.0
+                    );
+                }
+            }
+        }
+        AppliedDenialEvent::FormatFeedback { .. } | AppliedDenialEvent::BufferReleased(_) => {}
         AppliedDenialEvent::Close => {
             if !coordinator.is_direct_task(object) {
                 eprintln!(

@@ -124,15 +124,15 @@ pub enum AppliedDenialEvent {
         /// Covered height in Android buffer pixels; 0 when hidden.
         height: u32,
     },
-    /// Denial-owned system-bar and cutout insets changed.
+    /// The host's bars cover this much of the task.
     Insets {
-        /// Left logical inset.
+        /// Left inset in Android buffer pixels.
         left: u32,
-        /// Top logical inset.
+        /// Top inset in Android buffer pixels.
         top: u32,
-        /// Right logical inset.
+        /// Right inset in Android buffer pixels.
         right: u32,
-        /// Bottom logical inset.
+        /// Bottom inset in Android buffer pixels.
         bottom: u32,
     },
     /// Denial changed task visibility or focus.

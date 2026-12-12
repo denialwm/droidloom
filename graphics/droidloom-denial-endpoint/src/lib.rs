@@ -961,6 +961,32 @@ impl DenialEndpoint {
         Ok(())
     }
 
+    /// Tells Android how much of `object` the host's status bar and home
+    /// indicator cover, in buffer pixels. A host that never sends it has no
+    /// bars over the task.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown tasks and propagates codec or socket failure.
+    pub fn send_insets(
+        &self,
+        object: TaskObjectId,
+        top: u32,
+        bottom: u32,
+    ) -> Result<(), EndpointError> {
+        if self.ready {
+            self.task(object)?;
+            self.socket.send_denial(&DenialMessage::Insets {
+                object,
+                left: 0,
+                top,
+                right: 0,
+                bottom,
+            })?;
+        }
+        Ok(())
+    }
+
     /// Opt in when the host names the refresh rates each task's output
     /// switches between and follows Android's `SetFrameRate`.
     pub fn with_refresh_rates(mut self) -> Self {

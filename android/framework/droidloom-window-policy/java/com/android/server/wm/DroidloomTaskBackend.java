@@ -27,6 +27,7 @@ import android.util.Slog;
 import android.view.SurfaceControl;
 import android.view.WindowInsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +57,12 @@ final class DroidloomTaskBackend {
     private final IdentityHashMap<Task, Boolean> mPlacedKeepScreenOn = new IdentityHashMap<>();
     // Pixels of each task the host's on-screen keyboard covers, under mService.mGlobalLock.
     private final IdentityHashMap<Task, Integer> mKeyboardInsets = new IdentityHashMap<>();
+    // Pixels of each task's top and bottom edges the host's status bar and home
+    // indicator cover, under mService.mGlobalLock. A task the host has not told
+    // yet takes the last values it gave, which its window most likely gets too;
+    // a host that never tells has no bars.
+    private final IdentityHashMap<Task, int[]> mSystemInsets = new IdentityHashMap<>();
+    private int[] mNewTaskSystemInsets = {0, 0};
     // Clockwise quarter turns of each task's host output, as its fixed transform
     // hint, under mService.mGlobalLock.
     private final IdentityHashMap<Task, Integer> mTransformHints = new IdentityHashMap<>();
@@ -222,6 +229,7 @@ final class DroidloomTaskBackend {
             mIncarnations.keySet().retainAll(live.keySet());
             mCreatedOver.keySet().retainAll(live.keySet());
             mKeyboardInsets.keySet().retainAll(live.keySet());
+            mSystemInsets.keySet().retainAll(live.keySet());
             mTransformHints.keySet().retainAll(live.keySet());
             mHostBounds.keySet().retainAll(live.keySet());
         }
@@ -371,6 +379,11 @@ final class DroidloomTaskBackend {
                     if (command[5] < 0 || command[5] > 3) return;
                     setHostTransformHint(task, (int) command[5]);
                     break;
+                case 10:
+                    if (command[5] < 0 || command[5] > 16384
+                            || command[6] < 0 || command[6] > 16384) return;
+                    setHostSystemInsets(task, (int) command[5], (int) command[6]);
+                    break;
                 default:
                     throw new IllegalArgumentException("Unknown host window command");
             }
@@ -469,6 +482,33 @@ final class DroidloomTaskBackend {
     int keyboardInset(Task task) {
         final Integer height = mKeyboardInsets.get(task);
         return height == null ? 0 : height;
+    }
+
+    /**
+     * How much of the task's top and bottom edges the host's status bar and home
+     * indicator cover, in pixels: {top, bottom}. InsetsPolicy gives the task's
+     * windows status and navigation bar sources of these heights, and none where
+     * they are 0. Under mService.mGlobalLock.
+     */
+    int[] systemInsets(Task task) {
+        final int[] insets = mSystemInsets.get(task);
+        return insets == null ? mNewTaskSystemInsets : insets;
+    }
+
+    /**
+     * The host's bars over the task changed, as when its window moved to a
+     * desktop output or went full screen: the task's windows get their insets
+     * again.
+     */
+    private void setHostSystemInsets(Task task, int top, int bottom) {
+        final int[] insets = {top, bottom};
+        final int[] before = systemInsets(task);
+        mSystemInsets.put(task, insets);
+        mNewTaskSystemInsets = insets;
+        if (Arrays.equals(before, insets)) return;
+        task.forAllWindows(w -> {
+            if (w.isReadyToDispatchInsetsState()) w.notifyInsetsChanged();
+        }, true /* traverseTopToBottom */);
     }
 
     /**

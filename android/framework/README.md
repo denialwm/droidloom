@@ -387,9 +387,10 @@ savings.
 
 `0001-droidloom-bottom-navigation-insets.patch` is the narrow system-server
 exception for host system bars. Android's freeform policy strips system-bar
-insets, so the patch supplies visible 33.6 dp top status-bar and 16.8 dp bottom navigation
+insets, so the patch supplies visible top status-bar and bottom navigation
 sources, plus bottom mandatory gestures, after that policy and to activity
-WindowMetrics. It is enabled
+WindowMetrics, at the heights the host reports for each task and none where it
+reports none, as on a desktop. It is enabled
 only by Droidloom's existing read-only task-window product marker. See
 [`navigation-insets.md`](../../docs/contracts/navigation-insets.md) for the API,
 explicit services build, packaging and validation contract.

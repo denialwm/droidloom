@@ -547,6 +547,7 @@ pub fn encode_response(response: &ControlResponse) -> Result<Vec<u8>, CodecError
                 TaskAction::DisplayDensity { dpi } => (7, dpi, 0),
                 TaskAction::KeyboardInset { height } => (8, height, 0),
                 TaskAction::TransformHint { quarter_turns } => (9, quarter_turns, 0),
+                TaskAction::SystemInsets { top, bottom } => (10, top, bottom),
             };
             payload.u32(kind);
             payload.u32(width);
@@ -640,6 +641,7 @@ pub fn decode_response(record: &[u8]) -> Result<ControlResponse, CodecError> {
                 (7, dpi, 0) => TaskAction::DisplayDensity { dpi },
                 (8, height, 0) => TaskAction::KeyboardInset { height },
                 (9, quarter_turns, 0) => TaskAction::TransformHint { quarter_turns },
+                (10, top, bottom) => TaskAction::SystemInsets { top, bottom },
                 _ => return Err(CodecError::InvalidValue("task command action")),
             };
             let command = TaskCommand {
@@ -925,6 +927,10 @@ mod tests {
             TaskAction::Density { dpi: 230 },
             TaskAction::KeyboardInset { height: 780 },
             TaskAction::TransformHint { quarter_turns: 3 },
+            TaskAction::SystemInsets {
+                top: 144,
+                bottom: 72,
+            },
         ] {
             let response = ControlResponse::TaskCommand {
                 request_id: 9,
@@ -938,7 +944,7 @@ mod tests {
             };
             let mut bytes = encode_response(&response).unwrap();
             assert_eq!(decode_response(&bytes).unwrap(), response);
-            bytes[HEADER_BYTES + 28..HEADER_BYTES + 32].copy_from_slice(&10_u32.to_le_bytes());
+            bytes[HEADER_BYTES + 28..HEADER_BYTES + 32].copy_from_slice(&11_u32.to_le_bytes());
             assert!(decode_response(&bytes).is_err());
         }
         let new_tasks = ControlResponse::TaskCommand {

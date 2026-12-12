@@ -45,6 +45,14 @@ pub enum TaskAction {
         /// Covered height in Android buffer pixels; 0 when hidden.
         height: u32,
     },
+    /// The host's status bar and home indicator cover this much of the
+    /// task's top and bottom edges. Without it a task has no system bars.
+    SystemInsets {
+        /// Status bar height in Android buffer pixels.
+        top: u32,
+        /// Home indicator height in Android buffer pixels.
+        bottom: u32,
+    },
     /// The host output turns the task's window by this many clockwise
     /// quarter turns on its panel. The task's layers get the transform hint
     /// that has apps draw their buffers already turned, so the host can show
@@ -103,6 +111,11 @@ impl TaskCommand {
         if let TaskAction::KeyboardInset { height } = self.action {
             if height > 16384 {
                 return Err(CodecError::InvalidValue("task command keyboard inset"));
+            }
+        }
+        if let TaskAction::SystemInsets { top, bottom } = self.action {
+            if top > 16384 || bottom > 16384 {
+                return Err(CodecError::InvalidValue("task command system insets"));
             }
         }
         if let TaskAction::TransformHint { quarter_turns } = self.action {
@@ -177,6 +190,10 @@ impl CommandQueue {
             TaskAction::TransformHint { .. } => {
                 !(entry.command.object == command.object
                     && matches!(entry.command.action, TaskAction::TransformHint { .. }))
+            }
+            TaskAction::SystemInsets { .. } => {
+                !(entry.command.object == command.object
+                    && matches!(entry.command.action, TaskAction::SystemInsets { .. }))
             }
         });
         if self.pending.len() >= MAX_PENDING {
@@ -336,6 +353,35 @@ mod tests {
             command(7, TaskAction::KeyboardInset { height: 20_000 })
                 .validate()
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn system_insets_replace_the_last() {
+        let mut queue = CommandQueue::default();
+        let now = Instant::now();
+        for (top, bottom) in [(144, 72), (0, 0)] {
+            queue
+                .push(command(7, TaskAction::SystemInsets { top, bottom }), now)
+                .unwrap();
+        }
+        let insets = queue.ready(now).unwrap();
+        assert_eq!(
+            insets.command.action,
+            TaskAction::SystemInsets { top: 0, bottom: 0 }
+        );
+        queue.acknowledge(insets.serial);
+        assert!(queue.ready(now).is_none());
+        assert!(
+            command(
+                7,
+                TaskAction::SystemInsets {
+                    top: 20_000,
+                    bottom: 0
+                }
+            )
+            .validate()
+            .is_err()
         );
     }
 

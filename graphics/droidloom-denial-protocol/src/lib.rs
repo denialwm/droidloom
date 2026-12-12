@@ -411,17 +411,18 @@ pub enum DenialMessage {
         /// Rates in millihertz.
         rates: Vec<u32>,
     },
-    /// Update Denial-owned system-bar and cutout insets.
+    /// How much of the task the host's own bars cover: the status bar at the
+    /// top, the home indicator at the bottom. A task never told has none.
     Insets {
         /// Owning task.
         object: TaskObjectId,
-        /// Left logical inset.
+        /// Left inset in Android buffer pixels.
         left: u32,
-        /// Top logical inset.
+        /// Top inset in Android buffer pixels.
         top: u32,
-        /// Right logical inset.
+        /// Right inset in Android buffer pixels.
         right: u32,
-        /// Bottom logical inset.
+        /// Bottom inset in Android buffer pixels.
         bottom: u32,
     },
     /// Update authoritative task visibility and keyboard focus.

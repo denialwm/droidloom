@@ -344,6 +344,13 @@ struct TaskWindow {
     keyboard_logical: u32,
     /// The covered height last sent to Android, in buffer pixels.
     keyboard_sent: Option<u32>,
+    /// Present while the compositor reports how much of the window its own
+    /// status bar and home indicator cover.
+    system_insets: Option<insets::DenialSystemInsetsV1>,
+    /// The covered top and bottom in logical pixels, as last reported.
+    system_insets_logical: (u32, u32),
+    /// The covered top and bottom last sent to Android, in buffer pixels.
+    system_insets_sent: Option<(u32, u32)>,
     /// The refresh rates last sent to Android (mHz, the user's first).
     refresh_rates_sent: Vec<u32>,
     /// The frame rate Android's display mode asks for on this object (mHz,
@@ -917,6 +924,40 @@ impl App {
         Ok(())
     }
 
+    /// Tells Android how much of the task the compositor's status bar and home
+    /// indicator cover, in the task's buffer pixels, when that changed. A
+    /// compositor without them never reports any, and Android has no bars.
+    fn update_task_system_insets(&mut self, object: TaskObjectId) -> Result<(), PresenterError> {
+        let Some(task) = self.tasks.get(&object) else {
+            return Ok(());
+        };
+        if task.system_insets.is_none() || task.closing || task.configure_serial == 0 {
+            return Ok(());
+        }
+        let buffer = |logical: u32| {
+            u32::try_from(
+                (u64::from(logical) * u64::from(task.applied_scale_120)
+                    + u64::from(FRACTIONAL_SCALE_DENOMINATOR / 2))
+                    / u64::from(FRACTIONAL_SCALE_DENOMINATOR),
+            )
+            .unwrap_or(u32::MAX)
+            .min(task.buffer_size.1)
+        };
+        let (top, bottom) = task.system_insets_logical;
+        let insets = (buffer(top), buffer(bottom));
+        if task.system_insets_sent == Some(insets) {
+            return Ok(());
+        }
+        self.endpoint
+            .as_ref()
+            .ok_or(PresenterError::Configuration("endpoint disappeared"))?
+            .send_insets(object, insets.0, insets.1)?;
+        if let Some(task) = self.tasks.get_mut(&object) {
+            task.system_insets_sent = Some(insets);
+        }
+        Ok(())
+    }
+
     /// Denial suggested a new turn for the window's buffers: the output's on
     /// its panel. A configured task gets it at once, in its configure again,
     /// as a cadence change is sent.
@@ -1235,6 +1276,14 @@ impl App {
                     keyboard_inset,
                 )
             };
+        // Android makes room for bars only where the compositor says it has
+        // them over the window; elsewhere it has none.
+        let system_insets = window.as_ref().and_then(|window| {
+            self.insets_manager
+                .as_ref()
+                .filter(|manager| manager.version() >= 3)
+                .map(|manager| manager.get_system_insets(window.wl_surface(), qh, object))
+        });
         self.tasks.insert(
             object,
             TaskWindow {
@@ -1284,6 +1333,9 @@ impl App {
                 keyboard_inset,
                 keyboard_logical: 0,
                 keyboard_sent: None,
+                system_insets,
+                system_insets_logical: (0, 0),
+                system_insets_sent: None,
                 refresh_rates_sent: Vec::new(),
                 frame_rate: 0,
                 unmap_requested: false,
@@ -1406,6 +1458,7 @@ impl App {
         }
         self.update_task_density(object)?;
         self.update_task_keyboard_inset(object)?;
+        self.update_task_system_insets(object)?;
         // Before the configure, so Android connects the display with them.
         self.update_refresh_rates()?;
         self.endpoint
@@ -2075,6 +2128,9 @@ impl App {
             }
             if let Some(inset) = task.keyboard_inset.take() {
                 inset.destroy();
+            }
+            if let Some(insets) = task.system_insets.take() {
+                insets.destroy();
             }
             for (_, target) in task.targets {
                 if let Some(buffer) = target.wayland {
@@ -2964,6 +3020,26 @@ impl Dispatch<insets::DenialKeyboardInsetV1, TaskObjectId> for App {
         };
         task.keyboard_logical = height;
         if let Err(error) = state.update_task_keyboard_inset(*object) {
+            state.fail(&error);
+        }
+    }
+}
+
+impl Dispatch<insets::DenialSystemInsetsV1, TaskObjectId> for App {
+    fn event(
+        state: &mut Self,
+        _proxy: &insets::DenialSystemInsetsV1,
+        event: insets::denial_system_insets_v1::Event,
+        object: &TaskObjectId,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let insets::denial_system_insets_v1::Event::Insets { top, bottom } = event;
+        let Some(task) = state.tasks.get_mut(object) else {
+            return;
+        };
+        task.system_insets_logical = (top, bottom);
+        if let Err(error) = state.update_task_system_insets(*object) {
             state.fail(&error);
         }
     }
@@ -4246,7 +4322,7 @@ fn run() -> Result<(), PresenterError> {
         shm: Shm::bind(&globals, &qh)?,
         title_bars,
         xdg_shell,
-        insets_manager: globals.bind(&qh, 1..=2, ()).ok(),
+        insets_manager: globals.bind(&qh, 1..=3, ()).ok(),
         toplevel_icons: globals.bind(&qh, 1..=1, ()).ok(),
         frame_timeline_manager: globals.bind(&qh, 1..=4, ()).ok(),
         cpu_floors: cpu_floor::Floors::new(),

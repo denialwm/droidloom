@@ -1,5 +1,6 @@
 //! Optional declaration that Android already supplies application insets,
-//! and the on-screen keyboard's height for each Android window.
+//! the on-screen keyboard's height and the compositor's bars over each
+//! Android window.
 
 mod protocol {
     #![allow(
@@ -26,4 +27,5 @@ mod protocol {
 
 pub(super) use protocol::denial_insets_manager_v1::DenialInsetsManagerV1;
 pub(super) use protocol::denial_keyboard_inset_v1::{self, DenialKeyboardInsetV1};
+pub(super) use protocol::denial_system_insets_v1::{self, DenialSystemInsetsV1};
 wayland_client::delegate_noop!(super::App: ignore DenialInsetsManagerV1);

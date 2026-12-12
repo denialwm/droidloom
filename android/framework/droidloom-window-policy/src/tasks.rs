@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use droidloom_denial_ipc::SeqPacket;
 use droidloom_task_control::{
-    decode_response, encode_request, ControlErrorCode, ControlRequest, ControlResponse, TaskAction,
-    TaskCommand, PROTOCOL_MAJOR, PROTOCOL_MINOR,
+    ControlErrorCode, ControlRequest, ControlResponse, PROTOCOL_MAJOR, PROTOCOL_MINOR, TaskAction,
+    TaskCommand, decode_response, encode_request,
 };
 
 /// Existing privileged Composer endpoint, shared with `SurfaceFlinger`.
@@ -254,6 +254,7 @@ impl Backend {
             TaskAction::Density { dpi } => (6, u64::from(dpi), 0),
             TaskAction::KeyboardInset { height } => (8, u64::from(height), 0),
             TaskAction::TransformHint { quarter_turns } => (9, u64::from(quarter_turns), 0),
+            TaskAction::SystemInsets { top, bottom } => (10, u64::from(top), u64::from(bottom)),
             TaskAction::DisplayDensity { .. } => unreachable!("resolved above"),
         };
         Some(CommandBinding {

@@ -1,15 +1,114 @@
 From: Droidloom <droidloom@localhost>
-Subject: [PATCH] wm: always expose host system bars and keyboard in Droidloom app windows
+Subject: [PATCH] wm: expose the host's system bars and keyboard in Droidloom app windows
 
 Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
 
 Freeform policy strips system bar sources and Android apps cannot otherwise
 observe the host bars. Add per-app sources after policy and to WindowMetrics,
-without Android bar windows or control leashes. The host's on-screen keyboard
-is an IME source of the window's task, at the height the host reports for it,
-so apps lay out around it as around Android's own keyboard. The read-only
-Droidloom product marker confines this to Droidloom cells.
+without Android bar windows or control leashes, at the heights the host
+reports for the window's task: a host without bars over the window, such as a
+desktop compositor, reports none and the window gets none. The host's
+on-screen keyboard is an IME source of the window's task, at the height the
+host reports for it, so apps lay out around it as around Android's own
+keyboard. The read-only Droidloom product marker confines this to Droidloom
+cells.
 
+diff --git a/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java b/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java
+new file mode 100644
+index 000000000..8be520b6f
+--- /dev/null
++++ b/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java
+@@ -0,0 +1,88 @@
++/*
++ * Copyright (C) 2026 Droidloom
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++package com.android.server.wm;
++
++import android.graphics.Insets;
++import android.view.InsetsSource;
++import android.view.InsetsState;
++import android.view.WindowInsets.Type;
++
++/**
++ * Insets for the host's status bar, gesture navigation indicator and on-screen
++ * keyboard, independent of Android SystemUI and of any Android keyboard window.
++ * The host reports their heights for each task; where it reports none, as a
++ * desktop compositor without bars over its windows, a window has none.
++ */
++final class DroidloomSystemBarInsets {
++    private static final Object SOURCE_OWNER = new Object();
++    private static final int STATUS_ID = InsetsSource.createId(
++            SOURCE_OWNER, 0, Type.statusBars());
++    private static final int NAVIGATION_ID = InsetsSource.createId(
++            SOURCE_OWNER, 0, Type.navigationBars());
++    private static final int GESTURE_ID = InsetsSource.createId(
++            SOURCE_OWNER, 0, Type.mandatorySystemGestures());
++    // Not InsetsSource.ID_IME: that source belongs to Android's own input method
++    // window, which Droidloom's headless input method never shows. An app holds
++    // its control without a leash, and so keeps a source of that id hidden.
++    private static final int KEYBOARD_ID = InsetsSource.createId(
++            SOURCE_OWNER, 0, Type.ime());
++
++    private DroidloomSystemBarInsets() {}
++
++    /**
++     * @param bars pixels of the window's task the host's status bar covers from
++     *     its top edge and its home indicator from its bottom edge: {top, bottom}.
++     * @param keyboardHeight pixels of the window's task the host's on-screen
++     *     keyboard covers, from its bottom edge; 0 when the keyboard is hidden.
++     */
++    static InsetsState apply(InsetsState original, int[] bars, int keyboardHeight) {
++        final InsetsState state = new InsetsState(original);
++        state.removeSource(KEYBOARD_ID);
++        // WindowInsets takes a type's visibility from the last source of that type
++        // it reads, in the order of their ids, and a source made here has a
++        // different id in every boot. A stale or hidden Android source of the same
++        // type could therefore overwrite the public visibility bit. Replace host
++        // bar sources only in this app's copy, and Android's own keyboard source
++        // while the host's keyboard shows: it is hidden, as its window never is
++        // shown, and would report a keyboard of the host's height as not visible.
++        final int replaced = Type.statusBars() | Type.navigationBars()
++                | Type.mandatorySystemGestures() | (keyboardHeight > 0 ? Type.ime() : 0);
++        for (int i = state.sourceSize() - 1; i >= 0; --i) {
++            final InsetsSource source = state.sourceAt(i);
++            if ((source.getType() & replaced) != 0) {
++                state.removeSource(source.getId());
++            }
++        }
++        final int statusHeight = Math.max(0, bars[0]);
++        final int height = Math.max(0, bars[1]);
++        // Android 17's attached insets use the recipient's bounds at calculation
++        // time. This follows freeform resize/rotation and both current and maximum
++        // WindowMetrics, without tying an app's indicator to the global display.
++        if (statusHeight > 0) {
++            state.addSource(new InsetsSource(STATUS_ID, Type.statusBars())
++                    .setAttachedInsets(Insets.of(0, statusHeight, 0, 0)).setVisible(true)
++                    .setFlags(InsetsSource.FLAG_SUPPRESS_SCRIM));
++        }
++        if (height > 0) {
++            final Insets bottom = Insets.of(0, 0, 0, height);
++            state.addSource(new InsetsSource(NAVIGATION_ID, Type.navigationBars())
++                    .setAttachedInsets(bottom).setVisible(true)
++                    .setFlags(InsetsSource.FLAG_SUPPRESS_SCRIM));
++            // Android also exposes mandatory gestures through Type.systemGestures().
++            // No tappable-element inset: this represents gesture navigation.
++            state.addSource(new InsetsSource(GESTURE_ID, Type.mandatorySystemGestures())
++                    .setAttachedInsets(bottom).setVisible(true));
++        }
++        // Like the bars, attached to the recipient's bottom edge. Its window is
++        // never moved by the host: an adjustResize app shrinks above the
++        // keyboard, an adjustPan app pans its focused field into view, and an
++        // edge-to-edge app reads Type.ime().
++        if (keyboardHeight > 0) {
++            state.addSource(new InsetsSource(KEYBOARD_ID, Type.ime())
++                    .setAttachedInsets(Insets.of(0, 0, 0, keyboardHeight)).setVisible(true));
++        }
++        return state;
++    }
++}
+diff --git a/services/core/java/com/android/server/wm/InsetsPolicy.java b/services/core/java/com/android/server/wm/InsetsPolicy.java
+index 9d2e6435f..2f07b72c3 100644
 --- a/services/core/java/com/android/server/wm/InsetsPolicy.java
 +++ b/services/core/java/com/android/server/wm/InsetsPolicy.java
 @@ -44,6 +44,7 @@ import android.content.ComponentName;
@@ -33,16 +132,16 @@ Droidloom product marker confines this to Droidloom cells.
      public static final int CONTROLLABLE_TYPES = WindowInsets.Type.statusBars()
              | WindowInsets.Type.navigationBars()
              | WindowInsets.Type.ime();
-@@ -352,7 +359,20 @@ class InsetsPolicy {
+@@ -352,7 +359,26 @@ class InsetsPolicy {
          }
          state = adjustVisibilityForIme(target, state, state == originalState);
          state = mPolicy.replaceInsetsSourcesIfNeeded(state, state == originalState);
 -        return adjustInsetsForRoundedCorners(target.mToken, state, state == originalState);
 +        state = adjustInsetsForRoundedCorners(target.mToken, state, state == originalState);
 +        // Apply after freeform filtering, transient visibility and IME adjustments.
-+        // Host system bars are always present and has no Android control leash.
++        // Host system bars have no Android control leash.
 +        if (mDroidloomSystemBars && target.mActivityRecord != null) {
-+            state = DroidloomSystemBarInsets.apply(state, target.getConfiguration().densityDpi,
++            state = DroidloomSystemBarInsets.apply(state, droidloomSystemInsets(target.getTask()),
 +                    droidloomKeyboardInset(target.getTask()));
 +        }
 +        return state;
@@ -52,120 +151,32 @@ Droidloom product marker confines this to Droidloom cells.
 +    private int droidloomKeyboardInset(Task task) {
 +        final DroidloomTaskBackend tasks = mDisplayContent.mWmService.mAtmService.mDroidloomTasks;
 +        return tasks == null || task == null ? 0 : tasks.keyboardInset(task);
++    }
++
++    /** How much of the task the host's status bar and home indicator cover: {top, bottom}. */
++    private int[] droidloomSystemInsets(Task task) {
++        final DroidloomTaskBackend tasks = mDisplayContent.mWmService.mAtmService.mDroidloomTasks;
++        return tasks == null || task == null ? new int[2] : tasks.systemInsets(task);
      }
  
      @NonNull
-@@ -377,6 +397,10 @@ class InsetsPolicy {
+@@ -377,6 +403,10 @@ class InsetsPolicy {
              }
          }
          adjustInsetsForRoundedCorners(token, outInsetsState, false /* copyState */);
 +        if (mDroidloomSystemBars && token != null && token.asActivityRecord() != null) {
-+            outInsetsState.set(DroidloomSystemBarInsets.apply(
-+                    outInsetsState, token.getConfiguration().densityDpi));
++            outInsetsState.set(DroidloomSystemBarInsets.apply(outInsetsState,
++                    droidloomSystemInsets(token.asActivityRecord().getTask()), 0));
 +        }
          if (token != null && token.hasSizeCompatBounds()) {
              outInsetsState.scale(1f / token.getCompatScale());
          }
-diff --git a/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java b/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java
-new file mode 100644
---- /dev/null
-+++ b/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java
-@@ -0,0 +1,90 @@
-+/*
-+ * Copyright (C) 2026 Droidloom
-+ * SPDX-License-Identifier: GPL-3.0-or-later
-+ */
-+package com.android.server.wm;
-+
-+import android.graphics.Insets;
-+import android.util.DisplayMetrics;
-+import android.view.InsetsSource;
-+import android.view.InsetsState;
-+import android.view.WindowInsets.Type;
-+
-+/**
-+ * Insets for the host's status bar, gesture navigation indicator and on-screen
-+ * keyboard, independent of Android SystemUI and of any Android keyboard window.
-+ */
-+final class DroidloomSystemBarInsets {
-+    private static final float NAVIGATION_HEIGHT_DP = 24 * 0.7f;
-+    private static final float STATUS_HEIGHT_DP = 33.6f;
-+    private static final Object SOURCE_OWNER = new Object();
-+    private static final int STATUS_ID = InsetsSource.createId(
-+            SOURCE_OWNER, 0, Type.statusBars());
-+    private static final int NAVIGATION_ID = InsetsSource.createId(
-+            SOURCE_OWNER, 0, Type.navigationBars());
-+    private static final int GESTURE_ID = InsetsSource.createId(
-+            SOURCE_OWNER, 0, Type.mandatorySystemGestures());
-+    // Not InsetsSource.ID_IME: that source belongs to Android's own input method
-+    // window, which Droidloom's headless input method never shows. An app holds
-+    // its control without a leash, and so keeps a source of that id hidden.
-+    private static final int KEYBOARD_ID = InsetsSource.createId(
-+            SOURCE_OWNER, 0, Type.ime());
-+
-+    private DroidloomSystemBarInsets() {}
-+
-+    static InsetsState apply(InsetsState original, int densityDpi) {
-+        return apply(original, densityDpi, 0);
-+    }
-+
-+    /**
-+     * @param keyboardHeight pixels of the window's task the host's on-screen
-+     *     keyboard covers, from its bottom edge; 0 when the keyboard is hidden.
-+     */
-+    static InsetsState apply(InsetsState original, int densityDpi, int keyboardHeight) {
-+        final InsetsState state = new InsetsState(original);
-+        state.removeSource(KEYBOARD_ID);
-+        // WindowInsets takes a type's visibility from the last source of that type
-+        // it reads, in the order of their ids, and a source made here has a
-+        // different id in every boot. A stale or hidden Android source of the same
-+        // type could therefore overwrite the public visibility bit. Replace host
-+        // bar sources only in this app's copy, and Android's own keyboard source
-+        // while the host's keyboard shows: it is hidden, as its window never is
-+        // shown, and would report a keyboard of the host's height as not visible.
-+        final int replaced = Type.statusBars() | Type.navigationBars()
-+                | Type.mandatorySystemGestures() | (keyboardHeight > 0 ? Type.ime() : 0);
-+        for (int i = state.sourceSize() - 1; i >= 0; --i) {
-+            final InsetsSource source = state.sourceAt(i);
-+            if ((source.getType() & replaced) != 0) {
-+                state.removeSource(source.getId());
-+            }
-+        }
-+        final int dpi = densityDpi > 0 ? densityDpi : DisplayMetrics.DENSITY_DEFAULT;
-+        final int height = Math.max(1, Math.round(
-+                NAVIGATION_HEIGHT_DP * (dpi / (float) DisplayMetrics.DENSITY_DEFAULT)));
-+        final int statusHeight = Math.max(1, Math.round(
-+                STATUS_HEIGHT_DP * (dpi / (float) DisplayMetrics.DENSITY_DEFAULT)));
-+        final Insets bottom = Insets.of(0, 0, 0, height);
-+        // Android 17's attached insets use the recipient's bounds at calculation
-+        // time. This follows freeform resize/rotation and both current and maximum
-+        // WindowMetrics, without tying an app's indicator to the global display.
-+        state.addSource(new InsetsSource(STATUS_ID, Type.statusBars())
-+                .setAttachedInsets(Insets.of(0, statusHeight, 0, 0)).setVisible(true)
-+                .setFlags(InsetsSource.FLAG_SUPPRESS_SCRIM));
-+        state.addSource(new InsetsSource(NAVIGATION_ID, Type.navigationBars())
-+                .setAttachedInsets(bottom).setVisible(true)
-+                .setFlags(InsetsSource.FLAG_SUPPRESS_SCRIM));
-+        // Android also exposes mandatory gestures through Type.systemGestures().
-+        // No tappable-element inset: this represents gesture navigation.
-+        state.addSource(new InsetsSource(GESTURE_ID, Type.mandatorySystemGestures())
-+                .setAttachedInsets(bottom).setVisible(true));
-+        // Like the bars, attached to the recipient's bottom edge. Its window is
-+        // never moved by the host: an adjustResize app shrinks above the
-+        // keyboard, an adjustPan app pans its focused field into view, and an
-+        // edge-to-edge app reads Type.ime().
-+        if (keyboardHeight > 0) {
-+            state.addSource(new InsetsSource(KEYBOARD_ID, Type.ime())
-+                    .setAttachedInsets(Insets.of(0, 0, 0, keyboardHeight)).setVisible(true));
-+        }
-+        return state;
-+    }
-+}
 diff --git a/services/tests/wmtests/src/com/android/server/wm/DroidloomSystemBarInsetsTest.java b/services/tests/wmtests/src/com/android/server/wm/DroidloomSystemBarInsetsTest.java
 new file mode 100644
+index 000000000..1c06e3166
 --- /dev/null
 +++ b/services/tests/wmtests/src/com/android/server/wm/DroidloomSystemBarInsetsTest.java
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,221 @@
 +/*
 + * Copyright (C) 2026 Droidloom
 + * SPDX-License-Identifier: GPL-3.0-or-later
@@ -203,6 +214,10 @@ new file mode 100644
 +@SmallTest
 +@RunWith(WindowTestRunner.class)
 +public class DroidloomSystemBarInsetsTest extends WindowTestsBase {
++    // A host status bar of 34 px and home indicator of 17 px.
++    private static final int[] BARS = {34, 17};
++    private static final int[] NO_BARS = {0, 0};
++
 +    @Before
 +    public void setup() {
 +        mWm.mAnimator.ready();
@@ -230,23 +245,39 @@ new file mode 100644
 +    }
 +
 +    @Test
-+    public void densityAndRecipientBounds() {
-+        final int[] densities = {0, 160, 240, 320, 420};
-+        final int[] heights = {17, 17, 25, 34, 44};
-+        final int[] statusHeights = {34, 34, 50, 67, 88};
++    public void hostHeightsAndRecipientBounds() {
++        final int[][] bars = {{34, 17}, {84, 42}, {144, 72}};
 +        final Rect[] bounds = {
 +                new Rect(0, 0, 400, 800), new Rect(80, 40, 880, 440),
 +                new Rect(0, 0, 1440, 2560),
 +        };
-+        for (int i = 0; i < densities.length; ++i) {
++        for (int[] heights : bars) {
 +            final InsetsState state = DroidloomSystemBarInsets.apply(
-+                    new InsetsState(), densities[i]);
++                    new InsetsState(), heights, 0);
 +            for (Rect frame : bounds) {
 +                final WindowInsets insets = calculate(state, frame);
-+                assertIndicator(insets, heights[i], statusHeights[i]);
++                assertIndicator(insets, heights[1], heights[0]);
 +                assertEquals(Insets.NONE, insets.getInsets(tappableElement()));
 +            }
 +        }
++    }
++
++    @Test
++    public void noBarsWhereTheHostHasNone() {
++        final InsetsState original = new InsetsState();
++        final int navId = InsetsSource.createId(null, 0, navigationBars());
++        original.getOrCreateSource(navId, navigationBars())
++                .setFrame(0, 700, 400, 800).setVisible(true);
++        final WindowInsets insets = calculate(
++                DroidloomSystemBarInsets.apply(original, NO_BARS, 0), new Rect(0, 0, 400, 800));
++        assertEquals(Insets.NONE, insets.getInsets(WindowInsets.Type.systemBars()));
++        assertEquals(Insets.NONE, insets.getInsets(mandatorySystemGestures()));
++        assertTrue(!insets.isVisible(statusBars()));
++        assertTrue(!insets.isVisible(navigationBars()));
++        // A status bar alone, as over a window whose home indicator is elsewhere.
++        final WindowInsets top = calculate(DroidloomSystemBarInsets.apply(
++                new InsetsState(), new int[] {34, 0}, 0), new Rect(0, 0, 400, 800));
++        assertEquals(Insets.of(0, 34, 0, 0), top.getInsets(WindowInsets.Type.systemBars()));
 +    }
 +
 +    @Test
@@ -261,17 +292,17 @@ new file mode 100644
 +        original.getOrCreateSource(statusId, statusBars())
 +                .setFrame(0, 0, 400, 20).setVisible(false);
 +        final InsetsState before = new InsetsState(original, true);
-+        final InsetsState state = DroidloomSystemBarInsets.apply(original, 160);
++        final InsetsState state = DroidloomSystemBarInsets.apply(original, BARS, 0);
 +        final WindowInsets insets = calculate(state, new Rect(0, 0, 400, 800));
 +        assertIndicator(insets, 17, 34);
 +        assertEquals(300, insets.getInsets(ime()).bottom);
 +        assertEquals(before, original);
-+        assertEquals(state, DroidloomSystemBarInsets.apply(state, 160));
++        assertEquals(state, DroidloomSystemBarInsets.apply(state, BARS, 0));
 +    }
 +
 +    @Test
 +    public void hostKeyboardCoversTheBottomUntilHidden() {
-+        final InsetsState shown = DroidloomSystemBarInsets.apply(new InsetsState(), 160, 600);
++        final InsetsState shown = DroidloomSystemBarInsets.apply(new InsetsState(), BARS, 600);
 +        final Rect frame = new Rect(80, 40, 480, 840);
 +        final WindowInsets insets = calculate(shown, frame);
 +        assertTrue(insets.isVisible(ime()));
@@ -279,9 +310,9 @@ new file mode 100644
 +        assertIndicator(insets, 17, 34);
 +        assertEquals(Insets.of(0, 0, 0, 600), shown.calculateVisibleInsets(frame, frame,
 +                TYPE_APPLICATION, ACTIVITY_TYPE_STANDARD, SOFT_INPUT_ADJUST_PAN, 0, 0));
-+        final InsetsState hidden = DroidloomSystemBarInsets.apply(shown, 160, 0);
++        final InsetsState hidden = DroidloomSystemBarInsets.apply(shown, BARS, 0);
 +        assertEquals(Insets.NONE, calculate(hidden, frame).getInsets(ime()));
-+        assertEquals(DroidloomSystemBarInsets.apply(new InsetsState(), 160), hidden);
++        assertEquals(DroidloomSystemBarInsets.apply(new InsetsState(), BARS, 0), hidden);
 +    }
 +
 +    @Test
@@ -291,7 +322,7 @@ new file mode 100644
 +        final InsetsState android = new InsetsState();
 +        android.getOrCreateSource(InsetsSource.ID_IME, ime()).setVisible(false);
 +        final Rect frame = new Rect(0, 0, 400, 800);
-+        final InsetsState shown = DroidloomSystemBarInsets.apply(android, 160, 600);
++        final InsetsState shown = DroidloomSystemBarInsets.apply(android, BARS, 600);
 +        // The only keyboard source, whatever id this boot gave the host's.
 +        int keyboards = 0;
 +        for (int i = 0; i < shown.sourceSize(); ++i) {
@@ -303,7 +334,7 @@ new file mode 100644
 +        assertTrue(insets.isVisible(ime()));
 +        assertEquals(Insets.of(0, 0, 0, 600), insets.getInsets(ime()));
 +        // Hidden again, the window has Android's source back from its own state.
-+        final InsetsState hidden = DroidloomSystemBarInsets.apply(android, 160, 0);
++        final InsetsState hidden = DroidloomSystemBarInsets.apply(android, BARS, 0);
 +        assertEquals(android.peekSource(InsetsSource.ID_IME),
 +                hidden.peekSource(InsetsSource.ID_IME));
 +        assertEquals(Insets.NONE, calculate(hidden, frame).getInsets(ime()));
@@ -312,7 +343,7 @@ new file mode 100644
 +
 +    @Test
 +    public void subWindowOnlyReceivesOverlappingBars() {
-+        final InsetsState state = DroidloomSystemBarInsets.apply(new InsetsState(), 160);
++        final InsetsState state = DroidloomSystemBarInsets.apply(new InsetsState(), BARS, 0);
 +        final WindowInsets insets = state.calculateInsets(new Rect(100, 100, 300, 300),
 +                new Rect(0, 0, 400, 800), null, false, SOFT_INPUT_ADJUST_NOTHING,
 +                0, 0, TYPE_APPLICATION, ACTIVITY_TYPE_STANDARD, null);
@@ -330,16 +361,16 @@ new file mode 100644
 +                .setDisplay(mDisplayContent).build();
 +        app.getTask().setBounds(new Rect(40, 60, 440, 860));
 +        app.setRequestedVisibleTypes(0); // An immersive app hiding all bars.
-+        final int dpi = app.getConfiguration().densityDpi;
-+        final int height = Math.round(16.8f * ((dpi > 0 ? dpi : 160) / 160f));
-+        final int statusHeight = Math.round(33.6f * ((dpi > 0 ? dpi : 160) / 160f));
++        // No host has reported bars over the task: the window has none, in its
++        // state and in its metrics alike.
 +        final InsetsState state = app.getInsetsState();
-+        assertIndicator(calculate(state, app.getBounds()), height, statusHeight);
++        assertEquals(Insets.NONE, calculate(state, app.getBounds())
++                .getInsets(WindowInsets.Type.systemBars()));
 +
 +        final InsetsState metrics = new InsetsState();
 +        policy.getInsetsForWindowMetrics(app.mToken, metrics);
-+        assertIndicator(calculate(metrics, app.getBounds()), height, statusHeight);
-+        assertIndicator(calculate(metrics, new Rect(0, 0, 1440, 2560)), height, statusHeight);
++        assertEquals(Insets.NONE, calculate(metrics, new Rect(0, 0, 1440, 2560))
++                .getInsets(WindowInsets.Type.systemBars()));
 +        // Synthetic sources have no surface and never grant hide/show control.
 +        for (int i = 0; i < state.sourceSize(); ++i) {
 +            final InsetsSource source = state.sourceAt(i);

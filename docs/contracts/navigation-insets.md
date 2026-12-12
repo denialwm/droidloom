@@ -18,18 +18,32 @@ and are not a substitute for these APIs.
 
 Droidloom launches ordinary applications in Android freeform tasks. The pinned
 Android 17 `InsetsPolicy.enforceInsetsPolicyForTarget()` removes navigation
-sources from floating windows. Droidloom's existing `DenialMessage::Insets`
-transport is also not applied to Android. Setting a navigation resource or
-adding a task-local source alone therefore cannot fulfil this contract.
+sources from floating windows. Setting a navigation resource or adding a
+task-local source alone therefore cannot fulfil this contract.
+
+## Where the heights come from
+
+Only the host knows whether its own bars cover a window. Denial's
+`denial-insets-v1` version 3 reports them per window through
+`denial_system_insets_v1`: 48 logical pixels of status bar and 24 of home
+indicator on a phone in the mobile presentation, zero on a desk, in the
+desktop layout and for a full-screen window. The presenter binds it, turns
+the logical heights into the task's buffer pixels at its applied scale and
+sends them as `DenialMessage::Insets` whenever they change, before the
+task's configure. The composer service passes them on as task command 10
+(`TaskAction::SystemInsets`), and the task backend keeps them per task. A
+task the host has not told yet takes the last heights the host gave any task,
+which its window most likely gets too, so its first layout already has them.
+
+A compositor without the protocol, and every desktop compositor, reports
+nothing: Android then gives app windows no status or navigation bar insets,
+and apps use the whole window.
 
 `android/framework/0001-droidloom-bottom-navigation-insets.patch` makes Android
-report a visible **33.6 dp top status bar and 16.8 dp bottom navigation indicator**
-to app windows: 84 px at the top and 42 px at the bottom at 400 dpi.
-It uses
-the existing `ro.vendor.droidloom.surfaceflinger_tasks=true` product marker,
-already set by both Droidloom products, to preserve upstream behaviour outside
-Droidloom. Density comes from each recipient's configuration, with mdpi as the
-fallback for an undefined density.
+report a visible top status bar and bottom navigation indicator of the task's
+heights to app windows, and none for a height of zero. It uses the existing
+`ro.vendor.droidloom.surfaceflinger_tasks=true` product marker, already set
+by both Droidloom products, to preserve upstream behaviour outside Droidloom.
 
 The patch inserts status, navigation and mandatory-gesture sources after freeform,
 transient-bar and keyboard policy, and also into activity `WindowMetrics`.
@@ -53,8 +67,7 @@ handling gestures remain host responsibilities.
 
 The app may consume or ignore its delivered insets. A dialog that does not
 overlap a host edge correctly receives zero overlap for that edge, even though
-bar visibility remains true. The heights are a fixed Droidloom policy;
-the host-provided `DenialMessage::Insets` values remain separate future work.
+bar visibility remains true.
 
 Inset reporting and task surface geometry must stay consistent. The input bridge
 uses Android's privileged `ActivityTaskManager.resizeTask` API after checking
@@ -120,14 +133,16 @@ authorized installation; rebuilding alone does not change a running cell.
 
 The patch adds `WmTests:DroidloomSystemBarInsetsTest`. Run that target from a
 framework-capable Android build with the patch applied. It checks actual
-WindowInsets calculations, density, moved/resized/maximum bounds, replacement
+WindowInsets calculations, host heights and their absence, moved/resized/maximum
+bounds, replacement
 of hidden status/navigation sources, preservation of IME sources, the host
 keyboard's visibility beside Android's hidden keyboard source, idempotence,
 freeform immersive windows, metrics, lack of hide/show control, and confinement
 to Droidloom app windows.
 
 For runtime validation, inspect `getRootWindowInsets()` and both window-metrics
-APIs before/after `hide(systemBars())`, keyboard show/hide, task resizing,
-rotation and a density change. At 160/240/320/420 dpi, expect 17/25/34/44 px
-at the bottom edge. The 33.6 dp status bar rounds to 34/50/67/88 px at the top
-edge. Both `isVisible(statusBars())` and `isVisible(navigationBars())` stay true.
+APIs before/after `hide(systemBars())`, keyboard show/hide, task resizing and
+rotation. On a Denial phone at output scale 3, expect 144 px at the top and
+72 px at the bottom, with `isVisible(statusBars())` and
+`isVisible(navigationBars())` true. On a desk, in Denial's desktop layout and
+under any other compositor, expect no status or navigation bar insets.
