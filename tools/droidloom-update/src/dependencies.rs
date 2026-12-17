@@ -29,6 +29,8 @@ pub fn ensure() -> Result<()> {
         ("getfattr", "attr"),
         ("dump.erofs", "erofs-utils"),
         ("mkfs.ext4", "e2fsprogs"),
+        ("e2fsck", "e2fsprogs"),
+        ("resize2fs", "e2fsprogs"),
         ("pkexec", "polkit"),
         ("ip", "iproute2"),
         ("nft", "nftables"),

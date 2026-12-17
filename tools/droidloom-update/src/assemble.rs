@@ -568,16 +568,21 @@ pub fn assemble_artifacts(
         )?;
     }
     let vendor = product.join("vendor.img");
+    let vendor_raw = images.join("vendor.raw.img");
     let mut magic = [0; 4];
     use std::io::Read;
     fs::File::open(&vendor)?.read_exact(&mut magic)?;
     if magic == [0x3a, 0xff, 0x26, 0xed] {
-        run(Command::new("simg2img")
-            .arg(&vendor)
-            .arg(images.join("vendor.raw.img")))?;
+        run(Command::new("simg2img").arg(&vendor).arg(&vendor_raw))?;
     } else {
-        copy(&vendor, &images.join("vendor.raw.img"))?;
+        copy(&vendor, &vendor_raw)?;
     }
+    // The build sizes the vendor partition at 1 GiB around well under 100 MiB
+    // of files. The cell mounts it read-only, so the free space only takes
+    // disk on hosts whose file system stores the zeros. Shrink the file system
+    // to its contents; resize2fs truncates the file with it.
+    run(Command::new("e2fsck").args(["-f", "-n"]).arg(&vendor_raw))?;
+    run(Command::new("resize2fs").arg("-M").arg(&vendor_raw))?;
     for name in [
         "system/droidloomd.service",
         "user/droidloom.service",
