@@ -2028,6 +2028,7 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
         "notifications",
         "media",
         "links",
+        "push",
         "audio",
         "gpu",
         "haptics",

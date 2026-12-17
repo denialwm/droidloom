@@ -25,6 +25,7 @@ mod links;
 mod media;
 mod notifications;
 mod presentation;
+mod push;
 mod presentation_audit;
 mod readiness;
 mod resize;
@@ -4236,9 +4237,11 @@ fn run() -> Result<(), PresenterError> {
         host_grants.clone(),
     );
     let media = media::Bridge::start(socket_path.with_file_name("media.sock"));
+    let push = push::Bridge::start(socket_path.with_file_name("push.sock"));
     droidloom_cpu_placement::current(droidloom_cpu_placement::Role::Graphics);
     let _notifications = notifications?;
     let _media = media?;
+    let _push = push?;
 
     let render_file = OpenOptions::new()
         .read(true)

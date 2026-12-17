@@ -515,4 +515,13 @@ JSON, whole player records up to 1 MiB with artwork only when metadata
 changed, and removals by player ID. The presenter answers with commands by
 player ID and drops every player when the connection ends. Web links for the
 host's browser use host channel 7, `%t/droidloom/links.sock`: one connection from
-SystemUI per link, UTF-8 until its end, `http` and `https` only.
+SystemUI per link, UTF-8 until its end, `http` and `https` only. Push ABI 1
+binds SystemUI and presenter over host channel 8, `%t/droidloom/push.sock`
+bound at `/dev/socket/droidloom-framework-host/push`: big-endian u32-framed
+JSON up to 64 KiB. SystemUI is the Android UnifiedPush distributor (its
+receiver and the `unifiedpush://link` activity) and sends `register` and
+`unregister` by token; the presenter owns `org.droidloom.UnifiedPush` on the
+session bus as a UnifiedPush `Connector2`, registers with the session's
+`org.unifiedpush.Distributor.*` (Phonewave's first) and answers with
+`new_endpoint`, `register_failed`, `message` (hex payload) and
+`unregistered`. A token belongs to the package that registered it.

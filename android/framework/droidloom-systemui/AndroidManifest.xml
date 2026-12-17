@@ -48,5 +48,25 @@
                 <data android:scheme="https" />
             </intent-filter>
         </activity>
+        <!-- UnifiedPush distributor receiver and deep link bridged to the host session. -->
+        <receiver android:name=".push.UnifiedPushReceiver" android:label="Phonewave Push"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.distributor.REGISTER" />
+                <action android:name="org.unifiedpush.android.distributor.UNREGISTER" />
+                <action android:name="org.unifiedpush.android.distributor.MESSAGE_ACK" />
+                <action android:name="org.unifiedpush.android.distributor.feature.BYTES_MESSAGE" />
+                <action android:name="org.unifiedpush.android.distributor.feature.ANDROID_MESSAGE_ACK" />
+            </intent-filter>
+        </receiver>
+        <activity android:name=".push.UnifiedPushLinkActivity" android:label="Phonewave Push"
+            android:exported="true" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="unifiedpush" android:host="link" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

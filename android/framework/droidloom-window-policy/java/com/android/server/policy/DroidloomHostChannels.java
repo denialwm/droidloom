@@ -89,6 +89,7 @@ final class DroidloomHostChannels {
                 else if (channel == 5 && uid == systemui) name = "brightness";
                 else if (channel == 6 && uid == systemui) name = "media";
                 else if (channel == 7 && uid == systemui) name = "links";
+                else if (channel == 8 && uid == systemui) name = "push";
                 else continue;
                 String path = "/dev/socket/droidloom-framework-host/" + name;
                 // The device brokers keep record boundaries; the presenter streams.

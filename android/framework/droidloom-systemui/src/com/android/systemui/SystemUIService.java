@@ -22,6 +22,7 @@ public class SystemUIService extends Service {
     private com.android.systemui.links.HostBrowser browser;
     private com.android.systemui.levels.HostVolume volume;
     private com.android.systemui.levels.HostBrightness brightness;
+    private com.android.systemui.push.UnifiedPushBridge push;
     @Override public void onCreate() {
         super.onCreate();
         if (UserHandle.myUserId() != 0) return;
@@ -48,6 +49,8 @@ public class SystemUIService extends Service {
         volume.start();
         brightness = new com.android.systemui.levels.HostBrightness(this);
         brightness.start();
+        push = new com.android.systemui.push.UnifiedPushBridge(this);
+        push.start();
         Log.i("DroidloomSystemUI", "DROIDLOOM_SYSTEMUI_ABI=1; status bar registered; no windows");
     }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -61,6 +64,7 @@ public class SystemUIService extends Service {
         if (browser != null) browser.close();
         if (volume != null) volume.close();
         if (brightness != null) brightness.close();
+        if (push != null) push.close();
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -73,5 +77,6 @@ public class SystemUIService extends Service {
         if (media != null) media.dump(out);
         if (volume != null) volume.dump(out);
         if (brightness != null) brightness.dump(out);
+        if (push != null) push.dump(out);
     }
 }
