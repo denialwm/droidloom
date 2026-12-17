@@ -1,5 +1,6 @@
-//! Whole Android storage as one file: a zstd-compressed tar of `data_dir`
-//! whose first member lists every entry. A restore unpacks beside the live
+//! Whole Android storage as one file: a zstd-compressed tar of `data_dir`,
+//! without what apps keep in their cache folders, whose first member lists
+//! every entry. A restore unpacks beside the live
 //! storage, checks each entry against that list and only then swaps it in;
 //! the replaced storage stays on disk.
 
@@ -143,10 +144,26 @@ fn sha256(path: &Path) -> Result<String> {
     }
 }
 
+/// An app's `cache` directory (`/data/data/PACKAGE/cache`, or
+/// `/data/user[_de]/USER/PACKAGE/cache`): Android clears these itself when
+/// storage runs low, so apps already expect to lose them. Compiled code
+/// (dalvik-cache, oat, code_cache) is not one: rebuilding it slows the first
+/// start and makes games compile their shaders again.
+fn app_cache(relative: &Path) -> bool {
+    let parts: Vec<_> = relative.iter().collect();
+    match parts.as_slice() {
+        [data, apps, _, cache] => *data == "data" && *apps == "data" && *cache == "cache",
+        [data, user, _, _, cache] => {
+            *data == "data" && (*user == "user" || *user == "user_de") && *cache == "cache"
+        }
+        _ => false,
+    }
+}
+
 /// The password file, where there is one, and every entry below `root`'s data
 /// and metadata directories, in path order. Without the password Android
 /// cannot unlock the storage. Sockets are left out: Android makes them again
-/// at start.
+/// at start. App cache directories are kept empty.
 fn walk(root: &Path) -> Result<Vec<Entry>> {
     let device = fs::symlink_metadata(root)?.dev();
     let mut entries = Vec::new();
@@ -181,7 +198,9 @@ fn walk(root: &Path) -> Result<Vec<Entry>> {
             target: None,
             xattrs: xattrs(&path)?,
         };
-        if file_type.is_dir() {
+        if file_type.is_dir() && app_cache(&relative) {
+            // The directory itself, with its owner and labels, but empty.
+        } else if file_type.is_dir() {
             let mut children = fs::read_dir(&path)?
                 .map(|child| child.map(|child| relative.join(child.file_name())))
                 .collect::<io::Result<Vec<_>>>()?;
@@ -498,6 +517,48 @@ mod tests {
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
         assert_eq!(entries[3].target.as_deref(), Some("file"));
+    }
+
+    #[test]
+    fn walk_keeps_app_cache_directories_empty() {
+        let root = tempfile::tempdir().unwrap();
+        for name in host_storage::DIRECTORIES {
+            fs::create_dir(root.path().join(name)).unwrap();
+        }
+        for directory in [
+            "data/data/app/cache",
+            "data/data/app/code_cache",
+            "data/user_de/0/app/cache",
+            "data/user/10/app/cache",
+            "data/dalvik-cache",
+        ] {
+            fs::create_dir_all(root.path().join(directory)).unwrap();
+            fs::write(root.path().join(directory).join("file"), b"abc").unwrap();
+        }
+        let entries = walk(root.path()).unwrap();
+        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "data",
+                "data/dalvik-cache",
+                "data/dalvik-cache/file",
+                "data/data",
+                "data/data/app",
+                "data/data/app/cache",
+                "data/data/app/code_cache",
+                "data/data/app/code_cache/file",
+                "data/user",
+                "data/user/10",
+                "data/user/10/app",
+                "data/user/10/app/cache",
+                "data/user_de",
+                "data/user_de/0",
+                "data/user_de/0/app",
+                "data/user_de/0/app/cache",
+                "metadata",
+            ]
+        );
     }
 
     #[test]

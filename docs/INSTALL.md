@@ -483,7 +483,8 @@ sudo droidloomctl restore ~/android-backup.tar.zst
 
 A backup holds all of Android's storage: apps, their data, accounts and the
 emulated storage. It leaves out the host folders shared into Android, which are
-ordinary files in your home. Android stops while the backup is written and
+ordinary files in your home, and what apps keep in their `cache` folders,
+which Android itself clears when storage runs low. Android stops while the backup is written and
 starts again after. The file is a zstd-compressed tar whose first member lists
 every entry with its owner, permissions, ACLs, extended attributes and SHA-256.
 `backup` never overwrites an existing file; `-` writes to standard output, so
