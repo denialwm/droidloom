@@ -51,18 +51,22 @@ The script adds
 --needed droidloom-runtime droidloom-image` (with `droidloom-gapps` for
 `--gapps`), with pacman's normal confirmation. This performs a full system upgrade to avoid partial Arch upgrades.
 Run the same script again to update, or use your normal `sudo pacman -Syu`.
-The initial repository publishes **unsigned packages over HTTPS**; `SigLevel =
-Never` applies only to `[droidloom]`. Other repositories keep their signing policy.
-Pages serves the package database; GitHub Releases serves the package archives.
+The repository is signed with the same key as the Ubuntu, Debian and Fedora
+ones (`AE4108FA5E91E26BE0EE331E0F5B3AD16E023091`): the script adds it to pacman's
+keyring with `pacman-key --add` and `--lsign-key`, and `SigLevel = Required`
+checks the database and every package. Running the script again moves a
+configuration from before signing over. Pages serves the package database; GitHub Releases serves the package archives.
 On Arch Linux ARM (aarch64) the same script points pacman at the aarch64
 repository.
 
-To add the repository by hand instead, put this at the end of `/etc/pacman.conf`,
-then run `sudo pacman -Syu droidloom-runtime droidloom-image`:
+To add the repository by hand instead, add the key that `install.sh` carries
+(`sudo pacman-key --add KEYFILE`, then `sudo pacman-key --lsign-key
+AE4108FA5E91E26BE0EE331E0F5B3AD16E023091`), put this at the end of
+`/etc/pacman.conf`, then run `sudo pacman -Syu droidloom-runtime droidloom-image`:
 
 ```ini
 [droidloom]
-SigLevel = Never
+SigLevel = Required
 Server = https://denialwm.github.io/droidloom/$arch
 CacheServer = https://github.com/denialwm/droidloom/releases/download/packages
 ```

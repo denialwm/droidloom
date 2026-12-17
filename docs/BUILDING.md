@@ -176,8 +176,9 @@ This writes `dist/pages`. `ship publish` uploads to GitHub and is normally run
 only by Actions with its scoped token. Pages stores only metadata and the
 installer because Android packages approach its 1 GB site limit. Pacman's
 `CacheServer` fetches the archives from Releases without requesting databases
-there. Packages are currently unsigned; see [INSTALL.md](INSTALL.md) for the
-repository's explicit signing policy.
+there. The `publish` job, which alone holds the signing key, signs each
+database and puts a detached signature beside every package the databases
+list, once; see [INSTALL.md](INSTALL.md) for how hosts trust the key.
 
 A full x86_64 build also packs Teto beside the packages:
 `teto-<commit>-android<release>-<build>-x86_64.tar.zst`, the translator, its

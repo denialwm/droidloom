@@ -83,7 +83,8 @@ jobs:
   publish:
     needs: ship
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The first signed release also signs the base and Google apps packages.
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: write
@@ -97,7 +98,7 @@ jobs:
         with:
           name: site
           path: site
-      - name: Sign the APT and DNF indexes
+      - name: Sign the pacman, APT and DNF repositories
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
@@ -105,7 +106,7 @@ jobs:
         run: |
           cd site
           if [ -z "$SIGNING_KEY" ]; then
-            echo '::warning::No signing key: left out Ubuntu, Debian and Fedora.'
+            echo '::warning::No signing key: left out Ubuntu, Debian and Fedora, and the pacman signatures.'
             rm -r apt rpm
             exit
           fi
@@ -116,7 +117,26 @@ jobs:
           }
           sign --clearsign --output apt/InRelease apt/Release
           sign --armor --detach-sign rpm/x86_64/repodata/repomd.xml
-          rm -r "$GNUPGHOME"
+          # pacman: every package a database lists gets a detached signature
+          # beside it in the release, once, after its bytes match the
+          # database's checksum; then each database is signed.
+          incoming=$(mktemp -d)
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/packages" -q .id)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release/assets" -q '.[].name' > "$incoming/published"
+          for architecture in x86_64 aarch64; do
+            tar -xzOf "$architecture/droidloom.db" --wildcards '*/desc' |
+              awk '/^%FILENAME%$/ { getline; name = $0 } /^%SHA256SUM%$/ { getline; print name, $0 }' |
+              while read -r name sum; do
+                if grep -qxF "$name.sig" "$incoming/published"; then continue; fi
+                gh release download packages --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$incoming"
+                echo "$sum  $incoming/$name" | sha256sum --check --quiet
+                sign --detach-sign --output "$incoming/$name.sig" "$incoming/$name"
+                gh release upload packages "$incoming/$name.sig" --clobber --repo "$GITHUB_REPOSITORY"
+                rm "$incoming/$name" "$incoming/$name.sig"
+              done
+            sign --detach-sign --output "$architecture/droidloom.db.sig" "$architecture/droidloom.db"
+          done
+          rm -r "$GNUPGHOME" "$incoming"
           gh release upload packages apt/Packages apt/InRelease --clobber --repo "$GITHUB_REPOSITORY"
           rm -r apt
       - uses: actions/configure-pages@v5

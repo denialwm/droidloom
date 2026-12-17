@@ -25,13 +25,20 @@ as_root() {
 }
 
 repository=$(mktemp)
-trap 'rm -f "$repository" "$repository.key"' EXIT HUP INT TERM
+trap 'rm -f "$repository" "$repository.key" "$repository.unsigned"' EXIT HUP INT TERM
 releases=https://github.com/denialwm/droidloom/releases/download/packages
 
 pacman_install() {
 config=/etc/pacman.conf
 include=/etc/pacman.d/droidloom.conf
 cat > "$repository" <<REPO
+[droidloom]
+SigLevel = Required
+Server = https://denialwm.github.io/droidloom/$machine
+CacheServer = $releases
+REPO
+# What this installer wrote before the repository was signed: replaced.
+cat > "$repository.unsigned" <<REPO
 [droidloom]
 # Droidloom currently publishes unsigned packages over HTTPS.
 SigLevel = Never
@@ -41,15 +48,19 @@ REPO
 
 # Refuse conflicting manual configurations instead of creating duplicate repos.
 if pacman-conf --repo-list | grep -qx droidloom; then
-  if ! [ -f "$include" ] || [ "$(cat "$repository")" != "$(cat "$include")" ] ||
-     ! grep -qxF "Include = $include" "$config"; then
+  if ! [ -f "$include" ] || ! grep -qxF "Include = $include" "$config" ||
+     { [ "$(cat "$repository")" != "$(cat "$include")" ] &&
+       [ "$(cat "$repository.unsigned")" != "$(cat "$include")" ]; }; then
     echo 'An existing Droidloom repository differs. Review /etc/pacman.conf and /etc/pacman.d/droidloom.conf first.' >&2
     exit 1
   fi
 fi
-printf '%s\n' 'This adds the Droidloom repository (unsigned packages over HTTPS).' \
+printf '%s\n' 'This adds the signed Droidloom repository and the key that signs it to pacman.' \
   'Administrator access is needed to write pacman configuration and install packages.' \
   'Pacman will ask before a full system upgrade and installation of Droidloom.'
+key_file
+as_root pacman-key --add "$repository.key"
+as_root pacman-key --lsign-key "$fingerprint"
 as_root install -m 644 "$repository" "$include"
 if ! grep -qxF "Include = $include" "$config"; then
   as_root cp -p "$config" "$config.droidloom.bak"
@@ -60,8 +71,9 @@ fi
 as_root pacman -Syu --needed $packages
 }
 
-# The key that signs the APT and DNF repositories.
-write_key() {
+# The key that signs the pacman, APT and DNF repositories.
+fingerprint=AE4108FA5E91E26BE0EE331E0F5B3AD16E023091
+key_file() {
   cat > "$repository.key" <<'KEY'
 -----BEGIN PGP PUBLIC KEY BLOCK-----
 
@@ -80,6 +92,9 @@ PO4RsuVQrxy+hwD8Duuz1jmsxl9P3UiX4RoleJHcjQi+2iszd/Sog1pslwU=
 =gCe+
 -----END PGP PUBLIC KEY BLOCK-----
 KEY
+}
+write_key() {
+  key_file
   as_root install -D -m 644 "$repository.key" "$1"
 }
 

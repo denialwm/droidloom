@@ -174,10 +174,9 @@ droidloomctl start
    and installs Droidloom with Google apps: Play Store, Play services and Google
    Services Framework. Leave out `--gapps` for Droidloom alone. It asks for
    administrator access and keeps your package manager's confirmation; on Arch
-   that is a full system upgrade. The repositories for Ubuntu, Debian and Fedora
-   are signed; Arch's packages are currently unsigned over HTTPS, a policy scoped
-   to the Droidloom repository. Updates, Google apps included, arrive with your
-   normal system updates.
+   that is a full system upgrade. The repositories for Arch, Ubuntu, Debian and
+   Fedora are signed with the same key. Updates, Google apps included, arrive
+   with your normal system updates.
 2. Already installed without Google apps? Install the `droidloom-gapps` package.
    They turn on by themselves if Android has never started yet; otherwise
    they need fresh Android storage
