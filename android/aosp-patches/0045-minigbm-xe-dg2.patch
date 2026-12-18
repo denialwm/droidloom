@@ -1,0 +1,83 @@
+diff --git a/intel_defines.h b/intel_defines.h
+index e6cdaa7..16a7fe0 100644
+--- a/intel_defines.h
++++ b/intel_defines.h
+@@ -41,6 +41,13 @@ static const uint64_t gen12_modifier_order[] = {
+ 	DRM_FORMAT_MOD_LINEAR,
+ };
+ 
++/* Xe-HPG (DG2, ATS-M) has Tile4 and no Y tiling. */
++static const uint64_t xe_hpg_modifier_order[] = {
++	I915_FORMAT_MOD_4_TILED,
++	I915_FORMAT_MOD_X_TILED,
++	DRM_FORMAT_MOD_LINEAR,
++};
++
+ static const uint64_t xe_lpdp_modifier_order[] = {
+ 	/* TODO(ryanneph): I915_FORMAT_MOD_4_TILED_MTL_RC_CCS, */
+ 	I915_FORMAT_MOD_4_TILED,
+@@ -79,3 +86,9 @@ const uint16_t lnl_ids[] = {
+ 
+ const uint16_t ptl_ids[] = { 0xB080, 0xB081, 0xB082, 0xB083, 0xB08F,
+ 			     0xB090, 0xB0A0, 0xB0B0, 0xFD80, 0xFD81 };
++
++/* DG2 (Arc Alchemist) and ATS-M, as the kernel's INTEL_DG2_IDS and INTEL_ATS_M_IDS. */
++const uint16_t dg2_ids[] = { 0x5690, 0x5691, 0x5692, 0x5693, 0x5694, 0x5695, 0x5696, 0x5697,
++			     0x56A0, 0x56A1, 0x56A2, 0x56A3, 0x56A4, 0x56A5, 0x56A6, 0x56B0,
++			     0x56B1, 0x56B2, 0x56B3, 0x56BA, 0x56BB, 0x56BC, 0x56BD, 0x56BE,
++			     0x56BF, 0x56C0, 0x56C1, 0x56C2 };
+diff --git a/xe.c b/xe.c
+index 03c019a..9f3f55b 100644
+--- a/xe.c
++++ b/xe.c
+@@ -31,6 +31,8 @@ struct xe_device {
+ 	uint32_t graphics_version;
+ 	int device_id;
+ 	bool is_xelpd;
++	/* Xe-HPG: Tile4 like Meteor Lake, without its newer compression. */
++	bool is_dg2;
+ 	/*TODO : cleanup is_mtl_or_newer to avoid adding variables for every new platforms */
+ 	bool is_mtl_or_newer;
+ 	int32_t has_hw_protection;
+@@ -53,6 +55,7 @@ static void xe_info_from_device_id(struct xe_device *xe)
+ 	unsigned i;
+ 	xe->graphics_version = 0;
+ 	xe->is_xelpd = false;
++	xe->is_dg2 = false;
+ 	xe->is_mtl_or_newer = false;
+ 
+ 	/* search lists from most-->least specific */
+@@ -96,6 +99,14 @@ static void xe_info_from_device_id(struct xe_device *xe)
+ 		}
+ 	}
+ 
++	for (i = 0; i < ARRAY_SIZE(dg2_ids); i++) {
++		if (dg2_ids[i] == xe->device_id) {
++			xe->graphics_version = 12;
++			xe->is_dg2 = true;
++			return;
++		}
++	}
++
+ 	/* Gen 12 */
+ 	for (i = 0; i < ARRAY_SIZE(gen12_ids); i++) {
+ 		if (gen12_ids[i] == xe->device_id) {
+@@ -110,6 +121,9 @@ static void xe_get_modifier_order(struct xe_device *xe)
+ 	if (xe->is_mtl_or_newer) {
+ 		xe->modifier.order = xe_lpdp_modifier_order;
+ 		xe->modifier.count = ARRAY_SIZE(xe_lpdp_modifier_order);
++	} else if (xe->is_dg2) {
++		xe->modifier.order = xe_hpg_modifier_order;
++		xe->modifier.count = ARRAY_SIZE(xe_hpg_modifier_order);
+ 	} else if (xe->is_xelpd) {
+ 		xe->modifier.order = gen12_modifier_order;
+ 		xe->modifier.count = ARRAY_SIZE(gen12_modifier_order);
+@@ -217,7 +231,7 @@ static int xe_add_combinations(struct driver *drv)
+ 				    (xe->graphics_version >= 11 ? BO_USE_SCANOUT : 0) |
+ 				    render_not_linear;
+ 
+-	if (xe->is_mtl_or_newer) {
++	if (xe->is_mtl_or_newer || xe->is_dg2) {
+ 		struct format_metadata metadata_4_tiled = { .tiling = XE_TILING_4,
+ 							    .priority = 3,
+ 							    .modifier = I915_FORMAT_MOD_4_TILED };

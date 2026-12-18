@@ -469,6 +469,10 @@ const PATCHES: &[(&str, &str)] = &[
         "android/aosp-patches/0043-minigbm-msm-cached-coherent.patch",
     ),
     (
+        "external/minigbm",
+        "android/aosp-patches/0045-minigbm-xe-dg2.patch",
+    ),
+    (
         "system/vold",
         "android/aosp-patches/0008-vold-preserve-shared-storage-submounts.patch",
     ),
