@@ -257,6 +257,11 @@ pub enum ControlRequest {
         /// Dark when true, light otherwise.
         night: bool,
     },
+    /// Sync the host's sRGB accent color (`0xRRGGBB`) into Android's Material You palette.
+    SetAccentColor {
+        /// 24-bit sRGB color (`0x000000..=0xFFFFFF`).
+        srgb: u32,
+    },
     /// Read the OpenGL driver games start with.
     GamesDriver,
     /// Keep an OpenGL driver for games; each takes it when it next starts.
@@ -680,6 +685,7 @@ impl Daemon {
             ControlRequest::Display => self.display(peer_uid),
             ControlRequest::SetDpi { spec, dpi } => self.set_dpi(peer_uid, &spec, dpi),
             ControlRequest::SetNightMode { night } => self.set_night_mode(peer_uid, night),
+            ControlRequest::SetAccentColor { srgb } => self.set_accent_color(peer_uid, srgb),
             ControlRequest::GamesDriver => self.games_driver(peer_uid),
             ControlRequest::SetGamesDriver { driver } => self.set_games_driver(peer_uid, driver),
             ControlRequest::Stats => self.stats(peer_uid),
@@ -1434,6 +1440,23 @@ impl Daemon {
         } else {
             "Android night mode is off"
         }))
+    }
+
+    fn set_accent_color(&self, peer_uid: u32, srgb: u32) -> Result<ControlResponse, ControlError> {
+        if srgb > 0x00FF_FFFF {
+            return Err(ControlError::Invalid(
+                "accent color must be a 24-bit sRGB value".into(),
+            ));
+        }
+        let active = self.require_active_cell(peer_uid, None)?;
+        let init = active.ready_init(&self.progress)?;
+        let reply = framework_control::framework_request(
+            init,
+            framework_wire::ACCENT_COLOR,
+            &self.progress,
+            &serde_json::json!({ "user": 0, "srgb": srgb }),
+        )?;
+        Ok(self.success(format!("Android accent color updated ({reply})")))
     }
 
     fn games_driver(&self, peer_uid: u32) -> Result<ControlResponse, ControlError> {

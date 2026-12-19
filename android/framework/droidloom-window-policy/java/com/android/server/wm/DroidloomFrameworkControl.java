@@ -16,6 +16,7 @@ import android.provider.Settings;
 import android.util.Slog;
 import com.android.internal.widget.LockPatternUtils;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -197,6 +198,33 @@ public final class DroidloomFrameworkControl {
             case 11: return DroidloomCredential.answer(service.mContext, request.getLong("id"),
                     request.getBoolean("confirmed"));
             case 12: return DroidloomCredential.chosen(request.getLong("id"));
+            case 13: {
+                int srgb = request.getInt("srgb");
+                if (srgb < 0 || srgb > 0xFFFFFF) {
+                    throw new IllegalArgumentException("Invalid sRGB accent color");
+                }
+                String hex = String.format(Locale.ROOT, "%06X", srgb);
+                JSONObject overlay;
+                String existing = Settings.Secure.getStringForUser(
+                        service.mContext.getContentResolver(),
+                        Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES, 0);
+                try {
+                    overlay = existing == null || existing.isEmpty()
+                            ? new JSONObject() : new JSONObject(existing);
+                } catch (Exception ignored) {
+                    overlay = new JSONObject();
+                }
+                overlay.put("android.theme.customization.color_source", "preset");
+                overlay.put("android.theme.customization.system_palette", hex);
+                overlay.put("android.theme.customization.accent_color", hex);
+                overlay.put("android.theme.customization.theme_style", "TONAL_SPOT");
+                overlay.put("_applied_timestamp", System.currentTimeMillis());
+                Settings.Secure.putStringForUser(
+                        service.mContext.getContentResolver(),
+                        Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES,
+                        overlay.toString(), 0);
+                return "accent=" + hex;
+            }
             default: throw new IllegalArgumentException("Unknown framework operation");
         }
     }

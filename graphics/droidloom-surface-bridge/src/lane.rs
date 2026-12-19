@@ -60,6 +60,9 @@ pub enum Message {
     },
 }
 
+/// Widget factory to host: bind a born-laned widget's fresh `DLN1` lane and
+/// `BufferReleaseChannel::ProducerEndpoint` descriptors for one generation.
+pub const WIDGET_BIND: u32 = 0x0010;
 /// Host to app: the lane of this generation ended; the host read every frame
 /// the app sent on it. The app sends the last frame it sent on the lane
 /// through `SurfaceFlinger` unless a newer one went there.
@@ -176,6 +179,46 @@ pub fn encode(message: &Message) -> Vec<u8> {
     let mut bytes = header(opcode, p.len(), descriptors);
     bytes.extend_from_slice(&p);
     bytes
+}
+
+/// Widget lane bind record sent over a per-widget factory socket with 2 fds:
+/// `[lane_host_fd, buffer_release_producer_fd]`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WidgetBind {
+    /// Monotonic lane generation for this widget's `BLASTBufferQueue`.
+    pub generation: u32,
+    /// Bit 0: ignore alpha channel (widgets keep alpha, so 0).
+    pub flags: u32,
+}
+
+/// Encode a `WIDGET_BIND` record (payload without descriptors). Test and tooling use.
+pub fn encode_widget_bind(bind: WidgetBind) -> Vec<u8> {
+    let mut bytes = header(WIDGET_BIND, 8, 2);
+    bytes.extend_from_slice(&bind.generation.to_le_bytes());
+    bytes.extend_from_slice(&bind.flags.to_le_bytes());
+    bytes
+}
+
+/// Decode a `WIDGET_BIND` record with exact descriptor count (2).
+///
+/// # Errors
+/// Any malformed header, payload, zero generation, or wrong descriptor count.
+pub fn decode_widget_bind(bytes: &[u8], descriptors: usize) -> Result<WidgetBind, WireError> {
+    if bytes.len() != 24
+        || &bytes[..4] != b"DLN1"
+        || read_u32(bytes, 4)? != WIDGET_BIND
+        || read_u32(bytes, 8)? != 8
+        || read_u32(bytes, 12)? != 2
+        || descriptors != 2
+    {
+        return Err(WireError::Header);
+    }
+    let generation = read_u32(bytes, 16)?;
+    let flags = read_u32(bytes, 20)?;
+    if generation == 0 {
+        return Err(WireError::Field);
+    }
+    Ok(WidgetBind { generation, flags })
 }
 
 /// The lane of this generation ended.
@@ -416,5 +459,23 @@ mod tests {
         );
         assert_eq!(read_u64(&presented, 16).unwrap(), 42);
         assert_eq!(read_u64(&presented, 32).unwrap(), 5_016_700_000);
+    }
+
+    #[test]
+    fn widget_bind_round_trips_and_validates_generation_and_fds() {
+        let bind = WidgetBind {
+            generation: 7,
+            flags: 0,
+        };
+        let encoded = encode_widget_bind(bind);
+        assert_eq!(encoded.len(), 24);
+        assert_eq!(decode_widget_bind(&encoded, 2).unwrap(), bind);
+        assert!(decode_widget_bind(&encoded, 1).is_err());
+        assert!(decode_widget_bind(&encoded, 3).is_err());
+        let zero_gen = encode_widget_bind(WidgetBind {
+            generation: 0,
+            flags: 0,
+        });
+        assert!(decode_widget_bind(&zero_gen, 2).is_err());
     }
 }

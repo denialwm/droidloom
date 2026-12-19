@@ -1,0 +1,28 @@
+From: Droidloom <droidloom@localhost>
+Subject: [PATCH] appwidget: use non-wakeup periodic update alarms
+
+Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+
+AppWidgetServiceImpl schedules periodic updatePeriodMillis widget broadcasts
+with AlarmManager.ELAPSED_REALTIME_WAKEUP, which arms a kernel wake timer and
+wakes phones and tablets from deep suspend even while the display is off and
+no widget is visible.
+
+Switch periodic widget update alarms to AlarmManager.ELAPSED_REALTIME so they
+defer while the host is suspended and fire once the device wakes.
+
+diff --git a/services/appwidget/java/com/android/server/appwidget/AppWidgetServiceImpl.java b/services/appwidget/java/com/android/server/appwidget/AppWidgetServiceImpl.java
+index 15f4aa4f1..b91ef1b9e 100644
+--- a/services/appwidget/java/com/android/server/appwidget/AppWidgetServiceImpl.java
++++ b/services/appwidget/java/com/android/server/appwidget/AppWidgetServiceImpl.java
+@@ -3794,7 +3794,9 @@ class AppWidgetServiceImpl extends IAppWidgetService.Stub implements WidgetBacku
+                 final PendingIntent broadcast = provider.broadcast;
+ 
+                 Runnable repeatRunnable = () -> {
+-                    mAlarmManager.setInexactRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
++                    // Droidloom: widget periodic updates never wake the host
++                    // from suspend; they run once the device is awake.
++                    mAlarmManager.setInexactRepeating(AlarmManager.ELAPSED_REALTIME,
+                             SystemClock.elapsedRealtime() + period, period, broadcast);
+                 };
+                 mAlarmHandler.post(repeatRunnable);

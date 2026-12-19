@@ -1,0 +1,438 @@
+Subject: [PATCH] Droidloom: born-laned widget frame lanes in libgui
+
+Add a process-local widget lane-factory registry exposed via libgui C ABI
+(`droidloom_register_widget_lane_factory` / `droidloom_unregister_widget_lane_factory`).
+When a BLASTBufferQueue is created for a SurfaceControlViewHost named
+`VRI[DroidloomWidget-<token>]` and `<token>` has a registered factory fd,
+the queue starts in born-laned widget mode:
+
+- In `BLASTBufferQueue::initialize()`, it opens a fresh `DLN1` `SOCK_SEQPACKET`
+  lane socketpair and sends `Bind(generation, flags=0)` with the host lane fd
+  and its `BufferReleaseChannel::ProducerEndpoint` fd over the factory socket.
+- In widget mode, `BLASTBufferQueue::update()` preserves the lane across
+  SurfaceControl/size updates and does not hand the release channel to
+  SurfaceFlinger.
+- `acquireNextBufferLocked()` diverts every frame (including `mSyncTransaction`
+  sync frames) straight to the host widget lane without calling `setBuffer()`
+  on SurfaceFlinger or tracking `mSyncedFrameNumbers`, evicting unheld buffer
+  IDs on resize and invoking sync ready callbacks cleanly even if a send fails.
+- Widget lanes never fall back to SurfaceFlinger (`catchUp = false`), and
+  a single refused frame releases cleanly without closing the lane.
+
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 6611b61..29f4171 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -29,6 +29,7 @@
+ #include <gui/BufferItemConsumer.h>
+ #include <gui/BufferQueueConsumer.h>
+ #include <gui/BufferQueueCore.h>
++#include <fcntl.h>
+ #include <gui/BufferQueueProducer.h>
+ #include <sys/epoll.h>
+ #include <sys/eventfd.h>
+@@ -253,6 +254,8 @@ void BLASTBufferQueue::initialize() {
+     // safe default, most producers are expected to override this
+     mProducer->setMaxDequeuedBufferCount(2);
+ 
++    bindWidgetLaneLocked();
++
+     BQA_LOGV("BLASTBufferQueue created");
+ }
+ 
+@@ -336,6 +339,10 @@ struct BBQLane {
+     const char* bypass = nullptr;
+     // The watcher's token for the release channel, 0 when unwatched.
+     uint64_t releaseToken = 0;
++    // Born-laned widget queue: frames go exclusively over the host widget lane
++    // and never fall back to SurfaceFlinger.
++    bool widgetMode = false;
++    std::string widgetToken;
+ };
+ 
+ namespace {
+@@ -343,6 +350,42 @@ namespace {
+ std::mutex lanesMutex;
+ std::unordered_map<const BLASTBufferQueue*, std::unique_ptr<BBQLane>> lanes;
+ 
++std::mutex widgetFactoryMutex;
++std::unordered_map<std::string, android::base::unique_fd> widgetFactories;
++std::atomic<uint32_t> nextWidgetLaneGeneration{1};
++
++bool validWidgetToken(const std::string& token) {
++    if (token.empty() || token.size() > 64) return false;
++    for (unsigned char c : token) {
++        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++              (c >= '0' && c <= '9') || c == '-' || c == '_')) {
++            return false;
++        }
++    }
++    return true;
++}
++
++std::optional<std::string> extractWidgetToken(const std::string& queueName) {
++    const size_t prefixLen = std::strlen(gui::droidloom::kWidgetQueueNamePrefix);
++    if (queueName.compare(0, prefixLen, gui::droidloom::kWidgetQueueNamePrefix) != 0) {
++        return std::nullopt;
++    }
++    const size_t closePos = queueName.find(']', prefixLen);
++    if (closePos == std::string::npos || closePos <= prefixLen) {
++        return std::nullopt;
++    }
++    std::string token = queueName.substr(prefixLen, closePos - prefixLen);
++    if (!validWidgetToken(token)) return std::nullopt;
++    return token;
++}
++
++android::base::unique_fd dupWidgetLaneFactory(const std::string& token) {
++    std::lock_guard lock(widgetFactoryMutex);
++    auto it = widgetFactories.find(token);
++    if (it == widgetFactories.end() || !it->second.ok()) return {};
++    return android::base::unique_fd(fcntl(it->second.get(), F_DUPFD_CLOEXEC, 0));
++}
++
+ void forgetLane(const BLASTBufferQueue* bbq) {
+     std::lock_guard lock(lanesMutex);
+     lanes.erase(bbq);
+@@ -549,12 +592,13 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+         mBufferItemConsumer->setDefaultBufferFormat(convertBufferFormat(format));
+     }
+ 
++    const bool widgetMode = laneLocked().widgetMode;
+     const bool surfaceControlChanged = !SurfaceControl::isSameSurface(mSurfaceControl, surface);
+     if (surfaceControlChanged && mSurfaceControl != nullptr) {
+         BQA_LOGD("Updating SurfaceControl without recreating BBQ");
+         mSetBufferBarrier = false;
+     }
+-    if (surfaceControlChanged) closeLaneLocked(false, "surface control changed");
++    if (surfaceControlChanged && !widgetMode) closeLaneLocked(false, "surface control changed");
+ 
+     // Always update the native object even though they might have the same layer handle, so we can
+     // get the updated transform hint from WM.
+@@ -562,7 +606,9 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+     SurfaceComposerClient::Transaction t;
+     bool applyTransaction = false;
+     if (surfaceControlChanged) {
+-        updateBufferReleaseProducer();
++        if (!widgetMode) {
++            updateBufferReleaseProducer();
++        }
+         t.setFlags(mSurfaceControl, layer_state_t::eEnableBackpressure,
+                    layer_state_t::eEnableBackpressure);
+         // Migrate the picture profile handle to the new surface control.
+@@ -594,7 +640,7 @@ void BLASTBufferQueue::update(const sp<SurfaceControl>& surface, uint32_t width,
+     if (applyTransaction) {
+         // All transactions on our apply token are one-way. See comment on mAppliedLastTransaction
+         t.setApplyToken(mApplyToken).apply(false /* synchronous */, true /* oneWay */);
+-        if (!surfaceControlChanged) closeLaneLocked(true, "surface updated");
++        if (!surfaceControlChanged && !widgetMode) closeLaneLocked(true, "surface updated");
+     }
+ }
+ 
+@@ -937,6 +983,42 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+ 
+     BBQLane& l = laneLocked();
+     const BBQLaneShape shape = laneShape(bufferItem, crop, mSize);
++    if (l.widgetMode) {
++        if (!mPendingTransactions.empty()) {
++            const size_t before = mPendingTransactions.size();
++            mergePendingTransactions(t, bufferItem.mFrameNumber);
++            if (applyTransaction && mPendingTransactions.size() != before) {
++                t->setApplyToken(mApplyToken).apply(false, true);
++            }
++        }
++        bool sent = false;
++        if (l.fd.ok()) {
++            if (l.buffers.size() >= kLaneBuffers ||
++                (!l.buffers.empty() &&
++                 (shape.width != l.shape.width || shape.height != l.shape.height))) {
++                evictUnusedLaneBuffersLocked();
++            }
++            l.shape = shape;
++            sent = sendOnLaneLocked(bufferItem);
++        }
++        {
++            std::lock_guard _lock{mTimestampMutex};
++            mDequeueTimestamps.erase(buffer->getId());
++        }
++        while (!mPendingFrameTimelines.empty() &&
++               mPendingFrameTimelines.front().first <= bufferItem.mFrameNumber) {
++            mPendingFrameTimelines.pop();
++        }
++        mSyncedFrameNumbers.erase(bufferItem.mFrameNumber);
++        if (!sent) {
++            // Born-laned widget queues never fall back to SurfaceFlinger: drop
++            // and release cleanly so producers and sync callbacks never stall.
++            releaseBuffer(releaseCallbackId,
++                          bufferItem.mFence ? bufferItem.mFence : Fence::NO_FENCE);
++            mCallbackCV.notify_all();
++        }
++        return OK;
++    }
+     // A desired present time goes with the frame: the host holds it until then.
+     const bool plain = !bufferItem.mAutoRefresh && !bufferItem.mHdrMetadata.validTypes &&
+             !bufferItem.mPictureProfileHandle.has_value();
+@@ -1178,11 +1260,14 @@ void BLASTBufferQueue::onFrameAvailable(const BufferItem& item) {
+                  item.mFrameNumber, boolToString(syncTransactionSet));
+ 
+         if (syncTransactionSet) {
+-            // Add to mSyncedFrameNumbers before waiting in case any buffers are released
+-            // while waiting for a free buffer. The release and commit callback will try to
+-            // acquire buffers if there are any available, but we don't want it to acquire
+-            // in the case where a sync transaction wants the buffer.
+-            mSyncedFrameNumbers.emplace(item.mFrameNumber);
++            const bool widgetMode = laneLocked().widgetMode;
++            if (!widgetMode) {
++                // Add to mSyncedFrameNumbers before waiting in case any buffers are released
++                // while waiting for a free buffer. The release and commit callback will try to
++                // acquire buffers if there are any available, but we don't want it to acquire
++                // in the case where a sync transaction wants the buffer.
++                mSyncedFrameNumbers.emplace(item.mFrameNumber);
++            }
+             // If there's no available buffer and we're in a sync transaction, we need to wait
+             // instead of returning since we guarantee a buffer will be acquired for the sync.
+             while (acquireNextBufferLocked(mSyncTransaction) == BufferQueue::NO_BUFFER_AVAILABLE) {
+@@ -1190,11 +1275,12 @@ void BLASTBufferQueue::onFrameAvailable(const BufferItem& item) {
+                 mCallbackCV.wait(_lock);
+             }
+ 
+-            // Only need a commit callback when syncing to ensure the buffer that's synced has been
+-            // sent to SF
+-            mSyncTransaction
+-                    ->addTransactionCommittedCallback(makeTransactionCommittedCallbackThunk(),
+-                                                      nullptr);
++            if (!widgetMode) {
++                // Only need a commit callback when syncing to ensure the buffer that's synced has
++                // been sent to SF
++                mSyncTransaction->addTransactionCommittedCallback(
++                        makeTransactionCommittedCallbackThunk(), nullptr);
++            }
+             if (mAcquireSingleBuffer) {
+                 prevCallback = mTransactionReadyCallback;
+                 prevTransaction = mSyncTransaction;
+@@ -2039,6 +2125,103 @@ bool BLASTBufferQueue::sendComposedLocked(uint64_t buffer, uint64_t frame) {
+     return sendLaneRecordLocked(4, p, {});
+ }
+ 
++void BLASTBufferQueue::bindWidgetLaneLocked() {
++    auto tokenOpt = extractWidgetToken(mName);
++    if (!tokenOpt) return;
++    android::base::unique_fd factory = dupWidgetLaneFactory(*tokenOpt);
++    if (!factory.ok()) return;
++
++    BBQLane& l = laneLocked();
++    l.widgetMode = true;
++    l.widgetToken = *tokenOpt;
++
++    if (!mBufferReleaseProducer || !mBufferReleaseProducer->getFd().ok()) {
++        ALOGW("[%s] Droidloom widget lane: missing release producer", mName.c_str());
++        return;
++    }
++
++    int pair[2] = {-1, -1};
++    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair) != 0) {
++        ALOGW("[%s] Droidloom widget lane: socketpair failed: errno=%d", mName.c_str(), errno);
++        return;
++    }
++    android::base::unique_fd clientFd(pair[0]);
++    android::base::unique_fd hostFd(pair[1]);
++
++    uint32_t generation = nextWidgetLaneGeneration.fetch_add(1, std::memory_order_relaxed);
++    if (generation == 0) {
++        generation = nextWidgetLaneGeneration.fetch_add(1, std::memory_order_relaxed);
++    }
++
++    std::vector<uint8_t> bytes{'D', 'L', 'N', '1'};
++    put32(bytes, gui::droidloom::kWidgetLaneBind);
++    put32(bytes, 8);
++    put32(bytes, 2);
++    put32(bytes, generation);
++    put32(bytes, 0); // flags: preserve alpha channel for translucent widgets
++
++    int sendFds[2] = {hostFd.get(), mBufferReleaseProducer->getFd().get()};
++    iovec iov{.iov_base = bytes.data(), .iov_len = bytes.size()};
++    msghdr msg{};
++    msg.msg_iov = &iov;
++    msg.msg_iovlen = 1;
++    std::array<uint8_t, CMSG_SPACE(2 * sizeof(int))> control{};
++    msg.msg_control = control.data();
++    msg.msg_controllen = control.size();
++    cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
++    cmsg->cmsg_level = SOL_SOCKET;
++    cmsg->cmsg_type = SCM_RIGHTS;
++    cmsg->cmsg_len = CMSG_LEN(sizeof(sendFds));
++    memcpy(CMSG_DATA(cmsg), sendFds, sizeof(sendFds));
++
++    ssize_t sent;
++    do {
++        sent = sendmsg(factory.get(), &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
++    } while (sent == -1 && errno == EINTR);
++    if (sent != static_cast<ssize_t>(bytes.size())) {
++        ALOGW("[%s] Droidloom widget lane: Bind sendmsg failed: errno=%d", mName.c_str(), errno);
++        return;
++    }
++
++    const uint64_t watchToken = LaneWatcher::get().add(
++            clientFd.get(),
++            [weak = wp<BLASTBufferQueue>::fromExisting(this)](uint64_t t, uint32_t) {
++                if (sp<BLASTBufferQueue> bbq = weak.promote()) bbq->readLane(t);
++            });
++    if (!watchToken) {
++        ALOGW("[%s] Droidloom widget lane: watcher registration failed", mName.c_str());
++        return;
++    }
++    l.fd = std::move(clientFd);
++    l.token = watchToken;
++    l.generation = generation;
++    l.flags = 0;
++    l.started = false;
++    l.buffers.clear();
++    watchReleasesLocked();
++    ALOGI("[%s] Droidloom widget lane %u bound for token %s", mName.c_str(), generation,
++          tokenOpt->c_str());
++}
++
++void BLASTBufferQueue::evictUnusedLaneBuffersLocked() {
++    BBQLane& l = laneLocked();
++    if (!l.fd.ok() || l.buffers.empty()) return;
++    std::vector<uint64_t> evict;
++    for (uint64_t id : l.buffers) {
++        const bool held = std::any_of(l.holds.begin(), l.holds.end(), [id](const auto& entry) {
++            return entry.second.lane && static_cast<uint64_t>(entry.first.bufferId) == id;
++        });
++        if (!held) evict.push_back(id);
++    }
++    for (uint64_t id : evict) {
++        std::vector<uint8_t> p;
++        put64(p, id);
++        if (sendLaneRecordLocked(3, p, {})) {
++            l.buffers.erase(id);
++        }
++    }
++}
++
+ void BLASTBufferQueue::acceptLaneGrantLocked() {
+     BBQLane& l = laneLocked();
+     auto grant = mBufferReleaseReader->takeLaneGrant();
+@@ -2142,7 +2325,8 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+     l.buffers.clear();
+     unwatchReleasesLocked(false);
+     const auto last = std::exchange(l.lastFrame, std::nullopt);
+-    if (!catchUp || !last || mSurfaceControl == nullptr || last->framenumber <= l.composerFrame) {
++    if (l.widgetMode || !catchUp || !last || mSurfaceControl == nullptr ||
++        last->framenumber <= l.composerFrame) {
+         return;
+     }
+     // The compositor composes from its own copy: give it what the lane showed.
+@@ -2226,10 +2410,16 @@ bool BLASTBufferQueue::laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>&
+               mName.c_str(), id.framenumber);
+     }
+     if (refused && l.lastFrame == id) {
+-        // The host never showed the newest lane frame: the lane is over, and
+-        // the compositor shows that frame.
+-        closeLaneLocked(true, "host refused the newest frame");
+-        it = l.holds.find(id);
++        if (l.widgetMode) {
++            // Host refused one widget frame (e.g. during resize/reconfigure):
++            // keep the widget lane open and release the buffer cleanly.
++            BQA_LOGD("widget frame lane %u refused frame %" PRIu64, l.generation, id.framenumber);
++        } else {
++            // The host never showed the newest lane frame: the lane is over, and
++            // the compositor shows that frame.
++            closeLaneLocked(true, "host refused the newest frame");
++            it = l.holds.find(id);
++        }
+     }
+     BBQLaneHold& hold = it->second;
+     (fromLane ? hold.lane : hold.compositor) = false;
+@@ -2276,7 +2466,8 @@ void BLASTBufferQueue::readLane(uint64_t token) {
+         // A revoke of an earlier lane of this queue is stale.
+         if (revoked && word[4] != l.generation) continue;
+         if (n > 0 && !revoked) BQA_LOGE("frame lane: unexpected host record");
+-        closeLaneLocked(true, revoked ? "revoked" : n <= 0 ? "host gone" : "unexpected record");
++        closeLaneLocked(!l.widgetMode,
++                        revoked ? "revoked" : n <= 0 ? "host gone" : "unexpected record");
+         if (n <= 0) {
+             // The host is gone without ending the lane: nothing it held
+             // will come back through the release channel.
+@@ -2293,4 +2484,33 @@ void BLASTBufferQueue::readLane(uint64_t token) {
+     }
+ }
+ 
++namespace gui::droidloom {
++
++int registerWidgetLaneFactory(const std::string& token, int factoryFd) {
++    if (!validWidgetToken(token) || factoryFd < 0) return -1;
++    android::base::unique_fd duped(fcntl(factoryFd, F_DUPFD_CLOEXEC, 0));
++    if (!duped.ok()) return -1;
++    std::lock_guard lock(widgetFactoryMutex);
++    widgetFactories[token] = std::move(duped);
++    return 0;
++}
++
++void unregisterWidgetLaneFactory(const std::string& token) {
++    if (!validWidgetToken(token)) return;
++    std::lock_guard lock(widgetFactoryMutex);
++    widgetFactories.erase(token);
++}
++
++} // namespace gui::droidloom
++
+ } // namespace android
++
++extern "C" int droidloom_register_widget_lane_factory(const char* token, int factory_fd) {
++    if (!token) return -1;
++    return android::gui::droidloom::registerWidgetLaneFactory(token, factory_fd);
++}
++
++extern "C" void droidloom_unregister_widget_lane_factory(const char* token) {
++    if (!token) return;
++    android::gui::droidloom::unregisterWidgetLaneFactory(token);
++}
+diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
+index 43d3096..a22d3ba 100644
+--- a/libs/gui/include/gui/BLASTBufferQueue.h
++++ b/libs/gui/include/gui/BLASTBufferQueue.h
+@@ -375,6 +375,8 @@ private:
+                               const std::vector<int>& fds) REQUIRES(mMutex);
+     void pollReleaseChannelLocked() REQUIRES(mMutex);
+     void acceptLaneGrantLocked() REQUIRES(mMutex);
++    void bindWidgetLaneLocked() REQUIRES(mMutex);
++    void evictUnusedLaneBuffersLocked() REQUIRES(mMutex);
+     void closeLaneLocked(bool catchUp, const char* why = nullptr) REQUIRES(mMutex);
+     void watchReleasesLocked() REQUIRES(mMutex);
+     void unwatchReleasesLocked(bool force) REQUIRES(mMutex);
+diff --git a/libs/gui/include/private/gui/DroidloomFrameLane.h b/libs/gui/include/private/gui/DroidloomFrameLane.h
+index 02ee157..82611ff 100644
+--- a/libs/gui/include/private/gui/DroidloomFrameLane.h
++++ b/libs/gui/include/private/gui/DroidloomFrameLane.h
+@@ -8,6 +8,7 @@
+ 
+ #include <cstdint>
+ #include <optional>
++#include <string>
+ 
+ // Droidloom frame lanes: the compositor offers a layer's producer a socket to
+ // the host through the layer's buffer release channel.
+@@ -49,4 +50,21 @@ struct LaneVsync {
+ void setLaneVsync(uint64_t lane, const LaneVsync& vsync);
+ void endLaneVsync(uint64_t lane);
+ 
++// Widget frame lanes: a host-bound socket registered per widget token before
++// SurfaceControlViewHost.setView() lets BLASTBufferQueue bind a fresh DLN1
++// lane + release channel straight to droidloom-wayland on frame 1 without
++// submitting any buffer to SurfaceFlinger.
++constexpr uint32_t kWidgetLaneBind = 0x0010;
++constexpr const char* kWidgetQueueNamePrefix = "VRI[DroidloomWidget-";
++
++int registerWidgetLaneFactory(const std::string& token, int factoryFd);
++void unregisterWidgetLaneFactory(const std::string& token);
++
+ } // namespace android::gui::droidloom
++
++extern "C" {
++__attribute__((visibility("default"))) int droidloom_register_widget_lane_factory(
++        const char* token, int factory_fd);
++__attribute__((visibility("default"))) void droidloom_unregister_widget_lane_factory(
++        const char* token);
++}

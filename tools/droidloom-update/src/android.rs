@@ -422,6 +422,10 @@ const PATCHES: &[(&str, &str)] = &[
     ),
     (
         "frameworks/native",
+        "android/surfaceflinger/0049-droidloom-widget-frame-lanes.patch",
+    ),
+    (
+        "frameworks/native",
         "android/inputflinger/0001-application-token-targeted-injection.patch",
     ),
     (
@@ -527,6 +531,10 @@ const PATCHES: &[(&str, &str)] = &[
     (
         "frameworks/base",
         "android/framework/0013-droidloom-host-owns-low-battery.patch",
+    ),
+    (
+        "frameworks/base",
+        "android/framework/0014-droidloom-non-wakeup-widget-alarms.patch",
     ),
 ];
 #[derive(Serialize, Deserialize)]

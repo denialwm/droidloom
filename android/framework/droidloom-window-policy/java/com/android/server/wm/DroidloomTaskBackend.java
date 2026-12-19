@@ -39,6 +39,8 @@ final class DroidloomTaskBackend {
     static final boolean ENABLED = SystemProperties.getBoolean(
             "ro.vendor.droidloom.surfaceflinger_tasks", false);
     private static final String TAG = "DroidloomTasks";
+    private static final ComponentName WIDGET_SETUP_ACTIVITY = new ComponentName(
+            "com.android.systemui", "com.android.systemui.widgets.WidgetSetupActivity");
     private final ActivityTaskManagerService mService;
     private final Handler mWorker;
     // Accessed only under mService.mGlobalLock.
@@ -88,12 +90,28 @@ final class DroidloomTaskBackend {
                 Task createdOver, int lastParent) {
             token = task; id = task.mTaskId; user = task.mUserId;
             display = task.getDisplayId(); this.incarnation = incarnation;
-            owner = task.realActivity == null ? null : task.realActivity.getPackageName();
             ActivityRecord top = task.getTopNonFinishingActivity();
+            boolean widgetSetupRoot = WIDGET_SETUP_ACTIVITY.equals(task.realActivity);
+            boolean widgetSetupTop = top != null && WIDGET_SETUP_ACTIVITY.equals(top.mActivityComponent);
+            if (widgetSetupRoot) {
+                // WidgetSetupActivity is a translucent host trampoline that starts
+                // the widget provider's configuration activity in this task.
+                // Report the provider package as the window owner once launched.
+                ActivityRecord providerActivity = task.getActivity(
+                        record -> !record.finishing
+                                && !WIDGET_SETUP_ACTIVITY.equals(record.mActivityComponent),
+                        false /* traverseTopToBottom */);
+                owner = providerActivity != null
+                        ? providerActivity.packageName
+                        : (top != null && !widgetSetupTop ? top.packageName
+                                : task.realActivity.getPackageName());
+            } else {
+                owner = task.realActivity == null ? null : task.realActivity.getPackageName();
+            }
             bounds = new Rect(task.getBounds());
-            inputToken = top == null || top.isNoDisplay() || bounds.isEmpty() ? null
+            inputToken = top == null || top.isNoDisplay() || widgetSetupTop || bounds.isEmpty() ? null
                     : top.getInputApplicationHandle(false).token;
-            ready = task.isVisibleRequested() && top != null && !top.isNoDisplay();
+            ready = task.isVisibleRequested() && top != null && !top.isNoDisplay() && !widgetSetupTop;
             focused = task.isFocused();
             this.hostFocused = hostFocused;
             this.keepScreenOn = keepScreenOn;
@@ -109,7 +127,8 @@ final class DroidloomTaskBackend {
             // A finished dialog keeps its parent until its window goes, so
             // the host hands the front back to that task.
             ActivityRecord root = task.getRootActivity();
-            parent = top == null ? lastParent
+            parent = widgetSetupRoot ? 0
+                    : top == null ? lastParent
                     : top.occludesParent() || root == null || createdOver == null
                     || !createdOver.isAttached() || root.launchedFromUid != createdOver.effectiveUid
                     ? 0 : createdOver.mTaskId;
