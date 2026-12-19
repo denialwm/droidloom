@@ -33,6 +33,7 @@ mod scroll;
 mod text_input;
 mod title_bar;
 mod titles;
+mod widgets;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
@@ -453,6 +454,7 @@ struct App {
     clipboard_inputs: VecDeque<(TaskObjectId, InputEvent, u64)>,
     text_input: text_input::TextInput,
     links: links::Links,
+    widgets: widgets::Widgets,
     /// Android's hint for each group of the host keymap, and the active group.
     keyboard_groups: Vec<keyboard_layout::Hint>,
     keyboard_group: u32,
@@ -2987,6 +2989,9 @@ impl CompositorHandler for App {
         surface: &wl_surface::WlSurface,
         output: &wl_output::WlOutput,
     ) {
+        if self.widget_surface_enter(surface, output) {
+            return;
+        }
         let Some(object) = self.task_for_surface(surface) else {
             return;
         };
@@ -3006,6 +3011,9 @@ impl CompositorHandler for App {
         surface: &wl_surface::WlSurface,
         output: &wl_output::WlOutput,
     ) {
+        if self.widget_surface_leave(surface, output) {
+            return;
+        }
         let Some(object) = self.task_for_surface(surface) else {
             return;
         };
@@ -3245,6 +3253,14 @@ impl DmabufHandler for App {
         // With explicit sync the release points carry the same news.
         if self.sync_manager.is_some() {
             return;
+        }
+        match self.widget_buffer_released(buffer) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                self.fail(&error);
+                return;
+            }
         }
         if let Err(error) = self.buffer_released(buffer) {
             self.fail(&error);
@@ -3920,6 +3936,7 @@ impl PointerHandler for App {
         }
         // A frame's axis events are one scroll: its fields repeat one motion.
         let mut scrolled = None;
+        let mut widget_scrolled = None;
         let (mut vertical, mut horizontal) = (scroll::Axis::default(), scroll::Axis::default());
         let mut scroll_time = 0;
         for event in events {
@@ -3933,6 +3950,9 @@ impl PointerHandler for App {
             | PointerEventKind::Release { serial, .. } = event.kind
             {
                 self.clipboard.serial(serial);
+            }
+            if self.widget_pointer_event(event, &mut widget_scrolled) {
+                continue;
             }
             if self.title_bar_event(conn, qh, _pointer, event) {
                 continue;
@@ -4025,6 +4045,15 @@ impl PointerHandler for App {
         if let Some((object, position)) = scrolled {
             self.scroll(object, position, vertical, horizontal, scroll_time);
         }
+        if let Some(scroll) = widget_scrolled {
+            self.send_widget_scroll(
+                &scroll.instance_id,
+                scroll.position,
+                scroll.v_scroll,
+                scroll.h_scroll,
+                scroll.time,
+            );
+        }
     }
 }
 
@@ -4041,6 +4070,13 @@ impl TouchHandler for App {
         position: (f64, f64),
     ) {
         if self.touch.as_ref() != Some(_touch) {
+            return;
+        }
+        if self.widgets.has_surface(&surface) {
+            if let Some(data) = _touch.data::<smithay_client_toolkit::seat::touch::TouchData>() {
+                self.activation.input(_serial, data.seat(), &surface);
+            }
+            self.widget_touch_down(id, &surface, position, time);
             return;
         }
         if id < 0 || self.touch_contacts.contains_key(&id) {
@@ -4090,6 +4126,9 @@ impl TouchHandler for App {
         if self.touch.as_ref() != Some(_touch) {
             return;
         }
+        if self.widget_touch_up(id, time) {
+            return;
+        }
         if self.title_bar_released(conn, qh, _touch, (_serial, time, id)) {
             return;
         }
@@ -4116,6 +4155,9 @@ impl TouchHandler for App {
         position: (f64, f64),
     ) {
         if self.touch.as_ref() != Some(_touch) {
+            return;
+        }
+        if self.widget_touch_motion(id, position, time) {
             return;
         }
         let Some(mut contact) = self.touch_contacts.get(&id).copied() else {
@@ -4161,6 +4203,7 @@ impl TouchHandler for App {
         if self.touch.as_ref() != Some(_touch) {
             return;
         }
+        self.widget_touch_cancel_all();
         self.retire_contacts(None);
     }
 }
@@ -4323,6 +4366,11 @@ fn run() -> Result<(), PresenterError> {
             globals.bind(&qh, 1..=2, ()).ok(),
         )?,
         links: links::Links::start(socket_path.with_file_name("links.sock"))?,
+        widgets: widgets::Widgets::new(
+            socket_path.with_file_name("widgets.sock"),
+            &globals,
+            &qh,
+        )?,
         keyboard_groups: Vec::new(),
         keyboard_group: 0,
         registry_state: RegistryState::new(&globals),
@@ -4414,6 +4462,7 @@ fn run_presenter_loop(
         app.drain_layers(&qh, &mut layer_tasks)?;
         app.pump_text_input();
         app.clipboard.pump(&qh);
+        app.service_widgets(&qh)?;
         if !app.clipboard.blocked() {
             while let Some((object, input, timestamp)) = app.clipboard_inputs.pop_front() {
                 if app.tasks.contains_key(&object) {
@@ -4477,7 +4526,16 @@ fn poll_sources(
     app.report_stalled_scenes(now);
     app.hide_overdue(now)?;
     app.release_idle_targets(&event_queue.handle(), now)?;
-    let fallback_deadline = app.task_work.deadline(now, RELEASE_POLL_FALLBACK);
+    let widget_fallback = app
+        .widgets
+        .needs_release_poll_fallback()
+        .then_some(now + RELEASE_POLL_FALLBACK);
+    let fallback_deadline = app
+        .task_work
+        .deadline(now, RELEASE_POLL_FALLBACK)
+        .into_iter()
+        .chain(widget_fallback)
+        .min();
     let stall_deadline = app.stalled_scene_deadline();
     let hide_deadline = app.hide_deadline();
     let idle_targets_deadline = app.idle_targets_deadline();
@@ -4527,6 +4585,15 @@ fn poll_sources(
         events: libc::POLLIN,
         revents: 0,
     });
+    let mut widget_fds = Vec::new();
+    app.widgets.collect_poll_fds(&mut widget_fds);
+    for (fd, events) in widget_fds {
+        descriptors.push(libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        });
+    }
     if let Some((fd, events)) = app.direct_input.fd() {
         descriptors.push(libc::pollfd {
             fd,
@@ -4619,6 +4686,7 @@ fn poll_sources(
         for object in objects {
             app.update_task_density(object)?;
         }
+        app.update_all_widget_densities();
     }
     let controllers = app.controllers.fd();
     if descriptors

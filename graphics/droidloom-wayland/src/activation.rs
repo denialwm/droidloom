@@ -119,6 +119,9 @@ impl Activation {
     pub(super) fn input(&mut self, serial: u32, seat: &WlSeat, surface: &WlSurface) {
         self.input = Some((serial, seat.clone(), surface.clone(), Instant::now()));
     }
+    pub(super) fn grant_host(&self, package: &str, token: String) {
+        self.host_grants.grant(package, token);
+    }
     pub(super) fn request(
         &mut self,
         qh: &QueueHandle<App>,

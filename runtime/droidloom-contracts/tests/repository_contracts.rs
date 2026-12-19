@@ -32,6 +32,10 @@ fn shared_wayland_protocols_match_denial() {
             "denial-insets-v1.xml",
         ),
         (
+            "graphics/droidloom-wayland/protocol/denial-widget-v1.xml",
+            "denial-widget-v1.xml",
+        ),
+        (
             "graphics/droidloom-wayland/protocol/denial-text-input-panel-v1.xml",
             "denial-text-input-panel-v1.xml",
         ),
@@ -68,6 +72,7 @@ fn checked_in_json_contracts_are_well_formed() {
         "android/hardware/composer/service-contract.json",
         "android/device/droidloom-arm64-product.json",
         "android/device/droidloom-x86_64-product.json",
+        "packaging/arch/droidloom-widget-provider.json",
     ] {
         let value = json(&root.join(relative));
         assert!(value.is_object(), "{relative} must contain a JSON object");

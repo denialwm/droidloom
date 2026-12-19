@@ -61,6 +61,18 @@ android_app {
     lint: { enabled: false },
 }
 
+cc_library_shared {
+    name: "libdroidloom_widgets_jni",
+    system_ext_specific: true,
+    srcs: ["android/framework/droidloom-systemui/jni/DroidloomWidgetsJni.cpp"],
+    header_libs: ["jni_headers"],
+    shared_libs: ["liblog"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}
+
 android_app {
     name: "DroidloomSystemUI",
     manifest: "android/framework/droidloom-systemui/AndroidManifest.xml",
@@ -68,6 +80,8 @@ android_app {
         "android/framework/host-channels/src/**/*.java",
         "android/framework/cpu-placement/src/com/android/droidloom/runtime/CpuPlacement.java"],
     resource_dirs: [],
+    jni_libs: ["libdroidloom_widgets_jni"],
+    use_embedded_native_libs: true,
     platform_apis: true,
     system_ext_specific: true,
     privileged: true,

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "provider": "droidloom",
+  "exec": ["/usr/bin/droidloom-wayland"],
+  "launch": {
+    "systemd_user_unit": "droidloom.service"
+  }
+}

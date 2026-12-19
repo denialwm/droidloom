@@ -344,6 +344,10 @@ fn package_layout(
             "droidloom-install-apk.desktop",
             "usr/share/applications/droidloom-install-apk.desktop",
         ),
+        (
+            "droidloom-widget-provider.json",
+            "usr/share/denial/widget-providers/droidloom/provider.json",
+        ),
         ("README.md", "usr/share/doc/droidloom/README.md"),
     ] {
         copy(&repo.join("packaging/arch").join(from), &runtime.join(to))?;
