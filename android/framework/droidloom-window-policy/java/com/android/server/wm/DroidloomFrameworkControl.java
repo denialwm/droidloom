@@ -7,15 +7,29 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.om.FabricatedOverlay;
+import android.content.om.OverlayIdentifier;
+import android.content.om.OverlayInfo;
+import android.content.om.OverlayManagerTransaction;
 import android.content.pm.ApplicationInfo;
+import android.content.theming.ThemeStyle;
 import android.graphics.Rect;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.SystemProperties;
+import android.os.UserHandle;
 import android.provider.Settings;
+import android.util.Pair;
 import android.util.Slog;
+import android.util.TypedValue;
 import com.android.internal.widget.LockPatternUtils;
+import com.android.server.LocalServices;
+import com.android.server.om.OverlayManagerInternal;
+import com.android.systemui.monet.ColorScheme;
+import com.android.systemui.monet.DynamicColors;
+import com.google.ux.material.libmonet.dynamiccolor.DynamicColor;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -203,29 +217,74 @@ public final class DroidloomFrameworkControl {
                 if (srgb < 0 || srgb > 0xFFFFFF) {
                     throw new IllegalArgumentException("Invalid sRGB accent color");
                 }
-                String hex = String.format(Locale.ROOT, "%06X", srgb);
-                JSONObject overlay;
-                String existing = Settings.Secure.getStringForUser(
-                        service.mContext.getContentResolver(),
-                        Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES, 0);
-                try {
-                    overlay = existing == null || existing.isEmpty()
-                            ? new JSONObject() : new JSONObject(existing);
-                } catch (Exception ignored) {
-                    overlay = new JSONObject();
-                }
-                overlay.put("android.theme.customization.color_source", "preset");
-                overlay.put("android.theme.customization.system_palette", hex);
-                overlay.put("android.theme.customization.accent_color", hex);
-                overlay.put("android.theme.customization.theme_style", "TONAL_SPOT");
-                overlay.put("_applied_timestamp", System.currentTimeMillis());
-                Settings.Secure.putStringForUser(
-                        service.mContext.getContentResolver(),
-                        Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES,
-                        overlay.toString(), 0);
-                return "accent=" + hex;
+                return applyAccentColor(srgb);
             }
             default: throw new IllegalArgumentException("Unknown framework operation");
+        }
+    }
+
+    private static final String DYNAMIC_OVERLAY_OWNER = "android";
+    private static final String DYNAMIC_OVERLAY_NAME = "droidloom_dynamic_0";
+
+    private String applyAccentColor(int srgb) throws Exception {
+        String hex = String.format(Locale.ROOT, "%06X", srgb);
+        JSONObject overlay;
+        String existing = Settings.Secure.getStringForUser(
+                service.mContext.getContentResolver(),
+                Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES, 0);
+        try {
+            overlay = existing == null || existing.isEmpty()
+                    ? new JSONObject() : new JSONObject(existing);
+        } catch (Exception ignored) {
+            overlay = new JSONObject();
+        }
+        String previousHex = overlay.optString("android.theme.customization.system_palette", "");
+        OverlayManagerInternal om = LocalServices.getService(OverlayManagerInternal.class);
+        OverlayIdentifier identifier = new OverlayIdentifier(
+                DYNAMIC_OVERLAY_OWNER, DYNAMIC_OVERLAY_NAME);
+        OverlayInfo currentInfo = om == null ? null : om.getOverlayInfo(identifier, UserHandle.of(0));
+        boolean overlayReady = currentInfo != null && currentInfo.isEnabled();
+        if (!hex.equalsIgnoreCase(previousHex) || !overlayReady) {
+            if (om != null) {
+                int seed = 0xFF000000 | srgb;
+                ColorScheme light = new ColorScheme(seed, false, ThemeStyle.TONAL_SPOT);
+                ColorScheme dark = new ColorScheme(seed, true, ThemeStyle.TONAL_SPOT);
+                FabricatedOverlay fabricated = new FabricatedOverlay.Builder(
+                        DYNAMIC_OVERLAY_OWNER, DYNAMIC_OVERLAY_NAME, DYNAMIC_OVERLAY_OWNER).build();
+                assignPaletteColors(fabricated, DynamicColors.getAllNeutralPalette(), light, dark);
+                assignPaletteColors(fabricated, DynamicColors.getAllAccentPalette(), light, dark);
+                assignPaletteColors(fabricated, DynamicColors.getAllDynamicColorsMapped(), light, dark);
+                assignPaletteColors(fabricated, DynamicColors.getFixedColorsMapped(), light, dark);
+                assignPaletteColors(fabricated, DynamicColors.getCustomColorsMapped(), light, dark);
+                OverlayManagerTransaction tx = new OverlayManagerTransaction.Builder()
+                        .registerFabricatedOverlay(fabricated)
+                        .setEnabled(fabricated.getIdentifier(), true, 0)
+                        .build();
+                om.commit(tx);
+            } else {
+                Slog.w("DroidloomRPC", "OverlayManagerInternal unavailable for accent sync");
+            }
+            overlay.put("android.theme.customization.color_source", "preset");
+            overlay.put("android.theme.customization.system_palette", hex);
+            overlay.put("android.theme.customization.accent_color", hex);
+            overlay.put("android.theme.customization.theme_style", "TONAL_SPOT");
+            overlay.put("_applied_timestamp", System.currentTimeMillis());
+            Settings.Secure.putStringForUser(
+                    service.mContext.getContentResolver(),
+                    Settings.Secure.THEME_CUSTOMIZATION_OVERLAY_PACKAGES,
+                    overlay.toString(), 0);
+        }
+        return "accent=" + hex;
+    }
+
+    private static void assignPaletteColors(FabricatedOverlay overlay,
+            List<Pair<String, DynamicColor>> colors, ColorScheme light, ColorScheme dark) {
+        for (Pair<String, DynamicColor> entry : colors) {
+            String prefix = "android:color/system_" + entry.first;
+            overlay.setResourceValue(prefix + "_light", TypedValue.TYPE_INT_COLOR_ARGB8,
+                    entry.second.getArgb(light.getMaterialScheme()), null);
+            overlay.setResourceValue(prefix + "_dark", TypedValue.TYPE_INT_COLOR_ARGB8,
+                    entry.second.getArgb(dark.getMaterialScheme()), null);
         }
     }
 }

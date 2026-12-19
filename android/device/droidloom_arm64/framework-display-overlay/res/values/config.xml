@@ -30,7 +30,7 @@
         <item>com.android.location.fused</item>
         <item>com.google.android.gms</item>
     </string-array>
-    <!-- Match Denial's home grid widget corner radius (22 logical px). -->
-    <dimen name="system_app_widget_background_radius">22dp</dimen>
-    <dimen name="system_app_widget_inner_radius">14dp</dimen>
+    <!-- Stay within Denial's 22 logical px tile clip at default 230 dpiPerScale (~15.3 dp). -->
+    <dimen name="system_app_widget_background_radius">15dp</dimen>
+    <dimen name="system_app_widget_inner_radius">8dp</dimen>
 </resources>

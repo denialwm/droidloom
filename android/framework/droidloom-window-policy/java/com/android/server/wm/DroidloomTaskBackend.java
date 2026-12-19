@@ -87,7 +87,7 @@ final class DroidloomTaskBackend {
         final Rect bounds;
         final IBinder inputToken;
         Snapshot(Task task, long incarnation, boolean hostFocused, boolean keepScreenOn,
-                Task createdOver, int lastParent) {
+                Task createdOver, int lastParent, String lastOwner) {
             token = task; id = task.mTaskId; user = task.mUserId;
             display = task.getDisplayId(); this.incarnation = incarnation;
             ActivityRecord top = task.getTopNonFinishingActivity();
@@ -96,22 +96,24 @@ final class DroidloomTaskBackend {
             if (widgetSetupRoot) {
                 // WidgetSetupActivity is a translucent host trampoline that starts
                 // the widget provider's configuration activity in this task.
-                // Report the provider package as the window owner once launched.
+                // Never publish the task as com.android.systemui: wait for the
+                // provider activity above root, and preserve its owner during teardown.
                 ActivityRecord providerActivity = task.getActivity(
                         record -> !record.finishing
                                 && !WIDGET_SETUP_ACTIVITY.equals(record.mActivityComponent),
                         false /* traverseTopToBottom */);
                 owner = providerActivity != null
                         ? providerActivity.packageName
-                        : (top != null && !widgetSetupTop ? top.packageName
-                                : task.realActivity.getPackageName());
+                        : lastOwner;
             } else {
                 owner = task.realActivity == null ? null : task.realActivity.getPackageName();
             }
             bounds = new Rect(task.getBounds());
-            inputToken = top == null || top.isNoDisplay() || widgetSetupTop || bounds.isEmpty() ? null
+            inputToken = top == null || top.isNoDisplay() || widgetSetupTop || owner == null
+                    || bounds.isEmpty() ? null
                     : top.getInputApplicationHandle(false).token;
-            ready = task.isVisibleRequested() && top != null && !top.isNoDisplay() && !widgetSetupTop;
+            ready = task.isVisibleRequested() && top != null && !top.isNoDisplay()
+                    && !widgetSetupTop && owner != null;
             focused = task.isFocused();
             this.hostFocused = hostFocused;
             this.keepScreenOn = keepScreenOn;
@@ -230,7 +232,8 @@ final class DroidloomTaskBackend {
         }
         Snapshot published = mPublished.get(task);
         return new Snapshot(task, incarnation, task == mHostFocused, mKeepScreenOn.containsKey(task),
-                mCreatedOver.get(task), published == null ? 0 : published.parent);
+                mCreatedOver.get(task), published == null ? 0 : published.parent,
+                published == null ? null : published.owner);
     }
 
     private ArrayList<Snapshot> snapshot() {
@@ -290,7 +293,7 @@ final class DroidloomTaskBackend {
             }
         }
         for (Snapshot task : tasks) {
-            if (!task.ready && !mPublished.containsKey(task.token)) continue;
+            if (task.owner == null || (!task.ready && !mPublished.containsKey(task.token))) continue;
             if (task.publish(task.focused && task.token != mFocused && !task.hostFocused) != null) {
                 mPublished.put(task.token, task);
                 if (task.focused) mFocused = task.token;
