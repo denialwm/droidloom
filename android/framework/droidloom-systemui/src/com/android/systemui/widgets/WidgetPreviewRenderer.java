@@ -11,6 +11,7 @@ import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.os.Process;
 import android.util.Log;
+import android.view.ContextThemeWrapper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -75,7 +76,9 @@ final class WidgetPreviewRenderer {
             try {
                 Context providerCtx = sizedContext.createPackageContext(
                         info.provider.getPackageName(), Context.CONTEXT_RESTRICTED);
-                Context providerSized = providerCtx.createConfigurationContext(cfg);
+                Context providerSized = new ContextThemeWrapper(
+                        providerCtx.createConfigurationContext(cfg),
+                        android.R.style.Theme_DeviceDefault_DayNight);
                 FrameLayout container = new FrameLayout(providerSized);
                 View view = LayoutInflater.from(providerSized)
                         .inflate(info.previewLayout, container, false);

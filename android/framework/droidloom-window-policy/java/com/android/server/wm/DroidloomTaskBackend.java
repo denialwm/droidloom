@@ -96,12 +96,14 @@ final class DroidloomTaskBackend {
             if (widgetSetupRoot) {
                 // WidgetSetupActivity is a translucent host trampoline that starts
                 // the widget provider's configuration activity in this task.
-                // Never publish the task as com.android.systemui: wait for the
-                // provider activity above root, and preserve its owner during teardown.
+                // Never publish the task as com.android.systemui or android's
+                // internal trampoline: pick the top provider activity above root,
+                // and preserve its owner during teardown.
                 ActivityRecord providerActivity = task.getActivity(
                         record -> !record.finishing
-                                && !WIDGET_SETUP_ACTIVITY.equals(record.mActivityComponent),
-                        false /* traverseTopToBottom */);
+                                && !WIDGET_SETUP_ACTIVITY.equals(record.mActivityComponent)
+                                && !"android".equals(record.packageName),
+                        true /* traverseTopToBottom */);
                 owner = providerActivity != null
                         ? providerActivity.packageName
                         : lastOwner;

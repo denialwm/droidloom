@@ -54,6 +54,7 @@ public final class WidgetSetupActivity extends Activity {
 
         if (savedInstanceState != null) {
             launchUptimeMs = savedInstanceState.getLong("launch_uptime_ms", SystemClock.uptimeMillis());
+            reported = savedInstanceState.getBoolean("reported", false);
             return;
         }
 
@@ -75,6 +76,7 @@ public final class WidgetSetupActivity extends Activity {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putLong("launch_uptime_ms", launchUptimeMs);
+        outState.putBoolean("reported", reported);
     }
 
     @Override
@@ -100,7 +102,7 @@ public final class WidgetSetupActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (!reported) {
+        if (!reported && !isChangingConfigurations()) {
             sendReport(RESULT_USER_CANCELED);
         }
         super.onDestroy();

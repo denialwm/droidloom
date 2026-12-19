@@ -15,6 +15,7 @@ import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
@@ -40,8 +41,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -81,11 +80,8 @@ public final class WidgetHostService extends Service {
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService previewExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "DroidloomWidgetPreviews");
-        t.setDaemon(true);
-        return t;
-    });
+    private HandlerThread previewThread;
+    private Handler previewHandler;
     private final AtomicInteger inFlightPreviews = new AtomicInteger(0);
     private final Map<String, HostedWidget> widgets = new HashMap<>();
     private final Set<String> seenInSync = new HashSet<>();
@@ -335,6 +331,9 @@ public final class WidgetHostService extends Service {
     public void onCreate() {
         super.onCreate();
         incomingMessenger = new Messenger(new IncomingHandler(Looper.getMainLooper()));
+        previewThread = new HandlerThread("DroidloomWidgetPreviews");
+        previewThread.start();
+        previewHandler = new Handler(previewThread.getLooper());
         appWidgetManager = getSystemService(AppWidgetManager.class);
         store = new WidgetStore(this);
         appWidgetHost = new AppWidgetHost(this, HOST_ID) {
@@ -365,7 +364,11 @@ public final class WidgetHostService extends Service {
         resetSession();
         stopListeningAndTrim();
         activeHost = null;
-        previewExecutor.shutdownNow();
+        if (previewThread != null) {
+            previewThread.quitSafely();
+            previewThread = null;
+            previewHandler = null;
+        }
         Log.i(TAG, "WidgetHostService destroyed");
         super.onDestroy();
     }
@@ -697,8 +700,13 @@ public final class WidgetHostService extends Service {
         if (kind.isEmpty()) return;
 
         cancelIdleUnbind();
+        Handler worker = previewHandler;
+        if (worker == null) {
+            sendPreviewFailed(serial, kind);
+            return;
+        }
         inFlightPreviews.incrementAndGet();
-        previewExecutor.execute(() -> {
+        worker.post(() -> {
             try {
                 WidgetPreviewRenderer.Result res = WidgetPreviewRenderer.render(
                         this, kind, widthPx, heightPx, dpi);

@@ -40,6 +40,7 @@
             android:process=":widgets"
             android:exported="false"
             android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|fontScale"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".mediaprojection.permission.MediaProjectionPermissionActivity"
             android:exported="true" android:excludeFromRecents="true"

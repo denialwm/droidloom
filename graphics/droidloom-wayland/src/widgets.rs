@@ -341,6 +341,7 @@ pub(super) struct Widgets {
     instances_done: Option<bool>,
     catalog_builder: Option<CatalogBuilder>,
     pending_previews: BTreeMap<u32, PendingPreview>,
+    requested_previews: BTreeMap<u32, (u32, u32)>,
     data_dir: Option<PathBuf>,
     preview_cache_dir: Option<PathBuf>,
     next_token_seq: u64,
@@ -394,6 +395,7 @@ impl Widgets {
             instances_done: None,
             catalog_builder: None,
             pending_previews: BTreeMap::new(),
+            requested_previews: BTreeMap::new(),
             data_dir,
             preview_cache_dir,
             next_token_seq: 1,
@@ -488,6 +490,7 @@ impl Widgets {
         self.guest = None;
         self.outbound.clear();
         self.catalog_builder = None;
+        self.requested_previews.clear();
         for (serial, pending) in std::mem::take(&mut self.pending_previews) {
             if let Some(source) = &self.source {
                 source.preview_failed(serial, pending.kind);
@@ -625,6 +628,7 @@ impl Widgets {
                 source.preview_failed(chunk.serial, chunk.kind);
             }
             self.pending_previews.remove(&chunk.serial);
+            self.requested_previews.remove(&chunk.serial);
             return;
         }
         let Ok(raw) = decode_base64(&chunk.data_base64) else {
@@ -632,6 +636,7 @@ impl Widgets {
                 source.preview_failed(chunk.serial, chunk.kind);
             }
             self.pending_previews.remove(&chunk.serial);
+            self.requested_previews.remove(&chunk.serial);
             return;
         };
         let entry = self
@@ -652,6 +657,7 @@ impl Widgets {
             || entry.total_bytes.saturating_add(raw.len()) > MAX_PREVIEW_BYTES
         {
             self.pending_previews.remove(&chunk.serial);
+            self.requested_previews.remove(&chunk.serial);
             if let Some(source) = &self.source {
                 source.preview_failed(chunk.serial, chunk.kind);
             }
@@ -665,12 +671,16 @@ impl Widgets {
             let Some(done) = self.pending_previews.remove(&chunk.serial) else {
                 return;
             };
+            let (cache_w, cache_h) = self
+                .requested_previews
+                .remove(&chunk.serial)
+                .unwrap_or((done.width, done.height));
             let mut png = Vec::with_capacity(done.total_bytes);
             for part in done.chunks.into_iter().flatten() {
                 png.extend_from_slice(&part);
             }
             let written = self.preview_cache_dir.as_deref().is_some_and(|dir| {
-                write_preview_atomic(dir, &done.preview_key, done.width, done.height, &png).is_ok()
+                write_preview_atomic(dir, &done.preview_key, cache_w, cache_h, &png).is_ok()
             });
             if let Some(source) = &self.source
                 && !self.rejected
@@ -1163,6 +1173,7 @@ impl App {
             }
             GuestPacket::PreviewFailed { serial, kind } => {
                 self.widgets.pending_previews.remove(&serial);
+                self.widgets.requested_previews.remove(&serial);
                 if let Some(source) = &self.widgets.source
                     && !self.widgets.rejected
                 {
@@ -1738,14 +1749,19 @@ impl Dispatch<DenialWidgetSourceV1, ()> for App {
                 } else {
                     default_dpi(safe_scale)
                 };
-                let w_dp = f64::from(width) * (160.0 / f64::from(dpi));
-                let h_dp = f64::from(height) * (160.0 / f64::from(dpi));
+                let render_w = ((u64::from(width) * u64::from(safe_scale) + 60) / 120)
+                    .clamp(16, 1024) as u32;
+                let render_h = ((u64::from(height) * u64::from(safe_scale) + 60) / 120)
+                    .clamp(16, 1024) as u32;
+                let w_dp = f64::from(render_w) * (160.0 / f64::from(dpi));
+                let h_dp = f64::from(render_h) * (160.0 / f64::from(dpi));
+                state.widgets.requested_previews.insert(serial, (width, height));
                 let msg = serde_json::json!({
                     "type": "request_preview",
                     "serial": serial,
                     "kind": kind,
-                    "width_px": width,
-                    "height_px": height,
+                    "width_px": render_w,
+                    "height_px": render_h,
                     "dpi": dpi,
                     "width_dp": w_dp,
                     "height_dp": h_dp,
