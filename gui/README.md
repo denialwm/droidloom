@@ -3,10 +3,16 @@
 A small app of Droidloom's own (issue 47), written with GPUI and Denial's
 look, for the desktop and the phones:
 
-- whether Android runs, with Start and Stop;
+![Droidloom's window: Android running, app size, games driver and the app list](../assets/screenshots/droidloom-gui.webp)
+
+- whether Android runs, how long it took to boot and what it uses, with
+  Start, Stop and Restart;
+- Droidloom's settings: the size Android apps draw at, and the OpenGL
+  driver games start with;
 - Android's apps, each with Open;
-- a page per app, with Open and two switches: **Run in the background**
-  (Android's own "Allow background usage") and **Keep running when hidden**.
+- a page per app, with Open, its storage and actions, and two switches:
+  **Run in the background** (Android's own "Allow background usage") and
+  **Keep running when hidden**.
 
 Keep running when hidden (issue 136) is for compositors that suspend
 windows they do not show, as Hyprland does on every hidden workspace: the
