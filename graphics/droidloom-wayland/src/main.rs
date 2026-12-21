@@ -1152,47 +1152,56 @@ impl App {
         // layouts even when Wayland advertises them. Linear DMA-BUFs keep the
         // shared render targets importable across that boundary, including
         // laptops with multiple GPUs.
-        for fourcc in [DrmFourcc::Argb8888, DrmFourcc::Xrgb8888] {
-            if offered(fourcc).contains(&u64::from(Modifier::Linear)) {
-                return Ok((fourcc, vec![Modifier::Linear], &self.gbm));
-            }
+        let linear = || {
+            [DrmFourcc::Argb8888, DrmFourcc::Xrgb8888]
+                .into_iter()
+                .find(|fourcc| offered(*fourcc).contains(&u64::from(Modifier::Linear)))
+                .map(|fourcc| (fourcc, vec![Modifier::Linear], &self.gbm))
+        };
+        // NVIDIA is the exception: Mutter offers linear buffers on it but
+        // cannot bind one to a texture, and ends the connection
+        // (droidloom#122). Android renders through GPU forwarding on an
+        // NVIDIA GPU anyway, so its own layouts come first there, and linear
+        // only when it answers none.
+        let nvidia = gpu_layouts::is_nvidia(feedback.main_device());
+        if !nvidia && let Some(format) = linear() {
+            return Ok(format);
         }
-        // A compositor without linear buffers, as KWin on NVIDIA: its GPU's
-        // own layouts it imports and Vulkan, which Android renders with
-        // through GPU forwarding, draws into. The forwarding offers Android
-        // only layouts the compositor imports with and without alpha.
+        // A compositor without linear buffers, as KWin on NVIDIA, or one on
+        // NVIDIA: its GPU's own layouts it imports and Vulkan, which Android
+        // renders with through GPU forwarding, draws into. The forwarding
+        // offers Android only layouts the compositor imports with and without
+        // alpha.
         let gpu = self
             .gpu_targets
             .get_or_init(|| match gpu_layouts::open(feedback.main_device()) {
                 Ok(gpu) => {
                     eprintln!(
-                        "Droidloom: the compositor offers no linear buffers; window targets use \
-                         the {} layouts the Vulkan driver of {} draws into",
+                        "Droidloom: window targets use the {} layouts the Vulkan driver of {} \
+                         draws into",
                         gpu.layouts.len(),
                         gpu.node.display()
                     );
                     Some(gpu)
                 }
                 Err(error) => {
-                    eprintln!(
-                        "Droidloom: the compositor offers no linear buffers, and its GPU \
-                         answers no layouts: {error}"
-                    );
+                    eprintln!("Droidloom: the compositor's GPU answers no layouts: {error}");
                     None
                 }
             })
-            .as_ref()
-            .ok_or(PresenterError::NoRenderFormat)?;
+            .as_ref();
         let opaque = offered(DrmFourcc::Xrgb8888);
-        let modifiers = offered(DrmFourcc::Argb8888)
-            .into_iter()
-            .filter(|modifier| opaque.contains(modifier) && gpu.layouts.contains(modifier))
-            .map(Modifier::from)
-            .collect::<Vec<_>>();
-        if modifiers.is_empty() {
-            return Err(PresenterError::NoRenderFormat);
-        }
-        Ok((DrmFourcc::Argb8888, modifiers, &gpu.gbm))
+        let native = gpu.and_then(|gpu| {
+            let modifiers = offered(DrmFourcc::Argb8888)
+                .into_iter()
+                .filter(|modifier| opaque.contains(modifier) && gpu.layouts.contains(modifier))
+                .map(Modifier::from)
+                .collect::<Vec<_>>();
+            (!modifiers.is_empty()).then_some((DrmFourcc::Argb8888, modifiers, &gpu.gbm))
+        });
+        native
+            .or_else(|| linear().filter(|_| nvidia))
+            .ok_or(PresenterError::NoRenderFormat)
     }
 
     fn published_formats(&self) -> Result<Vec<FormatModifier>, PresenterError> {

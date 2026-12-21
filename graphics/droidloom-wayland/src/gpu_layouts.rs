@@ -26,6 +26,13 @@ pub struct Targets {
     pub layouts: Vec<u64>,
 }
 
+/// Whether NVIDIA's kernel driver runs DRM device `device`, a `dev_t`.
+pub fn is_nvidia(device: u64) -> bool {
+    let (major, minor) = (libc::major(device), libc::minor(device));
+    std::fs::read_link(format!("/sys/dev/char/{major}:{minor}/device/driver"))
+        .is_ok_and(|driver| driver.file_name().is_some_and(|name| name == "nvidia"))
+}
+
 /// Open the render node of the compositor's main device, `dev_t` `device`
 /// from its DMA-BUF feedback, and ask its Vulkan driver for its layouts.
 ///
