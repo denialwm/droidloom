@@ -65,9 +65,11 @@ impl Package {
         let (version, release) = version
             .rsplit_once('-')
             .ok_or("the pacman package has no release")?;
+        // The GUI is pacman only for now: Debian's and Fedora's runtime goes
+        // without it.
         let depends = values("depend")
             .into_iter()
-            .filter(|name| name.starts_with("droidloom-"))
+            .filter(|name| name.starts_with("droidloom-") && name != "droidloom-gui")
             .map(|name| match name.find(['<', '>', '=']) {
                 None => (name, None),
                 Some(at) => {
@@ -557,6 +559,21 @@ mod tests {
         assert!(spec.contains("Requires: droidloom-base = 0.1.0-49\n"));
         assert!(spec.contains("License: GPL-3.0-or-later AND LicenseRef-Mesa\n"));
         assert!(!spec.contains("Requires: glibc"));
+    }
+
+    #[test]
+    fn the_runtime_goes_without_the_gui_outside_pacman() {
+        let package = Package::parse(
+            "pkgname = droidloom-runtime\npkgver = 0.1.0-69\npkgdesc = Droidloom\nbuilddate = 1\nlicense = GPL-3.0-or-later\ndepend = droidloom-image=0.1.0-69\ndepend = droidloom-gui\ndepend = glibc\n",
+        )
+        .unwrap();
+        assert_eq!(package.depends.len(), 1);
+        assert!(!package.control(1).contains("droidloom-gui"));
+        assert!(
+            !package
+                .spec(Path::new("/packages/runtime"))
+                .contains("droidloom-gui")
+        );
     }
 
     #[test]

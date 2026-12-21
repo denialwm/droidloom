@@ -1,6 +1,6 @@
-# Droidloom's GUI, apart from Droidloom's own packages: droidloom-runtime
-# never needs it. `gui/tool package` fills this in and builds the program
-# first; package() only lays the files out.
+# Droidloom's window, built apart from Droidloom's own packages and installed
+# with them: droidloom-runtime depends on it. `gui/tool package` fills this in
+# and builds the program first; package() only lays the files out.
 pkgname=droidloom-gui
 pkgver=@VERSION@
 pkgrel=@RELEASE@
@@ -8,7 +8,7 @@ pkgdesc="Droidloom's window: whether Android runs, its apps, and how each runs"
 arch=(@ARCH@)
 url='https://github.com/denialwm/droidloom'
 license=(GPL-3.0-or-later)
-depends=(droidloom-runtime glibc gcc-libs wayland libxkbcommon fontconfig
+depends=(glibc gcc-libs wayland libxkbcommon fontconfig
   vulkan-icd-loader)
 options=(!strip !debug !lto)
 

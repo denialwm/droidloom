@@ -46,6 +46,9 @@ jobs:
           wait "$x86_64" || status=1
           wait "$aarch64" || status=1
           exit "$status"
+      # droidloom-runtime depends on it: the check installs it with them.
+      - name: Build Droidloom's window for each architecture
+        run: cargo run --locked -j 1 -p droidloom-package -- ship gui --sysroot "$DROIDLOOM_ARM64_SYSROOT"
       - name: Check package installation and lifecycle
         run: |
           set -o pipefail
@@ -64,9 +67,6 @@ jobs:
         run: cargo run --locked -j 1 -p droidloom-package -- ship gapps
       - name: Make the Debian and RPM packages
         run: cargo run --locked -j 1 -p droidloom-package -- ship distros
-      # After distros: the window is pacman only for now.
-      - name: Build Droidloom's window for each architecture
-        run: cargo run --locked -j 1 -p droidloom-package -- ship gui --sysroot "$DROIDLOOM_ARM64_SYSROOT"
       - name: Prepare pacman database and installer
         run: cargo run --locked -j 1 -p droidloom-package -- ship prepare
       - name: Upload packages and matching source

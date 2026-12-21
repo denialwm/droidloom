@@ -28,10 +28,17 @@ fn output(work: &Path, name: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(result.stdout)?)
 }
 
-/// Runtime and image, then the base when the directory holds one.
+/// Runtime and image, then the GUI and the base when the directory holds
+/// them. The runtime depends on droidloom-gui, so a release's check installs
+/// the one beside it; an older release has none.
 fn archives(packages: &Path, mount: &str) -> Result<Vec<String>> {
     let mut archives = Vec::new();
-    for prefix in ["droidloom-runtime-", "droidloom-image-", "droidloom-base-"] {
+    for prefix in [
+        "droidloom-runtime-",
+        "droidloom-image-",
+        "droidloom-gui-",
+        "droidloom-base-",
+    ] {
         let matches = fs::read_dir(&packages)?
             .collect::<std::io::Result<Vec<_>>>()?
             .into_iter()
@@ -41,7 +48,7 @@ fn archives(packages: &Path, mount: &str) -> Result<Vec<String>> {
                 name.starts_with(prefix) && name.ends_with(".pkg.tar.zst")
             })
             .collect::<Vec<_>>();
-        if matches.is_empty() && prefix == "droidloom-base-" {
+        if matches.is_empty() && matches!(prefix, "droidloom-gui-" | "droidloom-base-") {
             continue;
         }
         if matches.len() != 1 {
@@ -181,11 +188,17 @@ pub fn check(packages: &Path, previous: Option<&Path>) -> Result<()> {
     fs::create_dir_all(drm.join("devices/0000:0a:00.0"))?;
     fs::create_dir_all(drm.join("drivers/amdgpu"))?;
     symlink("../devices/0000:0a:00.0", drm.join("renderD129/device"))?;
-    symlink("../../drivers/amdgpu", drm.join("devices/0000:0a:00.0/driver"))?;
+    symlink(
+        "../../drivers/amdgpu",
+        drm.join("devices/0000:0a:00.0/driver"),
+    )?;
     // A release that reuses the published base is checked with a stand-in of
     // that base: same name, version and paths, empty images.
     let stand_in = fixture.path().join("base");
-    if current.len() == 2 {
+    if !current
+        .iter()
+        .any(|archive| archive.starts_with("/packages/droidloom-base-"))
+    {
         fs::create_dir(&stand_in)?;
         let decision = Decision::read(&packages.join("base.json"))?;
         let archive = base::stand_in(&decision.base, &stand_in)?;

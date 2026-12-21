@@ -25,8 +25,8 @@ pub enum Action {
     /// Make the x86_64 Debian and RPM packages from the pacman packages.
     Distros,
     /// Build droidloom-gui, Droidloom's window, beside each architecture's
-    /// packages, with gui/tool at the release's version. Pacman only: it
-    /// runs after `distros`, which never sees it.
+    /// packages, with gui/tool at the release's version. droidloom-runtime
+    /// depends on it; pacman only for now, so `distros` passes it by.
     Gui {
         /// ARM64 root filesystem the aarch64 program links against.
         #[arg(long)]

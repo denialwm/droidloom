@@ -30,9 +30,9 @@ icons are the ones Droidloom's catalog puts among the user's icons.
 ## Apart from Droidloom's build
 
 This folder is a Cargo workspace of its own, and so is `tool/`. Droidloom's
-workspace never reads it, and `droidloom-runtime` does not depend on the
-GUI's package. A release builds it through `tool` alone (`droidloom-package
-ship gui`), after Droidloom's own packages.
+workspace never reads it. A release builds it through `tool` alone
+(`droidloom-package ship gui`), after Droidloom's own packages and before
+their check.
 
 The toolkit is [denialwm/gpui](https://github.com/denialwm/gpui) and the look
 is `denial-look` and `denial-look-gpui` from
@@ -69,15 +69,16 @@ cargo run --locked --manifest-path gui/tool/Cargo.toml -- lock
 ## The package
 
 Every Droidloom release ships `droidloom-gui` for x86_64 and aarch64 in the
-same pacman repository (`pacman -S droidloom-gui`), at Droidloom's version
-and release from `packaging/arch/version.json`.
+same pacman repository, at Droidloom's version and release from
+`packaging/arch/version.json`. `droidloom-runtime` depends on it, so every
+installation and update brings the window.
 
 `droidloom-gui` installs `/usr/bin/droidloom-gui`, its launcher entry
 `org.droidloom.Droidloom.desktop` (the window's app ID), the lock as
-`/usr/share/droidloom-gui/SOURCE_LOCK.json` and the license. It depends on
-`droidloom-runtime`; nothing depends on it.
+`/usr/share/droidloom-gui/SOURCE_LOCK.json` and the license.
 
-Pacman only for now. APT, RPM and a Nix package are still to do.
+Pacman only for now: the Debian and RPM runtime leaves the dependency out.
+APT, RPM and a Nix package are still to do.
 
 ## Moving the lock
 

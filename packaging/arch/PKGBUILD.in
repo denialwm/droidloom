@@ -18,7 +18,7 @@ build() {
 }
 
 package_droidloom-runtime() {
-  depends=("droidloom-image=$pkgver-$pkgrel" glibc gcc-libs mesa libdrm wayland
+  depends=("droidloom-image=$pkgver-$pkgrel" droidloom-gui glibc gcc-libs mesa libdrm wayland
     libxkbcommon libpipewire pipewire systemd polkit util-linux e2fsprogs iproute2 nftables iptables android-tools
     vulkan-icd-loader tar zstd)
   optdepends=('wireplumber: automatic host audio routing (or another PipeWire session manager)')
