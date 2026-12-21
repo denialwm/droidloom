@@ -3,7 +3,8 @@
 //! broker shows Denial's sheet (`protocol/denial-user-verify-v1.xml`) and
 //! hands each credential the user types back to the supervisor, which checks
 //! it and answers. The broker judges nothing. Other compositors lack the
-//! global, and the prompt ends as cancelled.
+//! global: the broker says so with [`Message::CredentialNoSheet`], and the
+//! supervisor asks polkit, whose agent on the desktop shows its own dialog.
 
 use std::collections::VecDeque;
 use std::io;
@@ -117,16 +118,16 @@ pub fn serve(socket: &SeqPacket) -> io::Result<()> {
         return Err(io::Error::other("record for another endpoint"));
     };
     let Ok(connection) = Connection::connect_to_env() else {
-        send(socket, &Message::CredentialCancelled);
+        send(socket, &Message::CredentialNoSheet);
         return Ok(());
     };
     let Ok((globals, mut queue)) = registry_queue_init::<State>(&connection) else {
-        send(socket, &Message::CredentialCancelled);
+        send(socket, &Message::CredentialNoSheet);
         return Ok(());
     };
     let handle = queue.handle();
     let Ok(verifier) = globals.bind::<DenialUserVerifierV1, _, _>(&handle, 1..=1, ()) else {
-        send(socket, &Message::CredentialCancelled);
+        send(socket, &Message::CredentialNoSheet);
         return Ok(());
     };
     let mut credentials = Credential::Password as u32;

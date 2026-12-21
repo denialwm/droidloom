@@ -16,7 +16,8 @@
 //! broker sends what the user typed as [`Message::CredentialSecret`] until the
 //! supervisor closes it, or [`Message::CredentialCancelled`] when the user
 //! closed it. [`Message::CredentialOpened`] says the user turned from the
-//! fingerprint to the sheet.
+//! fingerprint to the sheet. A compositor without the sheet gets
+//! [`Message::CredentialNoSheet`] back, and the supervisor asks polkit instead.
 //!
 //! Volume and brightness come from Droidloom's `SystemUI` through
 //! `system_server`'s host channels, on one socket each. The broker sends the
@@ -66,6 +67,7 @@ const CREDENTIAL_WRONG: u32 = 50;
 const CREDENTIAL_CANCELLED: u32 = 51;
 const CREDENTIAL_CLOSE: u32 = 52;
 const CREDENTIAL_OPENED: u32 = 53;
+const CREDENTIAL_NO_SHEET: u32 = 54;
 const LOCATION_START: u32 = 64;
 const LOCATION_STOP: u32 = 65;
 const LOCATION_STATE: u32 = 66;
@@ -331,6 +333,9 @@ pub enum Message {
     /// The user turned from the fingerprint to the sheet: the fingerprint
     /// stops, as for Android's own button to the screen lock.
     CredentialOpened,
+    /// The compositor has no sheet for credentials: Denial's
+    /// `denial_user_verifier_v1` is missing.
+    CredentialNoSheet,
     /// Close the sheet: `accepted` when the credential proved the user.
     CredentialClose {
         /// The user proved themself.
@@ -741,6 +746,7 @@ impl Message {
             }
             Message::CredentialCancelled => Writer::new(CREDENTIAL_CANCELLED),
             Message::CredentialOpened => Writer::new(CREDENTIAL_OPENED),
+            Message::CredentialNoSheet => Writer::new(CREDENTIAL_NO_SHEET),
             Message::CredentialClose { accepted } => {
                 let mut writer = Writer::new(CREDENTIAL_CLOSE);
                 writer.u8(u8::from(*accepted));
@@ -902,6 +908,7 @@ impl Message {
             },
             CREDENTIAL_CANCELLED => Message::CredentialCancelled,
             CREDENTIAL_OPENED => Message::CredentialOpened,
+            CREDENTIAL_NO_SHEET => Message::CredentialNoSheet,
             CREDENTIAL_CLOSE => Message::CredentialClose {
                 accepted: reader.u8()? != 0,
             },
@@ -999,6 +1006,7 @@ mod tests {
             Message::CredentialWrong { retry_ms: 30_000 },
             Message::CredentialCancelled,
             Message::CredentialOpened,
+            Message::CredentialNoSheet,
             Message::CredentialClose { accepted: true },
             Message::LocationStart,
             Message::LocationStop,

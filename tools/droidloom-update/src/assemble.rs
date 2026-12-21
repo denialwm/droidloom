@@ -600,6 +600,11 @@ pub fn assemble_artifacts(
             &payload.join("usr/lib/systemd").join(name),
         )?;
     }
+    // The supervisor asks polkit with it where the desktop has no Denial sheet.
+    copy(
+        &repo.join("packaging/org.droidloom.confirm-credential.policy"),
+        &payload.join("usr/share/polkit-1/actions/org.droidloom.confirm-credential.policy"),
+    )?;
     Ok(())
 }
 

@@ -40,6 +40,7 @@ for required in \
     "$payload/usr/lib/systemd/user/droidloom-gpu.socket" \
     "$payload/usr/lib/systemd/user/droidloom-devices.service" \
     "$payload/usr/lib/systemd/user/droidloom-devices.socket" \
+    "$payload/usr/share/polkit-1/actions/org.droidloom.confirm-credential.policy" \
     "$payload/usr/lib/systemd/user/droidloom.service" \
     "$payload/usr/lib/systemd/system/droidloomd.service" \
     "$payload/usr/lib/environment.d/60-droidloom.conf" \
@@ -180,6 +181,8 @@ install -D -m 0644 "$payload/usr/lib/systemd/user/droidloom-devices.service" \
     /usr/lib/systemd/user/droidloom-devices.service
 install -D -m 0644 "$payload/usr/lib/systemd/user/droidloom-devices.socket" \
     /usr/lib/systemd/user/droidloom-devices.socket
+install -D -m 0644 "$payload/usr/share/polkit-1/actions/org.droidloom.confirm-credential.policy" \
+    /usr/share/polkit-1/actions/org.droidloom.confirm-credential.policy
 install -D -m 0644 "$payload/usr/lib/environment.d/60-droidloom.conf" \
     /usr/lib/environment.d/60-droidloom.conf
 

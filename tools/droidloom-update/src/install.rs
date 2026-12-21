@@ -81,6 +81,10 @@ const ALIASES: &[(&str, &str)] = &[
         "/etc/polkit-1/rules.d/49-droidloom.rules",
         "etc/polkit-1/rules.d/49-droidloom.rules",
     ),
+    (
+        "/usr/share/polkit-1/actions/org.droidloom.confirm-credential.policy",
+        "usr/share/polkit-1/actions/org.droidloom.confirm-credential.policy",
+    ),
 ];
 fn user(uid: u32) -> Result<String> {
     let record = output(Command::new("getent").args(["passwd", &uid.to_string()]))?;

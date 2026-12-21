@@ -208,7 +208,8 @@ public final class DroidloomFrameworkControl {
             }
             case 8: return DroidloomMediaScan.queue(service.mContext, request.getJSONArray("paths"));
             case 9: return DroidloomCredential.hostLocked(service.mContext, request.getBoolean("locked"));
-            case 10: return DroidloomCredential.received(service.mContext, request.getString("password"));
+            case 10: return DroidloomCredential.received(service.mContext, request.getString("password"),
+                    request.optBoolean("lock", true));
             case 11: return DroidloomCredential.answer(service.mContext, request.getLong("id"),
                     request.getBoolean("confirmed"));
             case 12: return DroidloomCredential.chosen(request.getLong("id"));

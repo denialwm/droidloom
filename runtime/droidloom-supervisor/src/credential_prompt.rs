@@ -1,11 +1,18 @@
 //! Android's credential prompts, answered with the host's screen lock. An app
-//! that asks to confirm the device credential gets the host user's PIN or
-//! account password, as on a phone: `system_server` announces each prompt on
-//! the framework's `credential-events` socket, the user's device broker shows
-//! the compositor's sheet, and what the user types comes back here. Root
-//! checks it, the PIN with the gatekeeper provider that holds the lock PIN and
-//! the password with PAM, then tells `system_server`, which attests the prompt
-//! with Android's own credential. The broker and the compositor judge nothing.
+//! or Settings that asks to confirm the device credential gets the host user's
+//! PIN or account password, as on a phone: `system_server` announces each
+//! prompt on the framework's `credential-events` socket, the user's device
+//! broker shows the compositor's sheet, and what the user types comes back
+//! here. Root checks it, the PIN with the gatekeeper provider that holds the
+//! lock PIN and the password with PAM, then tells `system_server`, which
+//! attests the prompt with Android's own credential. The broker and the
+//! compositor judge nothing.
+//!
+//! Only Denial has the sheet. On another desktop the broker says so, and root
+//! asks polkit on the broker's behalf with an action that takes the user's own
+//! password (`auth_self`): polkit finds the user's display session, its agent
+//! shows the desktop's dialog, and polkit checks the password and answers
+//! root alone.
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fs::{self, File, OpenOptions};
@@ -66,19 +73,28 @@ async fn run(spec: &CellSpec, stop: &Async<OwnedFd>) {
     }
 }
 
-/// A prompt the broker shows.
+/// A prompt the host shows: the broker's sheet, or polkit's agent.
 struct Prompt {
     broker: Arc<SeqPacket>,
     ended: Arc<AtomicBool>,
+    /// Polkit was asked, under `cancellation`.
+    polkit: Arc<AtomicBool>,
+    cancellation: String,
     thread: JoinHandle<()>,
 }
 
 impl Prompt {
-    /// Android ended it: the broker closes the sheet, and nothing answers.
+    /// Android ended it: the sheet or polkit's dialog closes, and nothing answers.
     fn end(&self) {
         self.ended.store(true, Ordering::Release);
         // SAFETY: a live socket descriptor owned by the broker handle.
         unsafe { libc::shutdown(self.broker.as_fd().as_raw_fd(), libc::SHUT_RDWR) };
+        if self.polkit.load(Ordering::Acquire) {
+            let cancellation = self.cancellation.clone();
+            let _ = std::thread::Builder::new()
+                .name("credential-cancel".into())
+                .spawn(move || polkit::cancel(&cancellation));
+        }
     }
 }
 
@@ -189,14 +205,16 @@ struct Ask {
 }
 
 impl Ask {
-    /// Asks the user's broker to show the sheet; the prompt's thread then
-    /// checks what the user types.
+    /// Asks the user's broker to show the sheet, or polkit where the
+    /// compositor has none; the prompt's thread then checks what the user
+    /// types.
     fn show(self, spec: &CellSpec, init: u32, id: u64) -> Result<Prompt, String> {
         let account = Account::of(spec.host_uid).ok_or("the cell owner has no host account")?;
-        let broker = Arc::new(broker(spec.host_uid)?);
+        let (broker, broker_pid) = broker(spec.host_uid)?;
+        let broker = Arc::new(broker);
         let pin = pin::Native::load(&account.home, spec.host_uid);
         let message = Message::CredentialAsk {
-            app: self.app,
+            app: self.app.clone(),
             title: self.title,
             description: self.description,
             pin: pin.is_some(),
@@ -206,17 +224,39 @@ impl Ask {
             .send_record(&message.encode(), &[])
             .map_err(|error| format!("the device broker did not take the prompt: {error}"))?;
         let ended = Arc::new(AtomicBool::new(false));
+        let asked_polkit = Arc::new(AtomicBool::new(false));
+        let cancellation = polkit::cancellation(id);
+        let uid = spec.host_uid;
+        let app = self.app;
         let thread = std::thread::Builder::new()
             .name("credential-prompt".into())
             .spawn({
                 let (broker, ended) = (Arc::clone(&broker), Arc::clone(&ended));
+                let (asked_polkit, cancellation) = (Arc::clone(&asked_polkit), cancellation.clone());
                 move || {
                     let opened = || {
                         if let Err(error) = chosen(init, id) {
                             eprintln!("credential prompt {id}: fingerprint not stopped: {error}");
                         }
                     };
-                    let confirmed = check(&broker, &account, pin.as_ref(), &opened);
+                    let polkit = || {
+                        asked_polkit.store(true, Ordering::Release);
+                        if ended.load(Ordering::Acquire) {
+                            return false;
+                        }
+                        match polkit::confirm(uid, broker_pid, &app, &cancellation) {
+                            Ok(confirmed) => confirmed,
+                            Err(error) => {
+                                eprintln!("credential prompt {id}: polkit: {error}");
+                                false
+                            }
+                        }
+                    };
+                    let (confirmed, sheet) = match check(&broker, &account, pin.as_ref(), &opened) {
+                        Outcome::Confirmed => (true, true),
+                        Outcome::Cancelled => (false, true),
+                        Outcome::NoSheet => (polkit(), false),
+                    };
                     if ended.load(Ordering::Acquire) {
                         return;
                     }
@@ -224,7 +264,7 @@ impl Ask {
                     if let Err(error) = &answered {
                         eprintln!("credential prompt {id} not answered: {error}");
                     }
-                    if confirmed {
+                    if confirmed && sheet {
                         let close = Message::CredentialClose {
                             accepted: answered.is_ok(),
                         };
@@ -236,13 +276,24 @@ impl Ask {
         Ok(Prompt {
             broker,
             ended,
+            polkit: asked_polkit,
+            cancellation,
             thread,
         })
     }
 }
 
-/// The user's device broker, which shows the compositor's sheet.
-fn broker(uid: u32) -> Result<SeqPacket, String> {
+/// How the broker's sheet ended.
+enum Outcome {
+    Confirmed,
+    Cancelled,
+    /// The compositor has no sheet.
+    NoSheet,
+}
+
+/// The user's device broker, which shows the compositor's sheet, and its
+/// process, which polkit asks for where the compositor has none.
+fn broker(uid: u32) -> Result<(SeqPacket, u32), String> {
     let path = format!("/run/user/{uid}/droidloom/credential.sock");
     let metadata = fs::symlink_metadata(&path)
         .map_err(|error| format!("the device broker is not listening: {error}"))?;
@@ -254,39 +305,40 @@ fn broker(uid: u32) -> Result<SeqPacket, String> {
         .set_nonblocking(false)
         .map_err(|error| error.to_string())?;
     match broker.peer_credentials() {
-        Ok(peer) if peer.uid == uid => Ok(broker),
+        Ok(peer) if peer.uid == uid => Ok((broker, peer.pid)),
         _ => Err("the device broker is not the cell owner's".into()),
     }
 }
 
-/// Checks each credential the user types until one proves them (true) or the
-/// sheet closes (false). A wrong one asks again. `opened` runs when the user
-/// turns from the fingerprint to the sheet.
+/// Checks each credential the user types until one proves them or the sheet
+/// closes. A wrong one asks again. `opened` runs when the user turns from the
+/// fingerprint to the sheet.
 fn check(
     broker: &SeqPacket,
     account: &Account,
     pin: Option<&pin::Native>,
     opened: &dyn Fn(),
-) -> bool {
+) -> Outcome {
     let mut bytes = vec![0; MAX_RECORD];
     let confirmed = loop {
         let record = match broker.receive_record_into(&mut bytes) {
             Ok(record) => record,
             Err(IpcError::Io(error)) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break false,
+            Err(_) => break Outcome::Cancelled,
         };
         let message = Message::decode(record.bytes);
         wipe(&mut bytes);
         let (is_pin, mut secret) = match message {
             Ok(Message::CredentialSecret { pin, secret }) => (pin, secret),
-            Ok(Message::CredentialCancelled) => break false,
+            Ok(Message::CredentialCancelled) => break Outcome::Cancelled,
+            Ok(Message::CredentialNoSheet) => break Outcome::NoSheet,
             Ok(Message::CredentialOpened) => {
                 opened();
                 continue;
             }
             _ => {
                 eprintln!("credential prompt: the device broker sent another record");
-                break false;
+                break Outcome::Cancelled;
             }
         };
         let checked = match (is_pin, pin) {
@@ -296,7 +348,7 @@ fn check(
         };
         wipe(&mut secret);
         let retry_ms = match checked {
-            Checked::Matched => break true,
+            Checked::Matched => break Outcome::Confirmed,
             Checked::Wrong(retry_ms) => retry_ms,
             Checked::Unavailable(error) => {
                 eprintln!("credential prompt: {error}");
@@ -305,7 +357,7 @@ fn check(
         };
         let wrong = Message::CredentialWrong { retry_ms };
         if broker.send_record(&wrong.encode(), &[]).is_err() {
-            break false;
+            break Outcome::Cancelled;
         }
     };
     wipe(&mut bytes);
@@ -360,6 +412,218 @@ impl Account {
         };
         let home = PathBuf::from(home);
         (home.is_absolute() && home != Path::new("/")).then_some(Self { name, home })
+    }
+}
+
+/// Whether the host user has a password to type, from their shadow entry as
+/// NSS gives it to root: `/etc/shadow`, or nss-systemd for systemd-homed
+/// users where `nsswitch.conf` lists `systemd` for `shadow`. An empty, `!` or
+/// `*` field means none. None when no source has an entry, such as a
+/// directory account checked elsewhere; the caller then keeps the lock.
+pub(super) fn host_has_password(uid: u32) -> Option<bool> {
+    let account = Account::of(uid)?;
+    let mut buffer = vec![0u8; 16 * 1024];
+    // SAFETY: zero is a valid spwd; getspnam_r fills it on success.
+    let mut entry: libc::spwd = unsafe { std::mem::zeroed() };
+    let mut found = std::ptr::null_mut();
+    // SAFETY: all output pointers refer to live, appropriately sized storage.
+    let status = unsafe {
+        libc::getspnam_r(
+            account.name.as_ptr(),
+            &raw mut entry,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &raw mut found,
+        )
+    };
+    let usable = (status == 0 && !found.is_null() && !entry.sp_pwdp.is_null()).then(|| {
+        // SAFETY: getspnam_r succeeded; the field lives in buffer until wiped.
+        usable_hash(unsafe { CStr::from_ptr(entry.sp_pwdp) }.to_bytes())
+    });
+    wipe(&mut buffer);
+    usable
+}
+
+fn usable_hash(hash: &[u8]) -> bool {
+    !hash.is_empty() && !matches!(hash[0], b'!' | b'*')
+}
+
+/// The host's prompt where Denial's sheet is missing. Root asks polkit on
+/// behalf of the user's broker process, which runs in the user's service
+/// manager: polkit takes the user's display session for it, where the
+/// desktop's agent runs. The action needs the user's own password, so the
+/// agent asks for it and polkit checks it; only polkit's reply to root counts.
+/// The subject is a process, never a session: polkit's rules engine aborts on
+/// session subjects (polkit 127, `polkitbackendduktapeauthority.c`).
+mod polkit {
+    use std::collections::HashMap;
+
+    use zbus::zvariant::Value;
+    use zbus::{Connection, Proxy};
+
+    /// Shipped as `org.droidloom.confirm-credential.policy`.
+    const ACTION: &str = "org.droidloom.confirm-credential";
+    const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
+    const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
+    const AUTHORITY_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
+    const ALLOW_USER_INTERACTION: u32 = 1;
+    /// Longest app name the dialog shows.
+    const MAX_APP: usize = 80;
+
+    pub(super) fn cancellation(id: u64) -> String {
+        format!("droidloom-credential-{id}")
+    }
+
+    /// The dialog's text. Agents may read markup, so the app's name, which
+    /// Android gives, keeps letters, digits, spaces and plain punctuation.
+    fn message(app: &str) -> String {
+        let app: String = app
+            .chars()
+            .filter(|c| c.is_alphanumeric() || " .,:;-_'()+".contains(*c))
+            .take(MAX_APP)
+            .collect();
+        let app = app.split_whitespace().collect::<Vec<_>>().join(" ");
+        if app.is_empty() {
+            "Android asks you to confirm it is you.".into()
+        } else {
+            format!("{app} in Android asks you to confirm it is you.")
+        }
+    }
+
+    async fn authority(bus: &Connection) -> zbus::Result<Proxy<'_>> {
+        Proxy::new(bus, AUTHORITY, AUTHORITY_PATH, AUTHORITY_INTERFACE).await
+    }
+
+    /// The process's start time in clock ticks, which polkit compares to
+    /// tell a process from a later one with the same PID.
+    fn start_time(pid: u32) -> Result<u64, String> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map_err(|error| format!("process {pid}: {error}"))?;
+        // Field 22; the name before the fields may hold spaces and parentheses.
+        stat.rsplit_once(')')
+            .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+            .and_then(|field| field.parse().ok())
+            .ok_or_else(|| format!("process {pid}: unreadable start time"))
+    }
+
+    /// Asks for `action` on behalf of the process `pid` of user `uid`; true
+    /// when polkit authorizes it. Only root may give the dialog's `message`.
+    async fn check(
+        bus: &Connection,
+        (pid, uid): (u32, u32),
+        action: &str,
+        message: Option<&str>,
+        flags: u32,
+        cancellation: &str,
+    ) -> Result<bool, String> {
+        let error = |error: zbus::Error| error.to_string();
+        let uid = i32::try_from(uid).map_err(|_| format!("user {uid} is out of range"))?;
+        let subject = (
+            "unix-process",
+            HashMap::from([
+                ("pid", Value::from(pid)),
+                ("start-time", Value::from(start_time(pid)?)),
+                ("uid", Value::from(uid)),
+            ]),
+        );
+        let details: HashMap<&str, &str> = message
+            .map(|message| ("polkit.message", message))
+            .into_iter()
+            .collect();
+        let (authorized, challenge, result): (bool, bool, HashMap<String, String>) =
+            authority(bus)
+                .await
+                .map_err(error)?
+                .call(
+                    "CheckAuthorization",
+                    &(subject, action, details, flags, cancellation),
+                )
+                .await
+                .map_err(error)?;
+        if !authorized && challenge && !result.contains_key("polkit.dismissed") {
+            eprintln!("polkit asked for no password: is a polkit agent running for the user?");
+        }
+        Ok(authorized)
+    }
+
+    /// Asks the user's agent to confirm it is them, with their own password,
+    /// on behalf of their process `pid`.
+    pub(super) fn confirm(
+        uid: u32,
+        pid: u32,
+        app: &str,
+        cancellation: &str,
+    ) -> Result<bool, String> {
+        futures_lite::future::block_on(async {
+            let bus = Connection::system()
+                .await
+                .map_err(|error| error.to_string())?;
+            check(
+                &bus,
+                (pid, uid),
+                ACTION,
+                Some(&message(app)),
+                ALLOW_USER_INTERACTION,
+                cancellation,
+            )
+            .await
+        })
+    }
+
+    /// Closes the agent's dialog of a prompt Android ended.
+    pub(super) fn cancel(cancellation: &str) {
+        let _ = futures_lite::future::block_on(async {
+            let bus = Connection::system().await?;
+            authority(&bus)
+                .await?
+                .call_method("CancelCheckAuthorization", &(cancellation,))
+                .await
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn messages_keep_plain_names() {
+            assert_eq!(
+                message("Play Store"),
+                "Play Store in Android asks you to confirm it is you."
+            );
+            assert_eq!(
+                message("<b>Bank</b> & co"),
+                "bBankb co in Android asks you to confirm it is you."
+            );
+            assert_eq!(message("  "), "Android asks you to confirm it is you.");
+        }
+
+        #[test]
+        fn start_times_follow_the_name() {
+            assert!(start_time(std::process::id()).is_ok());
+        }
+
+        /// Talks to the host's polkit without asking anyone, as `pkcheck`
+        /// does for a process: run by hand with `--ignored`.
+        #[test]
+        #[ignore = "needs the system bus and polkit"]
+        fn polkit_answers_for_a_process() {
+            // SAFETY: getuid has no preconditions.
+            let uid = unsafe { libc::getuid() };
+            let answer = futures_lite::future::block_on(async {
+                let bus = Connection::system().await.unwrap();
+                check(
+                    &bus,
+                    (std::process::id(), uid),
+                    "org.freedesktop.login1.power-off",
+                    None,
+                    0,
+                    "droidloom-credential-test",
+                )
+                .await
+            });
+            assert!(answer.is_ok(), "{answer:?}");
+        }
     }
 }
 
@@ -715,6 +979,16 @@ mod pam {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_fields_without_a_password() {
+        assert!(usable_hash(b"$y$j9T$salt$hash"));
+        assert!(!usable_hash(b""));
+        assert!(!usable_hash(b"!"));
+        assert!(!usable_hash(b"!$6$locked"));
+        assert!(!usable_hash(b"*"));
+        assert!(!usable_hash(b"!*"));
+    }
 
     #[test]
     fn pin_records_need_the_providers_handle() {

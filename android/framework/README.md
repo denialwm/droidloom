@@ -46,8 +46,10 @@ settings tile requests return a negative result, and text toasts complete their
 hidden callback and release the framework token. Screenshot requests complete
 without an image, media projection requests cancel, and shell/proto output file
 descriptors close. A cell with an Android credential is reported as locked until the
-framework verifies Droidloom's own; there is no credential-entry UI. Desktop locking
-and notification presentation belong to the host.
+framework verifies Droidloom's own; there is no credential-entry UI. Settings' own
+confirmation screens never open: the framework asks the host instead, and the screens
+that would change the lock start nothing (runtime layout contract, "Credential
+prompts"). Desktop locking and notification presentation belong to the host.
 
 The same process hosts event-driven clipboard and notification adapters. Private
 UID-authenticated descriptor handoffs connect them directly to the

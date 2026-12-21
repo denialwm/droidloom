@@ -6,7 +6,9 @@
 //!
 //! That credential stays with root (`authentication.rs`): each new
 //! `system_server` gets it from here before the lock state, and nothing else
-//! does.
+//! does. With it goes whether the host user has a password at all: without
+//! one Android keeps no lock either, and a credential Droidloom set at an
+//! earlier start is removed with it.
 use std::ffi::CString;
 use std::fs;
 use std::future::Future;
@@ -364,13 +366,18 @@ fn give_credential(spec: &CellSpec) -> Result<(u32, u64), String> {
     let inode = endpoint(init).ok_or("the framework is not listening yet")?;
     let password =
         crate::authentication::read_credential(spec).ok_or("no Android credential on the host")?;
+    // Without a shadow entry to read, the lock stays, as before.
+    let lock = super::credential_prompt::host_has_password(spec.host_uid).unwrap_or(true);
     let mut stream = connect(init)?;
     system_server(&stream)?;
     exchange(
         &mut stream,
         framework_wire::CREDENTIAL,
-        &serde_json::json!({"user": 0, "password": password}),
+        &serde_json::json!({"user": 0, "password": password, "lock": lock}),
     )?;
+    if !lock {
+        eprintln!("the host user has no password: Android gets no lock");
+    }
     Ok((init, inode))
 }
 

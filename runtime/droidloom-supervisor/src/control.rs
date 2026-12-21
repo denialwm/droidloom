@@ -2257,8 +2257,9 @@ fn android_boot_phase(properties: &[u8], launcher: bool, task_control: bool) -> 
         Some("Android boot completed; waiting for Droidloom native framework endpoint".into())
     } else if !task_control {
         Some("Android boot completed; waiting for Droidloom task control".into())
-    } else if property("sys.droidloom.credential") != Some("verified") {
-        // Until then Android finds only the few apps that run before the unlock.
+    } else if !matches!(property("sys.droidloom.credential"), Some("verified" | "none")) {
+        // Until then Android finds only the few apps that run before the unlock. "none":
+        // the host user has no password, so Android has no lock and unlocked by itself.
         Some(USER_LOCKED.into())
     } else {
         None

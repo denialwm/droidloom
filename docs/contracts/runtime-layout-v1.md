@@ -289,8 +289,9 @@ stays inside it.
 
 ## Credential prompts
 
-An Android app that asks to confirm the device credential gets the host
-user's screen lock. SystemUI hands the prompt to `system_server`'s
+Android never shows its own credential screen. An Android app that asks to
+confirm the device credential gets the host user's screen lock. SystemUI
+hands the prompt to `system_server`'s
 `droidloom.credential` service, which accepts SystemUI alone and announces it
 on `/dev/socket/droidloom-framework/credential-events` (system, 0600; root
 peers only): each open prompt when the supervisor connects, then each new one
@@ -302,12 +303,47 @@ fingerprint to the sheet, the broker says so and the supervisor sends
 framework operation 12; `system_server` presses Android's own button to the
 device credential, and BiometricService stops the fingerprint.
 
+Settings confirms through its own screens (`ConfirmLockPassword`,
+`ConfirmLockPattern` and their internal activities), started by
+`ChooseLockSettingsHelper`, which about thirty of its pages use, and by
+`ConfirmDeviceCredentialActivity` where it does not use BiometricPrompt.
+`ActivityStarter` hands those starts for user 0 to `DroidloomCredential`
+while Droidloom manages the credential (`sys.droidloom.credential` is
+`verified`): nothing starts, the same `ask` record goes to the supervisor
+with an ID from 2^62 up, and once the host confirmed, `system_server`
+verifies Droidloom's credential as the screen would have verified the typed
+one and sends the screen's result to the caller. A check returns
+`RESULT_OK`; a caller that asked for a Gatekeeper password handle
+(`request_gk_pw_handle` with `return_credentials`: fingerprint and face
+enrollment and settings) gets `gk_pw_handle`, and a forced verification with
+`return_credentials` gets `hw_auth_token`. A caller that wants the credential
+itself (`return_credentials` on a check, which only the screens that change
+the lock ask for) gets `RESULT_CANCELED`: the credential never leaves
+`system_server`. Remote lockscreen validation and the FRP and repair-mode
+users keep Settings' screens. The screens that change the lock
+(`ChooseLockGeneric` directly or as a SubSettings fragment,
+`ChooseLockPassword`, `ChooseLockPattern`, and `SetNewPasswordActivity`, which
+apps reach with `ACTION_SET_NEW_PASSWORD`) start nothing while the state is
+`verified` or `none`; the caller gets `RESULT_CANCELED`, and a notification on
+the `SECURITY` channel says that the Linux session's lock protects Android,
+or that Android has no lock because the Linux account has no password.
+Settings is left alone while the cell has a credential Droidloom did not set.
+
 For each prompt the supervisor connects, as root, to the broker's fourth
 socket, `%t/droidloom/credential.sock` in the same unit, after checking that
 the socket and its peer are the cell owner's. The broker shows the
 compositor's sheet (`denial_user_verifier_v1`) and passes what the user types
-back; other compositors lack the global and the prompt ends as cancelled. The
-supervisor checks the PIN with the gatekeeper provider that holds the lock
+back. Other compositors lack the global: the broker answers
+`CredentialNoSheet`, and the supervisor calls polkit's `CheckAuthorization`
+for `org.droidloom.confirm-credential` (`auth_self` for active sessions,
+`no` otherwise; `/usr/share/polkit-1/actions`) with user interaction, on
+behalf of the broker's process (`unix-process` with its PID, start time and
+UID). polkit takes the user's display session for that process, the
+desktop's polkit agent asks for the user's own password, and polkit answers
+root. The supervisor sets `polkit.message` to the app's name with markup
+characters removed, and cancels the check when Android ends the prompt.
+Subjects are processes, never sessions: polkit 127's rules engine aborts on a
+`unix-session` subject. The supervisor checks the PIN with the gatekeeper provider that holds the lock
 PIN (`/run/gatekeeper/worker.sock`, else `software.sock`), using the handle
 in the user's Denial PIN record, and the password with PAM's `login` stack.
 It answers with framework operation 11; `system_server` then attests a
@@ -327,7 +363,16 @@ unlock or a fingerprint match stays with root:
 - Android's hidden credential is `credential` in the cell's data directory
   (root, 0600), outside Android's storage. The supervisor moves one an earlier
   release left at `data/system/droidloom/credential` there, without following
-  links, and gives it only to system_server (`CREDENTIAL`, framework op 10).
+  links, and gives it only to system_server (`CREDENTIAL`, framework op 10),
+  with `"lock"`: whether the host user has a password. The supervisor reads
+  the user's shadow entry through NSS (`getspnam_r`), so systemd-homed users
+  count where `nsswitch.conf` lists `systemd` for `shadow`; an empty, `!` or
+  `*` field means no password, and an account without a shadow entry keeps
+  the lock. Without a password `system_server` sets no credential, removes one
+  Droidloom set at an earlier start (it verifies Droidloom's credential
+  first, so one it did not set stays and the cell stays `locked`), and sets
+  `sys.droidloom.credential` to `none` once user 0 is unlocked. A password
+  set later brings the credential back at the next start.
 - servicemanager runs as root. In the cell it lets only root register the
   fingerprint, gatekeeper and `ISharedSecret/droidloom` names, only KeyMint's
   user (or root) register KeyMint's, and no process take over a name a live
