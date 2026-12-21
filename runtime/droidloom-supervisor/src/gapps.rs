@@ -57,6 +57,9 @@ pub fn validate(spec: &CellSpec) -> Result<()> {
     let Some(directory) = &spec.gapps_dir else {
         return Ok(());
     };
+    if !directory.exists() {
+        return Err("Android's storage started with Google apps, and they are not installed any more. Install droidloom-gapps again, or start over on new storage without them with droidloomctl reset-data (the current storage is kept beside it)".into());
+    }
     trusted_file(&directory.join("manifest.json"))?;
     for role in ADDON_ROLES {
         trusted_file(&partition_image(spec, role))?;

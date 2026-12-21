@@ -368,17 +368,37 @@ fn compare(expected: &[Entry], found: &[Entry]) -> Result<()> {
     .into())
 }
 
+/// Renames `data_dir` to `NAME.LABEL-DATE` beside it, never over anything,
+/// and returns the new path; `None` when there is no storage to move.
+/// Android must be stopped.
+///
+/// # Errors
+/// Refuses a parent that is not root-owned and private, or a rename that fails.
+pub fn set_aside(data_dir: &Path, label: &str) -> Result<Option<PathBuf>> {
+    let name = data_dir
+        .file_name()
+        .ok_or("data_dir has no name")?
+        .to_str()
+        .ok_or("data_dir is not a UTF-8 name")?;
+    let parent = data_dir.parent().ok_or("data_dir has no parent")?;
+    host_storage::check_parent(parent)?;
+    match fs::symlink_metadata(data_dir) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let previous = parent.join(format!("{name}.{label}-{}", utc_stamp()));
+    rename_noreplace(data_dir, &previous)?;
+    fs::File::open(parent)?.sync_all()?;
+    Ok(Some(previous))
+}
+
 /// Unpack an archive from standard input, check it, and make it `data_dir`.
 /// Android must be stopped. The replaced storage is renamed, never removed.
 pub fn restore(data_dir: &Path) -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("a storage restore requires root".into());
     }
-    let name = data_dir
-        .file_name()
-        .ok_or("data_dir has no name")?
-        .to_str()
-        .ok_or("data_dir is not a UTF-8 name")?;
     let parent = data_dir.parent().ok_or("data_dir has no parent")?;
     host_storage::check_parent(parent)?;
     // A restore that stopped part way leaves only its own unpacked copy.
@@ -438,9 +458,7 @@ pub fn restore(data_dir: &Path) -> Result<()> {
         data_dir.display()
     );
     let staging = staging.keep();
-    if fs::symlink_metadata(data_dir).is_ok() {
-        let previous = parent.join(format!("{name}.before-restore-{}", utc_stamp()));
-        rename_noreplace(data_dir, &previous)?;
+    if let Some(previous) = set_aside(data_dir, "before-restore")? {
         report.push_str(&format!(
             "; the previous storage is kept at {}",
             previous.display()

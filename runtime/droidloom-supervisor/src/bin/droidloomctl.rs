@@ -69,6 +69,10 @@ enum Command {
         #[arg(long, default_value = DEFAULT_CELL_SPEC)]
         spec: PathBuf,
     },
+    /// Start Android over on new, empty storage. The current storage is
+    /// renamed beside it, not deleted. Google apps come with the new storage
+    /// when droidloom-gapps is installed. Asks for administrator rights.
+    ResetData,
     /// Update a source installation.
     Update {
         /// Discard updater-owned build outputs before rebuilding.
@@ -212,6 +216,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Command::Gpu { choice } = &cli.command {
         return gpu(choice.as_ref());
     }
+    if matches!(cli.command, Command::ResetData) {
+        return reset_data(cli.json);
+    }
     if !cli.cell && cli.socket == PathBuf::from(DEFAULT_CONTROL_SOCKET) {
         let operation = match &cli.command {
             Command::Start {
@@ -287,7 +294,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Command::Backup { .. } | Command::Restore { .. } => {
                 unreachable!("handled with the archive's file descriptor")
             }
-            Command::Gpu { .. } => unreachable!("handled by package setup"),
+            Command::Gpu { .. } | Command::ResetData => unreachable!("handled by package setup"),
             Command::Update { clean, build_only } => {
                 if PathBuf::from("/usr/share/droidloom/package.json").is_file() {
                     return Err("Droidloom came as a package; your package manager updates it.".into());
@@ -563,6 +570,30 @@ fn gpu(choice: Option<&droidloom_supervisor::host_gpu::GpuChoice>) -> Result<(),
     }
     if !command.status()?.success() {
         return Err("the GPU choice was not changed".into());
+    }
+    Ok(())
+}
+
+/// The package helper stops Droidloom and resets the storage as root; a
+/// Droidloom that was running starts again on the new storage.
+fn reset_data(json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if !PathBuf::from("/usr/share/droidloom/package.json").is_file() {
+        return Err("reset-data needs the installed package".into());
+    }
+    let running = droidloom_cpu_placement::command("systemctl")
+        .args(["--user", "is-active", "--quiet", "droidloom.service"])
+        .status()?
+        .success();
+    let status = droidloom_cpu_placement::command("/usr/lib/droidloom/droidloom-package-helper")
+        .arg("reset-data")
+        .status()?;
+    if !status.success() {
+        return Err("Android's storage was not reset".into());
+    }
+    if running {
+        println!("{}", session_lifecycle("start", json, None, false)?);
+    } else {
+        println!("Start Android on it with: droidloomctl start");
     }
     Ok(())
 }

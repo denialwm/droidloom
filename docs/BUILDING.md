@@ -911,9 +911,13 @@ GApps before the installation's first Android boot. Existing data is never wiped
 The runtime records Google-app selection and signers in the cell's data directory;
 updates with the same selection/signers refresh only Google parser caches.
 Changing selection or signers requires fresh data or a separately validated
-migration. To disable GApps, stop Droidloom, remove `gapps_dir` and select fresh
-data or restore a pre-GApps backup. Merely removing the package cannot undo
-Google updates and account state in `/data`; startup rejects that mixed state.
+migration. On storage where Android never started, package setup follows the
+add-on: it writes `gapps_dir` when the add-on is installed and drops it when it
+is not, so `pacman -R droidloom-gapps` followed by `droidloomctl reset-data`
+(fresh storage, the old one renamed beside it) disables GApps. Merely removing
+the package cannot undo Google updates and account state in `/data`; startup
+rejects that mixed state and names both ways out. Setup also runs before a
+start when the storage directories are missing, and makes them again.
 
 A separately validated migration must also reconcile existing applications'
 permission state. An app installed before GApps may request Google-defined

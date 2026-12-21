@@ -46,6 +46,13 @@ enum Action {
         /// auto, amd, intel, nvidia, qualcomm, mali or a PCI address.
         choice: Option<GpuChoice>,
     },
+    /// Start Android over on new storage; the current storage is kept beside it.
+    ResetData,
+    #[command(hide = true)]
+    ResetStorage {
+        #[arg(long)]
+        uid: u32,
+    },
     #[command(hide = true)]
     Setup {
         #[arg(long)]
@@ -208,10 +215,19 @@ fn environment(graphics: &Graphics) -> String {
 fn fresh_storage(data: &Path) -> bool {
     fs::read_dir(data.join("data")).map_or(true, |mut entries| entries.next().is_none())
 }
-/// Google apps start with Android's storage and cannot join it later, so setup
-/// selects an installed add-on while Android has never booted on the storage.
-fn selects_gapps(spec: &Value, addon: &Path, data: &Path) -> bool {
-    spec.get("gapps_dir").is_none() && addon.is_dir() && fresh_storage(data)
+/// Google apps start with Android's storage and can neither join nor leave it
+/// later, so on storage where Android never started the add-on's presence
+/// decides; on any other storage this is `None` and the choice stays.
+fn wanted_gapps(addon: &Path, data: &Path) -> Option<bool> {
+    fresh_storage(data).then(|| addon.is_dir())
+}
+/// Setup has work to do before a start: storage is missing, or fresh storage
+/// would start with a different choice of Google apps than the spec holds.
+fn storage_needs_setup(spec: &Value, addon: &Path, data: &Path) -> bool {
+    droidloom_supervisor::host_storage::DIRECTORIES
+        .iter()
+        .any(|name| !data.join(name).is_dir())
+        || wanted_gapps(addon, data).is_some_and(|wanted| wanted != spec.get("gapps_dir").is_some())
 }
 fn configuration(
     mut recipe: Value,
@@ -305,11 +321,11 @@ fn before_start() -> Result<()> {
     let version = read_json(Path::new(VERSION))?;
     let updated =
         optional_json(Path::new(STATE))?.is_none_or(|state| state["version"] != version);
-    let gapps = spec["data_dir"]
+    let storage = spec["data_dir"]
         .as_str()
-        .is_some_and(|data| selects_gapps(&spec, Path::new(GAPPS), Path::new(data)));
+        .is_some_and(|data| storage_needs_setup(&spec, Path::new(GAPPS), Path::new(data)));
     if !updated
-        && !gapps
+        && !storage
         && (HostGpu::list(sys)?.len() < 2
             || is_current(&spec, &graphics(sys, &chosen_gpu(Some(&spec))?)?))
     {
@@ -386,6 +402,15 @@ fn prepare() -> Result<()> {
         .arg(state_home))?;
     start_at_login(&account.home)
 }
+/// Through pkexec or sudo, the authenticated caller must be `uid`.
+fn check_invoker(uid: u32) -> Result<()> {
+    if let Ok(invoker) = std::env::var("PKEXEC_UID").or_else(|_| std::env::var("SUDO_UID")) {
+        if invoker.parse::<u32>()? != uid {
+            return Err("setup owner differs from the authenticated caller".into());
+        }
+    }
+    Ok(())
+}
 fn setup(
     uid: u32,
     gpu: Option<GpuChoice>,
@@ -395,11 +420,7 @@ fn setup(
 ) -> Result<()> {
     require_root()?;
     if !hook {
-        if let Ok(invoker) = std::env::var("PKEXEC_UID").or_else(|_| std::env::var("SUDO_UID")) {
-            if invoker.parse::<u32>()? != uid {
-                return Err("setup owner differs from the authenticated caller".into());
-            }
-        }
+        check_invoker(uid)?;
     }
     let account = user(uid)?;
     root_directory(Path::new(BASE), 0o755)?;
@@ -425,13 +446,23 @@ fn setup(
         &graphics,
     )?;
     let data = PathBuf::from(spec["data_dir"].as_str().unwrap());
-    if selects_gapps(&spec, Path::new(GAPPS), &data) {
-        spec["gapps_dir"] = json!(GAPPS);
-    } else if spec.get("gapps_dir").is_none() && Path::new(GAPPS).is_dir() {
-        println!(
-            "Google apps are installed but not active: Android already started on {} without them, and they need storage where Android never started. To start over with them, stop Droidloom, move that folder aside (it is kept as it is), then reinstall droidloom-gapps",
+    let installed = Path::new(GAPPS).is_dir();
+    match (wanted_gapps(Path::new(GAPPS), &data), spec.get("gapps_dir").is_some()) {
+        (Some(true), _) => spec["gapps_dir"] = json!(GAPPS),
+        (Some(false), _) => {
+            if let Some(spec) = spec.as_object_mut() {
+                spec.remove("gapps_dir");
+            }
+        }
+        (None, false) if installed => println!(
+            "Google apps are installed but not active: Android already started on {} without them, and they need new storage. To start over with them: droidloomctl reset-data (the current storage is kept beside it)",
             data.display()
-        );
+        ),
+        (None, true) if !installed => println!(
+            "Google apps are not installed, but Android started on {} with them and cannot start without them. Install droidloom-gapps again, or start over without them: droidloomctl reset-data (the current storage is kept beside it)",
+            data.display()
+        ),
+        (None, _) => {}
     }
     let data = data.as_path();
     root_directory(data, 0o700)?;
@@ -494,6 +525,61 @@ fn gpu(choice: Option<GpuChoice>) -> Result<()> {
         .arg("--gpu")
         .arg(choice.to_string()))?;
     println!("Restart Droidloom to use it: droidloomctl restart");
+    Ok(())
+}
+/// Explain the reset, then do it through pkexec as the caller.
+fn reset_data() -> Result<()> {
+    let uid = unsafe { libc::getuid() };
+    if unsafe { libc::geteuid() } == 0 {
+        return Err("run droidloomctl reset-data as your desktop user, without sudo".into());
+    }
+    let spec = optional_json(Path::new(SPEC))?
+        .ok_or("Droidloom is not set up yet; droidloomctl start sets it up on new storage")?;
+    if owner(&spec)? != uid {
+        return Err("Droidloom is configured for a different desktop user".into());
+    }
+    let data = spec["data_dir"].as_str().ok_or("missing Android data path")?;
+    eprintln!(
+        "Droidloom stops, and Android starts over on new, empty storage. The current storage is not deleted: it is renamed beside {data}."
+    );
+    if Path::new(GAPPS).is_dir() {
+        eprintln!("The new storage starts with Google apps, because droidloom-gapps is installed.");
+    } else {
+        eprintln!("The new storage starts without Google apps, because droidloom-gapps is not installed.");
+    }
+    eprintln!("Administrator authentication is needed to move Android's storage.");
+    run_as_administrator(
+        Command::new("pkexec")
+            .arg(HELPER)
+            .args(["reset-storage", "--uid"])
+            .arg(uid.to_string()),
+    )
+}
+/// Stop Droidloom, rename its storage aside and set up new storage, where
+/// Google apps follow the add-on's presence.
+fn reset_storage(uid: u32) -> Result<()> {
+    require_root()?;
+    check_invoker(uid)?;
+    let spec = optional_json(Path::new(SPEC))?.ok_or("Droidloom is not set up yet")?;
+    if owner(&spec)? != uid {
+        return Err("Droidloom is configured for a different desktop user".into());
+    }
+    let data = Path::new(spec["data_dir"].as_str().ok_or("missing Android data path")?);
+    if !data.starts_with("/var/lib/droidloom")
+        || data.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("Android data must remain below /var/lib/droidloom".into());
+    }
+    stop_runtime(Some(&spec))?;
+    let previous = droidloom_supervisor::storage_backup::set_aside(data, "before-reset")?;
+    setup(uid, None, None, None, true)?;
+    match previous {
+        Some(previous) => println!(
+            "Android starts on new storage. The previous storage is kept at {0} and still takes its space; once nothing in it is needed, delete it with: sudo rm -r {0}",
+            previous.display()
+        ),
+        None => println!("Android starts on new storage."),
+    }
     Ok(())
 }
 fn user_command(uid: u32, executable: &str) -> Result<Command> {
@@ -589,6 +675,8 @@ fn execute() -> Result<()> {
     match Cli::parse().action {
         Action::Prepare => prepare(),
         Action::Gpu { choice } => gpu(choice),
+        Action::ResetData => reset_data(),
+        Action::ResetStorage { uid } => reset_storage(uid),
         Action::Setup {
             uid,
             gpu,
@@ -652,18 +740,38 @@ mod tests {
         assert!(configuration(recipe(), Some(&previous), 1000, &GpuChoice::Auto, &drm(128)).is_err());
     }
     #[test]
-    fn setup_selects_installed_gapps_for_fresh_storage_only() {
+    fn gapps_follow_the_addon_on_fresh_storage_only() {
         let root = tempfile::tempdir().unwrap();
         let (addon, data) = (root.path().join("gapps"), root.path().join("storage"));
-        let spec = json!({});
-        assert!(!selects_gapps(&spec, &addon, &data));
+        assert_eq!(wanted_gapps(&addon, &data), Some(false));
         fs::create_dir(&addon).unwrap();
-        assert!(selects_gapps(&spec, &addon, &data));
+        assert_eq!(wanted_gapps(&addon, &data), Some(true));
         fs::create_dir_all(data.join("data")).unwrap();
-        assert!(selects_gapps(&spec, &addon, &data));
-        assert!(!selects_gapps(&json!({"gapps_dir": GAPPS}), &addon, &data));
+        assert_eq!(wanted_gapps(&addon, &data), Some(true));
         fs::create_dir(data.join("data/system")).unwrap();
-        assert!(!selects_gapps(&spec, &addon, &data));
+        assert_eq!(wanted_gapps(&addon, &data), None);
+    }
+    #[test]
+    fn start_sets_up_missing_storage_and_a_changed_gapps_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let (addon, data) = (root.path().join("gapps"), root.path().join("storage"));
+        let with = json!({"gapps_dir": GAPPS});
+        let without = json!({});
+        // Storage removed by hand: setup makes it again.
+        assert!(storage_needs_setup(&without, &addon, &data));
+        fs::create_dir_all(data.join("data")).unwrap();
+        fs::create_dir_all(data.join("metadata")).unwrap();
+        assert!(!storage_needs_setup(&without, &addon, &data));
+        // Fresh storage follows the add-on both ways.
+        assert!(storage_needs_setup(&with, &addon, &data));
+        fs::create_dir(&addon).unwrap();
+        assert!(storage_needs_setup(&without, &addon, &data));
+        assert!(!storage_needs_setup(&with, &addon, &data));
+        // Once Android started, the choice stays.
+        fs::create_dir(data.join("data/system")).unwrap();
+        assert!(!storage_needs_setup(&without, &addon, &data));
+        fs::remove_dir(&addon).unwrap();
+        assert!(!storage_needs_setup(&with, &addon, &data));
     }
     #[test]
     fn gpu_choice_reaches_the_spec_and_the_server() {

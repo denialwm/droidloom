@@ -167,20 +167,31 @@ Store, for both architectures, about 500 MiB to download. `sh install.sh
 --gapps` installs it; on an existing installation, `sudo pacman -S
 droidloom-gapps` does the same. Pacman upgrades it with the rest of Droidloom.
 
-Google apps must be there before Android first starts on its storage. On a new
-installation, or one where Android has never started, installing the package
-is all it takes. Where Android already started without them, the package says
-so and leaves that storage alone. To start over with Google apps there:
+Google apps start with Android's storage and stay with it: they can neither
+join storage where Android already started nor leave it. On a new installation,
+or one where Android has never started, installing the package is all it takes.
+Where Android already started, the package says so and leaves that storage
+alone. To start over on new storage, with Google apps:
 
 ```console
-droidloomctl stop
-sudo mv /var/lib/droidloom/users/$(id -u)/data /var/lib/droidloom/users/$(id -u)/data-before-gapps
 sudo pacman -S droidloom-gapps
-droidloomctl start
+droidloomctl reset-data
 ```
 
-The old storage stays in `data-before-gapps`; `droidloomctl backup` before the
-move keeps a copy of it as an archive too.
+or without them:
+
+```console
+sudo pacman -R droidloom-gapps
+droidloomctl reset-data
+```
+
+`reset-data` asks for administrator rights, stops Droidloom, renames the
+storage to `DATA_DIR.before-reset-DATE` and sets up new, empty storage, with
+Google apps when `droidloom-gapps` is installed. Droidloom starts again on it
+if it was running. Android's apps, their data and accounts stay in the renamed
+folder, never deleted: `droidloomctl backup` before the reset keeps a copy as
+an archive too, which `restore` can bring back later. The renamed folder keeps
+taking its space until you delete it.
 
 `droidloom-base` comes with them as a dependency.
 
@@ -498,6 +509,10 @@ a phone can be backed up from another computer:
 ssh phone droidloomctl backup - > android-backup.tar.zst
 ssh phone sudo droidloomctl restore - < android-backup.tar.zst
 ```
+
+To start over on new, empty storage instead, `droidloomctl reset-data`
+renames the current storage to `DATA_DIR.before-reset-DATE`; see
+[Google apps](#google-apps).
 
 `restore` needs root. It unpacks next to the current storage, checks every
 entry against the list, and only then puts it in place. The storage it replaces
