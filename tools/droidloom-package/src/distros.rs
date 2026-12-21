@@ -27,9 +27,11 @@ const DEBIAN_DEPENDS: &str = "libc6 (>= 2.39), libgcc-s1, libgbm1, libdrm2, libw
 libxkbcommon0, libpipewire-0.3-0t64, libvulkan1, pipewire, systemd, polkitd, pkexec, util-linux, \
 e2fsprogs, iproute2, nftables, iptables, adb, kmod, tar, zstd";
 const DEBIAN_RECOMMENDS: &str = "wireplumber, mesa-vulkan-drivers";
-const FEDORA_REQUIRES: &str = "glibc >= 2.39, libgcc, mesa-libgbm, libdrm, libwayland-client, \
-libxkbcommon, pipewire-libs, pipewire, vulkan-loader, systemd, polkit, util-linux, e2fsprogs, \
-iproute, nftables, iptables-nft, android-tools, kmod, tar, zstd";
+/// libgcc by the library it holds: Fedora's package is `libgcc`, openSUSE's
+/// `libgcc_s1`, and both provide it.
+const FEDORA_REQUIRES: &str = "glibc >= 2.39, libgcc_s.so.1()(64bit), mesa-libgbm, libdrm, \
+libwayland-client, libxkbcommon, pipewire-libs, pipewire, vulkan-loader, systemd, polkit, \
+util-linux, e2fsprogs, iproute, nftables, iptables-nft, android-tools, kmod, tar, zstd";
 const FEDORA_RECOMMENDS: &str = "wireplumber, mesa-vulkan-drivers";
 
 /// What a pacman package says about itself.
