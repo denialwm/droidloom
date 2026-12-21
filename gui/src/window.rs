@@ -1372,6 +1372,9 @@ fn say_figures(figures: Figures) -> Option<SharedString> {
     if let Some(up) = figures.up {
         parts.push(format!("Up {}", duration(up)));
     }
+    if let Some(boot) = figures.boot {
+        parts.push(format!("booted in {:.1} s", boot.as_secs_f64()));
+    }
     if let Some(memory) = figures.memory {
         parts.push(format!("{} memory", bytes(memory)));
     }
@@ -1509,12 +1512,13 @@ mod tests {
         assert_eq!(say_figures(Figures::default()), None);
         let line = say_figures(Figures {
             up: Some(Duration::from_secs(3_900)),
+            boot: Some(Duration::from_millis(8_420)),
             memory: Some(2_100_000_000),
             app_processes: Some(1),
         });
         assert_eq!(
             line.as_deref(),
-            Some("Up 1 h 5 min · 2.1 GB memory · 1 app running")
+            Some("Up 1 h 5 min · booted in 8.4 s · 2.1 GB memory · 1 app running")
         );
     }
 }

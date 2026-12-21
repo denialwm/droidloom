@@ -37,6 +37,8 @@ pub enum State {
 pub struct Figures {
     /// Since Android started.
     pub up: Option<Duration>,
+    /// From its start until apps could open; None while it boots.
+    pub boot: Option<Duration>,
     /// Memory charged to Android, without the file cache.
     pub memory: Option<u64>,
     /// The processes Android runs for apps.
@@ -153,6 +155,7 @@ fn figures_of(answer: &Value) -> Figures {
     let stats = &answer["stats"];
     Figures {
         up: stats["uptime_ms"].as_u64().map(Duration::from_millis),
+        boot: stats["ready_ms"].as_u64().map(Duration::from_millis),
         memory: stats["memory_bytes"].as_u64(),
         app_processes: stats["app_processes"].as_u64(),
     }
@@ -426,8 +429,9 @@ mod tests {
         );
         let figures = figures_of(&json!({"ok": true, "stats": {
             "ready": true, "uptime_ms": 90_000, "memory_bytes": 2_500_000_000_u64,
-            "app_processes": 12
+            "app_processes": 12, "ready_ms": 8_400
         }}));
+        assert_eq!(figures.boot, Some(Duration::from_millis(8_400)));
         assert_eq!(figures.up, Some(Duration::from_secs(90)));
         assert_eq!(figures.memory, Some(2_500_000_000));
         assert_eq!(figures.app_processes, Some(12));
