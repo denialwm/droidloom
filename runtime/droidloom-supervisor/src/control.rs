@@ -64,6 +64,9 @@ mod credential_prompt;
 #[path = "ui_mode.rs"]
 mod ui_mode;
 
+#[path = "time_zone.rs"]
+mod time_zone;
+
 #[path = "cpu_floor.rs"]
 mod cpu_floor;
 
@@ -572,6 +575,8 @@ struct ActiveCell {
     _credential_prompts: Option<host_lock::Watch>,
     /// Answers log requests while the daemon waits for Android.
     _diagnostics: Option<host_lock::Watch>,
+    /// Keeps Android's time zone on the host's.
+    _time_zone: Option<time_zone::TimeZoneWatch>,
 }
 impl ActiveCell {
     fn ready_init(&self, progress: &Reporter) -> Result<u32, ControlError> {
@@ -766,6 +771,7 @@ impl Daemon {
             _power_relay: power_relay::start(&spec),
             _credential_prompts: credential_prompt::start(&spec),
             _diagnostics: diagnostics,
+            _time_zone: time_zone::start(&spec),
         });
         self.last_exit = None;
         Ok(self.success(format!("started cell {}", spec.id())))

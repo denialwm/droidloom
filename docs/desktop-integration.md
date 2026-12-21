@@ -55,6 +55,12 @@ host from suspend. Every other Android alarm waits until the computer is awake.
 Phones and tablets keep Android's own behaviour: they wake with a dark screen and
 suspend again. The host's chassis decides, as `hostnamectl chassis` shows it.
 
+## Time zone
+
+Android keeps the host's time zone: `droidloomd` sets it once Android answers
+and again whenever `/etc/localtime` changes, as `timedatectl set-timezone` does
+it. Android's own time zone setting stays automatic.
+
 ## Links
 
 A web link opened in an Android app goes to the Android app that owns it, as
