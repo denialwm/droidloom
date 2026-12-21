@@ -45,7 +45,7 @@ whose US characters would replace the layout's symbols. Its character map also
 remaps the scan code where that layout moves keys; otherwise the receiver's
 US-position key code stands.
 
-The receiver validates input ABI 9 and rejects stale incarnations. It sleeps in
+The receiver validates input ABI 10 and rejects stale incarnations. It sleeps in
 socket polling at idle, cancels keys/gestures on disconnect or route retirement,
 and retains Binder tokens through cancellation dispatch. Native input ABI 2
 metadata prevents mixed framework/Composer builds. The Wayland presenter writes
@@ -62,7 +62,7 @@ payloads travel directly to the host. No standalone input bridge remains.
 controllers without a `/dev/input` node. The presenter watches the host's
 `/dev/input`, opens every node with gamepad or joystick buttons and no letter
 keys or pointer buttons (Steam's virtual gamepad aside, which mirrors a
-physical one), and sends its descriptor in an input ABI 9 controller record.
+physical one), and sends its descriptor in an input ABI 10 controller record.
 The receiver hands it to `EventHub::addHostController`, which opens it as an
 ordinary evdev device: Android's key layouts by vendor and product, axes,
 rumble and player lights all apply. The device keeps a duplicate, so a reopen
@@ -78,3 +78,33 @@ application's window, and is dropped while no Droidloom window has focus.
 Switching applications cancels buttons still held in the one that lost them.
 A disconnect detaches every controller; the presenter hands them over again
 on the next connection.
+
+## Stylus
+
+Android sees the host's pen as a stylus, not a finger. The presenter binds
+`zwp_tablet_manager_v2`, so the compositor hands it tablet tools instead of
+the virtual touch it gives clients without tablet support. Each tool frame on
+an Android window becomes one input ABI 10 stylus record: whether the tool is
+in range and touching, pen or eraser, the two side buttons, pressure and hover
+distance (normalized), and tilt in hundredths of a degree. On a widget or a
+title bar the presenter draws itself, the tip acts as a finger.
+
+The receiver keeps what Android has seen of the stylus and turns each record
+into the events Android's own reader sends for a stylus on a touchscreen, in
+its order: button releases, `HOVER_EXIT`, `DOWN`/`MOVE`/`UP`, `HOVER_ENTER`/
+`HOVER_MOVE`, button presses. Events carry `TOOL_TYPE_STYLUS` or
+`TOOL_TYPE_ERASER`, source touchscreen and stylus, `BUTTON_STYLUS_PRIMARY` and
+`BUTTON_STYLUS_SECONDARY`, and the axes `AXIS_PRESSURE`, `AXIS_DISTANCE`,
+`AXIS_TILT` and `AXIS_ORIENTATION`, which come from the tilt as
+`TouchInputMapper` computes them. Each event is recorded as Android accepts it,
+so a rejected one leaves an exact state to cancel. A pen that moves to another
+window, swaps to the eraser end, or whose window closes, first ends where it
+was: held buttons are released and a stroke is lifted or cancelled.
+
+`0007-droidloom-host-stylus.patch` registers a `Droidloom Host Stylus` beside
+the host keyboard: an external stylus with a 0..65535 pressure axis and no
+device node, so apps looking for a stylus find one. Pen events carry its
+device ID, and InputDispatcher keeps that ID for stylus events injected for an
+application token, as it does for host keys: the pen is its own stream, beside
+the fingers' rather than inside it.
+

@@ -118,6 +118,15 @@ touch gesture. A wheel notch, or its high-resolution fraction, is one Android
 notch; a touchpad moves content as far as the fingers move, 64 dp per notch at
 the task's density.
 
+A pen or eraser reaches Android as a stylus through `zwp_tablet_v2`: hover,
+contact, pressure, distance, tilt and the two side buttons, on the host stylus
+device apart from fingers. Each tool frame is one stylus record holding the
+tool's whole state; the receiver derives the hover, contact and button events
+Android's reader would send. A tip down on a widget or a client-drawn title
+bar acts as a finger. Task retirement, disconnect and display-off end the pen
+where Android shows it, as they end contacts, and a cancelled stroke stays
+ignored until the tip lifts. See `android/inputflinger/README.md`, "Stylus".
+
 ## Wayland and Denial
 
 The presenter requires `xdg-shell` and `linux-dmabuf` v4 feedback. Without

@@ -18,14 +18,13 @@ use smithay_client_toolkit::reexports::csd_frame::{
 use smithay_client_toolkit::seat::pointer::{
     BTN_LEFT, BTN_RIGHT, PointerData, PointerEvent, PointerEventKind, ThemeSpec, ThemedPointer,
 };
-use smithay_client_toolkit::seat::touch::TouchData;
 use smithay_client_toolkit::seat::SeatError;
 use smithay_client_toolkit::shell::xdg::XdgSurface;
 use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::subcompositor::SubcompositorState;
 use wayland_client::globals::GlobalList;
-use wayland_client::protocol::{wl_pointer, wl_seat, wl_surface, wl_touch};
+use wayland_client::protocol::{wl_pointer, wl_seat, wl_surface};
 use wayland_client::{Connection, Proxy, QueueHandle};
 use wayland_protocols::xdg::shell::client::xdg_toplevel;
 
@@ -186,7 +185,7 @@ impl App {
     }
 
     /// The window whose title bar or border `surface` is, told where it is pointed at.
-    fn title_bar_at(
+    pub(super) fn title_bar_at(
         &mut self,
         surface: &wl_surface::WlSurface,
         (x, y): (f64, f64),
@@ -251,12 +250,12 @@ impl App {
         true
     }
 
-    /// Whether the finger went down on a title bar.
+    /// Whether the finger, or a pen's tip, went down on a title bar.
     pub(super) fn title_bar_touched(
         &mut self,
         conn: &Connection,
         qh: &QueueHandle<Self>,
-        touch: &wl_touch::WlTouch,
+        seat: Option<&wl_seat::WlSeat>,
         surface: &wl_surface::WlSurface,
         (serial, time, id): (u32, u32, i32),
         position: (f64, f64),
@@ -268,19 +267,19 @@ impl App {
             return false;
         };
         self.title_bars.as_mut().expect("checked").touched = Some((id, object));
-        if let Some(data) = touch.data::<TouchData>() {
+        if let Some(seat) = seat {
             let click = (FrameClick::Normal, time, true);
-            self.click_title_bar(conn, qh, object, data.seat(), serial, click);
+            self.click_title_bar(conn, qh, object, seat, serial, click);
         }
         true
     }
 
-    /// Whether the finger that went up had gone down on a title bar.
+    /// Whether the finger or tip that went up had gone down on a title bar.
     pub(super) fn title_bar_released(
         &mut self,
         conn: &Connection,
         qh: &QueueHandle<Self>,
-        touch: &wl_touch::WlTouch,
+        seat: Option<&wl_seat::WlSeat>,
         (serial, time, id): (u32, u32, i32),
     ) -> bool {
         let Some((_, object)) = self
@@ -290,9 +289,9 @@ impl App {
         else {
             return false;
         };
-        if let Some(data) = touch.data::<TouchData>() {
+        if let Some(seat) = seat {
             let click = (FrameClick::Normal, time, false);
-            self.click_title_bar(conn, qh, object, data.seat(), serial, click);
+            self.click_title_bar(conn, qh, object, seat, serial, click);
         }
         if let Some(bar) = self.title_bar(object) {
             bar.frame.click_point_left();

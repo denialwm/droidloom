@@ -2,8 +2,9 @@
 use droidloom_denial_ipc::{IpcError, SeqPacket};
 use droidloom_denial_protocol::{InputEvent, TouchAction};
 use droidloom_input_protocol::{
-    MAX_POINTER_ID, PROTOCOL_MAJOR, RECORD_BYTES, encode_controller, encode_controller_focus,
-    encode_display_power, encode_key, encode_scroll, encode_touch, scale_fixed,
+    MAX_POINTER_ID, PROTOCOL_MAJOR, RECORD_BYTES, StylusFrame, encode_controller,
+    encode_controller_focus, encode_display_power, encode_key, encode_scroll, encode_stylus,
+    encode_touch, scale_fixed, stylus,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -32,6 +33,8 @@ pub(super) struct DirectInput {
     controllers: BTreeMap<u32, OwnedFd>,
     /// The task controllers go to, as task and incarnation.
     controller_focus: Option<(u64, u64)>,
+    /// The route Android shows the stylus in, hovering or touching.
+    stylus: Option<Route>,
 }
 
 impl DirectInput {
@@ -119,6 +122,7 @@ impl DirectInput {
         self.socket = None; // EOF makes InputFlinger cancel held input.
         self.queue.clear();
         self.pointers.clear();
+        self.stylus = None;
         self.requested = false;
     }
 
@@ -131,7 +135,9 @@ impl DirectInput {
             self.enqueue(encode_display_power(power))?;
         }
         if !power {
-            self.pointers.clear(); // The receiver resets its shared gesture on power-off.
+            // The receiver resets its shared gesture and the stylus on power-off.
+            self.pointers.clear();
+            self.stylus = None;
         }
         Ok(())
     }
@@ -141,14 +147,77 @@ impl DirectInput {
             let display = route.display;
             self.cancel_display(display, timestamp)?;
         }
-        Ok(())
+        self.cancel_stylus(timestamp)
     }
 
     pub fn retire_route(&mut self, route: Route, timestamp: u64) -> Result<(), String> {
         if self.pointers.values().any(|(_, owner)| *owner == route) {
             self.cancel_display(route.display, timestamp)?;
         }
+        if self.stylus == Some(route) {
+            self.cancel_stylus(timestamp)?;
+        }
         Ok(())
+    }
+
+    /// Whether Android shows the stylus in `route`.
+    pub fn holds_stylus(&self, route: Route) -> bool {
+        self.stylus == Some(route)
+    }
+
+    /// End the stylus where Android shows it: a stroke is cancelled, a hover
+    /// left, held buttons released.
+    fn cancel_stylus(&mut self, timestamp: u64) -> Result<(), String> {
+        let Some(route) = self.stylus.take() else {
+            return Ok(());
+        };
+        let frame = StylusFrame {
+            state: stylus::CANCEL,
+            ..StylusFrame::default()
+        };
+        let record = encode_stylus(
+            route.display,
+            route.task,
+            timestamp,
+            &frame,
+            route.incarnation,
+        )
+        .map_err(|e| e.to_string())?;
+        self.enqueue(record)
+    }
+
+    /// Send one stylus frame: logical coordinates become buffer pixels, the
+    /// rest travels as the presenter read it from the tablet tool.
+    pub fn send_stylus(
+        &mut self,
+        route: Route,
+        scale: (u32, u32),
+        timestamp: u64,
+        mut frame: StylusFrame,
+    ) -> Result<(), String> {
+        if self.socket.is_none() {
+            return Err("native input is reconnecting".into());
+        }
+        if frame.state & stylus::PROXIMITY == 0 && self.stylus != Some(route) {
+            return Ok(()); // Android shows no stylus there to take away.
+        }
+        let (Ok(x), Ok(y)) = (
+            scale_fixed(frame.x_fixed, scale.0, scale.1),
+            scale_fixed(frame.y_fixed, scale.0, scale.1),
+        ) else {
+            return self.fail("invalid stylus scale or coordinates");
+        };
+        (frame.x_fixed, frame.y_fixed) = (x, y);
+        let record = encode_stylus(
+            route.display,
+            route.task,
+            timestamp,
+            &frame,
+            route.incarnation,
+        )
+        .or_else(|error| self.fail(&format!("invalid native input: {error}")))?;
+        self.stylus = (frame.state & stylus::PROXIMITY != 0).then_some(route);
+        self.enqueue(record)
     }
 
     fn cancel_display(&mut self, display: u32, timestamp: u64) -> Result<(), String> {
@@ -572,6 +641,51 @@ mod tests {
                 horizontal: 1.0
             }
         );
+    }
+
+    #[test]
+    fn stylus_frames_are_scaled_and_cancelled_where_android_shows_the_pen() {
+        let (mut input, receiver) = connected();
+        let frame = StylusFrame {
+            state: stylus::PROXIMITY | stylus::CONTACT | stylus::PRIMARY,
+            x_fixed: 10 << 16,
+            y_fixed: 4 << 16,
+            pressure: u16::MAX,
+            distance: 0,
+            tilt_x: 1_500,
+            tilt_y: -2_000,
+        };
+        input.send_stylus(route(), (3, 2), 100, frame).unwrap();
+        let sent = sample(&receiver);
+        assert_eq!((sent.task, sent.action), (42, frame.state));
+        assert_eq!(
+            sent.payload,
+            Payload::Stylus {
+                x: 15.0,
+                y: 6.0,
+                pressure: 1.0,
+                distance: 0.0,
+                tilt_x: 15.0,
+                tilt_y: -20.0
+            }
+        );
+        assert!(input.holds_stylus(route()));
+        // Another task's retirement leaves the pen alone; its own cancels it.
+        let other = Route {
+            task: 43,
+            ..route()
+        };
+        input.retire_route(other, 110).unwrap();
+        assert!(input.holds_stylus(route()));
+        input.cancel_all(120).unwrap();
+        let cancelled = sample(&receiver);
+        assert_eq!((cancelled.task, cancelled.action), (42, stylus::CANCEL));
+        assert!(!input.holds_stylus(route()));
+        // Out of range where Android shows no pen sends nothing.
+        let away = StylusFrame::default();
+        input.send_stylus(route(), (1, 1), 130, away).unwrap();
+        input.send(route(), (1, 1), 1, 140, key()).unwrap();
+        assert!(matches!(sample(&receiver).payload, Payload::Key { .. }));
     }
 
     #[test]

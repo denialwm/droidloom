@@ -1,7 +1,7 @@
 //! Fixed-size records for the Android framework bridge.
 //!
 //! The Wayland compositor remains the physical-input authority. This protocol
-//! carries touch, scroll and keyboard events already routed to one
+//! carries touch, stylus, scroll and keyboard events already routed to one
 //! authenticated Android task surface. Game controllers are the one exception
 //! to forwarding: the host hands Android an open evdev descriptor per
 //! controller, the only record that carries one, and names the task that
@@ -15,7 +15,7 @@ use core::fmt;
 /// Marker at the start of every input record.
 pub const MAGIC: [u8; 4] = *b"DLIN";
 /// Wire protocol major version.
-pub const PROTOCOL_MAJOR: u16 = 9;
+pub const PROTOCOL_MAJOR: u16 = 10;
 
 /// Build metadata retained by the native sender for offline package verification.
 pub const BUILD_COMPATIBILITY: [u8; 26] = compatibility_marker(PROTOCOL_MAJOR);
@@ -55,6 +55,9 @@ pub const KIND_SCROLL: u8 = 7;
 pub const KIND_CONTROLLER: u8 = 8;
 /// Record kind for the task that receives game-controller input, or none.
 pub const KIND_CONTROLLER_FOCUS: u8 = 9;
+/// Record kind for one stylus frame: where the pen is, whether it touches,
+/// and its pressure, distance, tilt and buttons.
+pub const KIND_STYLUS: u8 = 10;
 /// Highest pointer identity accepted by Android `MotionEvent`.
 pub const MAX_POINTER_ID: u32 = 31;
 /// Highest key identity defined by Linux's evdev input ABI.
@@ -85,6 +88,8 @@ pub enum InputProtocolError {
     Record,
     /// Game controller identities are non-zero.
     Controller,
+    /// Stylus state bits or tilt are outside the protocol range.
+    Stylus,
 }
 
 impl fmt::Display for InputProtocolError {
@@ -101,6 +106,7 @@ impl fmt::Display for InputProtocolError {
             Self::Incarnation => "input requires a positive framework task incarnation",
             Self::Record => "invalid routed input record",
             Self::Controller => "game controller identity must be non-zero",
+            Self::Stylus => "stylus state or tilt is outside the protocol range",
         })
     }
 }
@@ -216,6 +222,104 @@ pub fn encode_scroll(
     record[24..28].copy_from_slice(&x_fixed.to_le_bytes());
     record[28..32].copy_from_slice(&y_fixed.to_le_bytes());
     record[32..36].copy_from_slice(&vertical_fixed.to_le_bytes());
+    record[36..40].copy_from_slice(&task_id.to_le_bytes());
+    record[40..48].copy_from_slice(&incarnation.to_le_bytes());
+    Ok(record)
+}
+
+/// Stylus state bits, carried in a stylus record's action byte.
+pub mod stylus {
+    /// The tool is in range of the tablet: hovering or touching.
+    pub const PROXIMITY: u8 = 1 << 0;
+    /// The tip touches the surface. Requires [`PROXIMITY`].
+    pub const CONTACT: u8 = 1 << 1;
+    /// The tool is an eraser, not a pen.
+    pub const ERASER: u8 = 1 << 2;
+    /// The first side button is held (Android `BUTTON_STYLUS_PRIMARY`).
+    pub const PRIMARY: u8 = 1 << 3;
+    /// The second side button is held (Android `BUTTON_STYLUS_SECONDARY`).
+    pub const SECONDARY: u8 = 1 << 4;
+    /// The host abandons the stylus stream: a stroke in progress is cancelled,
+    /// not lifted. Carries no other bit.
+    pub const CANCEL: u8 = 1 << 5;
+    /// Every defined bit.
+    pub const KNOWN: u8 = PROXIMITY | CONTACT | ERASER | PRIMARY | SECONDARY | CANCEL;
+    /// Largest tilt magnitude, in hundredths of a degree.
+    pub const MAX_TILT_CENTIDEGREES: i16 = 9_000;
+
+    /// Whether `state` is a combination the wire accepts.
+    #[must_use]
+    pub const fn valid(state: u8) -> bool {
+        state & !KNOWN == 0
+            && (state & CONTACT == 0 || state & PROXIMITY != 0)
+            && (state & CANCEL == 0 || state == CANCEL)
+    }
+}
+
+/// One stylus frame on the host, already in task-local buffer pixels.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StylusFrame {
+    /// [`stylus`] state bits.
+    pub state: u8,
+    /// Horizontal task-local coordinate, signed 16.16.
+    pub x_fixed: i32,
+    /// Vertical task-local coordinate, signed 16.16.
+    pub y_fixed: i32,
+    /// Normalized tip pressure from zero through 65,535; zero while hovering.
+    pub pressure: u16,
+    /// Normalized hover distance from zero (touching) through 65,535.
+    pub distance: u16,
+    /// Tilt toward positive x (right), hundredths of a degree, -9000..=9000.
+    pub tilt_x: i16,
+    /// Tilt toward positive y (down), hundredths of a degree, -9000..=9000.
+    pub tilt_y: i16,
+}
+
+/// Encode one routed stylus frame. Each record carries the whole state of the
+/// tool, so the receiver derives hover, contact and button transitions from
+/// the difference to the previous one.
+///
+/// # Errors
+///
+/// Rejects display and task identities Android cannot represent, undefined or
+/// contradictory state bits, and tilt beyond 90 degrees.
+pub fn encode_stylus(
+    android_display: u32,
+    task_id: u64,
+    timestamp_nanos: u64,
+    frame: &StylusFrame,
+    incarnation: u64,
+) -> Result<[u8; RECORD_BYTES], InputProtocolError> {
+    if incarnation == 0 || incarnation > i64::MAX as u64 {
+        return Err(InputProtocolError::Incarnation);
+    }
+    if android_display > i32::MAX as u32 {
+        return Err(InputProtocolError::AndroidDisplay);
+    }
+    let task_id = u32::try_from(task_id).map_err(|_| InputProtocolError::TaskId)?;
+    if task_id == 0 || task_id > i32::MAX as u32 {
+        return Err(InputProtocolError::TaskId);
+    }
+    if !stylus::valid(frame.state)
+        || frame.tilt_x.unsigned_abs() > stylus::MAX_TILT_CENTIDEGREES.unsigned_abs()
+        || frame.tilt_y.unsigned_abs() > stylus::MAX_TILT_CENTIDEGREES.unsigned_abs()
+    {
+        return Err(InputProtocolError::Stylus);
+    }
+
+    let mut record = [0_u8; RECORD_BYTES];
+    record[0..4].copy_from_slice(&MAGIC);
+    record[4..6].copy_from_slice(&PROTOCOL_MAJOR.to_le_bytes());
+    record[6] = KIND_STYLUS;
+    record[7] = frame.state;
+    record[8..12].copy_from_slice(&android_display.to_le_bytes());
+    record[12..14].copy_from_slice(&frame.pressure.to_le_bytes());
+    record[14..16].copy_from_slice(&frame.distance.to_le_bytes());
+    record[16..24].copy_from_slice(&timestamp_nanos.to_le_bytes());
+    record[24..28].copy_from_slice(&frame.x_fixed.to_le_bytes());
+    record[28..32].copy_from_slice(&frame.y_fixed.to_le_bytes());
+    record[32..34].copy_from_slice(&frame.tilt_x.to_le_bytes());
+    record[34..36].copy_from_slice(&frame.tilt_y.to_le_bytes());
     record[36..40].copy_from_slice(&task_id.to_le_bytes());
     record[40..48].copy_from_slice(&incarnation.to_le_bytes());
     Ok(record)
@@ -436,9 +540,9 @@ pub struct Sample {
     pub incarnation: u64,
     /// Monotonic nanoseconds from the host input source.
     pub timestamp: u64,
-    /// Wire touch or key action; zero for a scroll.
+    /// Wire touch or key action, or [`stylus`] state bits; zero for a scroll.
     pub action: u8,
-    /// Pointer ID or evdev scan code; zero for a scroll.
+    /// Pointer ID or evdev scan code; zero for a scroll or stylus.
     pub code: u32,
     /// Kind-specific validated data.
     pub payload: Payload,
@@ -468,6 +572,22 @@ pub enum Payload {
         /// Horizontal notches, positive right.
         horizontal: f32,
     },
+    /// Task-local physical pixel position and the stylus axes. The state
+    /// bits are the sample's `action`.
+    Stylus {
+        /// Horizontal task-local coordinate.
+        x: f32,
+        /// Vertical task-local coordinate.
+        y: f32,
+        /// Normalized tip pressure, zero through one.
+        pressure: f32,
+        /// Normalized hover distance, zero (touching) through one.
+        distance: f32,
+        /// Tilt toward positive x (right), in degrees.
+        tilt_x: f32,
+        /// Tilt toward positive y (down), in degrees.
+        tilt_y: f32,
+    },
     /// Keyboard state and end-to-end trace identity.
     Key {
         /// Host-generated repeat count.
@@ -480,7 +600,7 @@ pub enum Payload {
 /// One validated native input receiver record.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Record {
-    /// Task-scoped touch, scroll or key sample.
+    /// Task-scoped touch, stylus, scroll or key sample.
     Input(Sample),
     /// Whether any physical host output is powered.
     DisplayPower(bool),
@@ -588,6 +708,17 @@ pub fn decode(bytes: &[u8]) -> Result<Record, InputProtocolError> {
             },
         }));
     }
+    if bytes[6] == KIND_STYLUS {
+        return Ok(Record::Input(Sample {
+            display,
+            task,
+            incarnation,
+            timestamp,
+            action,
+            code: 0,
+            payload: decode_stylus(bytes)?,
+        }));
+    }
     let payload = match bytes[6] {
         KIND_TOUCH if action <= 3 && code <= MAX_POINTER_ID && bytes[34..36] == [0, 0] => {
             Payload::Touch {
@@ -614,6 +745,35 @@ pub fn decode(bytes: &[u8]) -> Result<Record, InputProtocolError> {
         code,
         payload,
     }))
+}
+
+/// The axes of a stylus record whose length, kind and route are checked.
+#[allow(clippy::missing_panics_doc)] // Fixed offsets within the checked length.
+fn decode_stylus(bytes: &[u8]) -> Result<Payload, InputProtocolError> {
+    let tilt = |offset| i16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap());
+    let normalized = |offset| {
+        f32::from(u16::from_le_bytes(
+            bytes[offset..offset + 2].try_into().unwrap(),
+        ))
+    };
+    #[allow(clippy::cast_precision_loss)] // As touch: Android coordinates are f32.
+    let fixed =
+        |offset| i32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as f32 / 65536.0;
+    let (tilt_x, tilt_y) = (tilt(32), tilt(34));
+    if !stylus::valid(bytes[7])
+        || tilt_x.unsigned_abs() > stylus::MAX_TILT_CENTIDEGREES.unsigned_abs()
+        || tilt_y.unsigned_abs() > stylus::MAX_TILT_CENTIDEGREES.unsigned_abs()
+    {
+        return Err(InputProtocolError::Record);
+    }
+    Ok(Payload::Stylus {
+        x: fixed(24),
+        y: fixed(28),
+        pressure: normalized(12) / 65535.0,
+        distance: normalized(14) / 65535.0,
+        tilt_x: f32::from(tilt_x) / 100.0,
+        tilt_y: f32::from(tilt_y) / 100.0,
+    })
 }
 
 #[cfg(test)]
@@ -917,6 +1077,107 @@ mod tests {
         assert!(encode_controller_focus(Some((29, 0))).is_err());
         for (record, offset, value) in [(focus, 7, 2), (focus, 8, 1), (focus, 40, 0), (none, 36, 1)]
         {
+            let mut malformed = record;
+            malformed[offset] = value;
+            if offset == 40 {
+                malformed[40..48].fill(0);
+            }
+            assert!(decode(&malformed).is_err(), "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn stylus_record_round_trips_and_has_stable_layout() {
+        let frame = StylusFrame {
+            state: stylus::PROXIMITY | stylus::CONTACT | stylus::SECONDARY,
+            x_fixed: 0x0012_8000,
+            y_fixed: -(3 << 16),
+            pressure: 32_768,
+            distance: 0,
+            tilt_x: -4_500,
+            tilt_y: 9_000,
+        };
+        let record = encode_stylus(3, 29, 0x0102_0304_0506_0708, &frame, 42).unwrap();
+        assert_eq!(&record[0..4], b"DLIN");
+        assert_eq!(&record[4..6], &PROTOCOL_MAJOR.to_le_bytes());
+        assert_eq!(record[6], KIND_STYLUS);
+        assert_eq!(record[7], 0b1_0011);
+        assert_eq!(&record[8..12], &3_u32.to_le_bytes());
+        assert_eq!(&record[12..14], &32_768_u16.to_le_bytes());
+        assert_eq!(&record[14..16], &[0, 0]);
+        assert_eq!(&record[16..24], &0x0102_0304_0506_0708_u64.to_le_bytes());
+        assert_eq!(&record[24..28], &0x0012_8000_i32.to_le_bytes());
+        assert_eq!(&record[28..32], &(-(3_i32 << 16)).to_le_bytes());
+        assert_eq!(&record[32..34], &(-4_500_i16).to_le_bytes());
+        assert_eq!(&record[34..36], &9_000_i16.to_le_bytes());
+        assert_eq!(&record[36..40], &29_u32.to_le_bytes());
+        assert_eq!(&record[40..48], &42_u64.to_le_bytes());
+
+        let Record::Input(sample) = decode(&record).unwrap() else {
+            panic!("stylus expected")
+        };
+        assert_eq!(
+            (sample.display, sample.task, sample.incarnation),
+            (3, 29, 42)
+        );
+        assert_eq!((sample.action, sample.code), (frame.state, 0));
+        let Payload::Stylus {
+            x,
+            y,
+            pressure,
+            distance,
+            tilt_x,
+            tilt_y,
+        } = sample.payload
+        else {
+            panic!("stylus payload expected")
+        };
+        assert_eq!((x, y), (18.5, -3.0));
+        assert!((pressure - 0.5).abs() < 1e-4);
+        assert_eq!((distance, tilt_x, tilt_y), (0.0, -45.0, 90.0));
+
+        let hover = StylusFrame {
+            state: stylus::PROXIMITY | stylus::ERASER,
+            distance: u16::MAX,
+            ..StylusFrame::default()
+        };
+        let Record::Input(sample) = decode(&encode_stylus(0, 29, 1, &hover, 42).unwrap()).unwrap()
+        else {
+            panic!("stylus expected")
+        };
+        assert!(
+            matches!(sample.payload, Payload::Stylus { distance, .. } if (distance - 1.0).abs() < f32::EPSILON)
+        );
+    }
+
+    #[test]
+    fn invalid_stylus_records_fail_closed() {
+        let frame = |state, tilt_x| StylusFrame {
+            state,
+            tilt_x,
+            ..StylusFrame::default()
+        };
+        // Contact without proximity, cancel mixed with state, undefined bits
+        // and tilt past the horizon.
+        for bad in [
+            frame(stylus::CONTACT, 0),
+            frame(stylus::CANCEL | stylus::PROXIMITY, 0),
+            frame(1 << 6, 0),
+            frame(stylus::PROXIMITY, 9_001),
+            frame(stylus::PROXIMITY, -9_001),
+        ] {
+            assert_eq!(
+                encode_stylus(0, 29, 1, &bad, 42),
+                Err(InputProtocolError::Stylus)
+            );
+        }
+        assert_eq!(
+            encode_stylus(0, 0, 1, &frame(stylus::PROXIMITY, 0), 42),
+            Err(InputProtocolError::TaskId)
+        );
+        let record = encode_stylus(0, 29, 1, &frame(stylus::CANCEL, 0), 42).unwrap();
+        assert!(decode(&record).is_ok());
+        for (offset, value) in [(7, stylus::CONTACT), (7, 0x40), (33, 0x7f), (40, 0)] {
             let mut malformed = record;
             malformed[offset] = value;
             if offset == 40 {

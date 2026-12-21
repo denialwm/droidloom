@@ -51,8 +51,10 @@ struct DroidloomInputEvent {
     uint64_t downTime, eventTime, serial;
     DroidloomInputPointer pointers[32];
     float verticalScroll, horizontalScroll;
+    int32_t buttonState, actionButton, toolType;
+    float tilt, orientation, distance;
 };
-static_assert(sizeof(DroidloomInputEvent) == 584);
+static_assert(sizeof(DroidloomInputEvent) == 608);
 static_assert(offsetof(DroidloomInputEvent, downTime) == 40);
 extern "C" void* droidloom_input_create(uintptr_t,
         bool (*)(uintptr_t, const DroidloomInputEvent*, uintptr_t), bool (*)(uintptr_t, bool),
@@ -159,6 +161,21 @@ bool DroidloomInput::controller(uintptr_t context, uint32_t operation, uint32_t 
     }
 }
 
+// The Droidloom Host Stylus device that EventHub registers at start. Its ID
+// stays for the reader's lifetime, so one lookup serves every pen event.
+int32_t DroidloomInput::stylusDevice() {
+    int32_t found = mStylusDevice.load(std::memory_order_relaxed);
+    if (found != -1) return found;
+    for (const InputDeviceInfo& device : mReader.getInputDevices()) {
+        if (device.getIdentifier().uniqueId != "<droidloom-host-stylus>") continue;
+        found = device.getId();
+        mStylusDevice.store(found, std::memory_order_relaxed);
+        return found;
+    }
+    // Not listed yet: the dispatcher's injected stream, as fingers use.
+    return -1;
+}
+
 bool DroidloomInput::inject(uintptr_t context, const DroidloomInputEvent* event, uintptr_t token) {
     auto& input = *reinterpret_cast<DroidloomInput*>(context);
     if (event->kind == 6) {
@@ -211,6 +228,29 @@ bool DroidloomInput::inject(uintptr_t context, const DroidloomInputEvent* event,
                 ui::Transform{}, 1.0f, 1.0f, AMOTION_EVENT_INVALID_CURSOR_POSITION,
                 AMOTION_EVENT_INVALID_CURSOR_POSITION, ui::Transform{}, event->downTime,
                 event->eventTime, event->count, properties.data(), coords.data());
+        androidEvent = &motion;
+    } else if (event->kind == 10) {
+        // The host's pen: one pointer, hovering or touching, as Android's
+        // reader reports a stylus on a touchscreen. It carries the Droidloom
+        // Host Stylus device, so it never joins a finger gesture and apps
+        // find a stylus behind it.
+        PointerProperties properties{};
+        properties.id = event->pointers[0].id;
+        properties.toolType = event->toolType == 4 ? ToolType::ERASER : ToolType::STYLUS;
+        PointerCoords coords{};
+        coords.setAxisValue(AMOTION_EVENT_AXIS_X, event->pointers[0].x);
+        coords.setAxisValue(AMOTION_EVENT_AXIS_Y, event->pointers[0].y);
+        coords.setAxisValue(AMOTION_EVENT_AXIS_PRESSURE, event->pointers[0].pressure);
+        coords.setAxisValue(AMOTION_EVENT_AXIS_TILT, event->tilt);
+        coords.setAxisValue(AMOTION_EVENT_AXIS_ORIENTATION, event->orientation);
+        coords.setAxisValue(AMOTION_EVENT_AXIS_DISTANCE, event->distance);
+        motion.initialize(ids.nextId(), input.stylusDevice(),
+                AINPUT_SOURCE_TOUCHSCREEN | AINPUT_SOURCE_STYLUS,
+                ui::LogicalDisplayId{event->display}, {}, event->action, event->actionButton,
+                ftl::Flags<MotionFlag>(event->flags), 0, 0, event->buttonState,
+                MotionClassification::NONE, ui::Transform{}, 1.0f, 1.0f,
+                AMOTION_EVENT_INVALID_CURSOR_POSITION, AMOTION_EVENT_INVALID_CURSOR_POSITION,
+                ui::Transform{}, event->downTime, event->eventTime, 1, &properties, &coords);
         androidEvent = &motion;
     } else if (event->kind == 7) {
         // A wheel or touchpad: Android's own mouse scroll, which views read

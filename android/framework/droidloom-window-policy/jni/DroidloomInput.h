@@ -3,6 +3,7 @@
 #include <binder/IBinder.h>
 #include <binder/Parcel.h>
 #include <jni.h>
+#include <atomic>
 #include <memory>
 #include <mutex>
 namespace android {
@@ -27,6 +28,7 @@ private:
     static bool workerLifecycle(uintptr_t context, bool starting);
     static bool controller(uintptr_t context, uint32_t operation, uint32_t id, int32_t fd,
             uintptr_t token);
+    int32_t stylusDevice();
     inputdispatcher::InputDispatcher& mDispatcher;
     InputReaderInterface& mReader;
     const std::shared_ptr<EventHub> mEventHub;
@@ -34,6 +36,7 @@ private:
     std::mutex mRegistrationLock;
     std::mutex mPowerLock;
     sp<IBinder> mPower;
+    std::atomic<int32_t> mStylusDevice{-1};
     void* mNative;
 };
 } // namespace android

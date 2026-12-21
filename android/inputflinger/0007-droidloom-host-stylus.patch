@@ -1,0 +1,46 @@
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index 222373d..190c589 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -5052,6 +5052,12 @@ InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
+         event->getDeviceId() >= 0) {
+         resolvedDeviceId = event->getDeviceId();
+     }
++    // A Droidloom pen names the host stylus: its hover and strokes are their
++    // own stream, beside the fingers' rather than inside it.
++    if (targetApplicationToken != nullptr && event->getType() == InputEventType::MOTION &&
++        isFromSource(event->getSource(), AINPUT_SOURCE_STYLUS) && event->getDeviceId() >= 0) {
++        resolvedDeviceId = event->getDeviceId();
++    }
+ 
+     const bool isAsync = syncMode == InputEventInjectionSync::NONE;
+     auto injectionState =
+diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
+index 3c14ab9..91915e8 100644
+--- a/services/inputflinger/reader/EventHub.cpp
++++ b/services/inputflinger/reader/EventHub.cpp
+@@ -3037,6 +3037,24 @@ void EventHub::createVirtualKeyboardLocked() {
+             InputDeviceClass::DPAD;
+     hostKeyboard->loadKeyMapLocked();
+     addDeviceLocked(std::move(hostKeyboard));
++
++    // The host's pen, routed by the presenter like the keyboard: apps that
++    // look for a stylus device find one, with the pressure range the injected
++    // events use. Its motion events arrive by task-token injection carrying
++    // this device's ID; it reads nothing itself.
++    InputDeviceIdentifier hostStylusIdentifier;
++    hostStylusIdentifier.name = "Droidloom Host Stylus";
++    hostStylusIdentifier.location = "droidloom/host-stylus";
++    hostStylusIdentifier.uniqueId = "<droidloom-host-stylus>";
++    assignDescriptorLocked(hostStylusIdentifier);
++
++    auto hostStylus = std::make_unique<Device>(
++            -1, mNextDeviceId++, "<droidloom-host-stylus>", hostStylusIdentifier,
++            /*associatedDevice=*/nullptr);
++    hostStylus->classes = InputDeviceClass::EXTERNAL_STYLUS;
++    hostStylus->absBitmask.set(ABS_PRESSURE, true);
++    hostStylus->absState[ABS_PRESSURE] = {.info = {.minValue = 0, .maxValue = 65535}, .value = 0};
++    addDeviceLocked(std::move(hostStylus));
+ }
+ 
+ void EventHub::addDeviceLocked(std::unique_ptr<Device> device) {

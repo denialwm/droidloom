@@ -31,6 +31,7 @@ mod presentation_audit;
 mod readiness;
 mod resize;
 mod scroll;
+mod tablet;
 mod text_input;
 mod title_bar;
 mod titles;
@@ -438,16 +439,33 @@ impl Contact {
     }
 }
 
+/// Input held back while Android takes the host clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueuedInput {
+    Event(InputEvent),
+    Stylus(droidloom_input_protocol::StylusFrame),
+}
+
+impl QueuedInput {
+    /// Touches, mouse contacts and pen frames: what a cancelled stream ends.
+    fn is_contact(&self) -> bool {
+        matches!(
+            self,
+            Self::Event(InputEvent::Touch { .. }) | Self::Stylus(_)
+        )
+    }
+}
+
 // A cancelled/replaced shared stream also invalidates contacts waiting behind
 // clipboard synchronization. Preserve keyboard events, which are independent.
 fn clear_contact_state(
     pointer: &mut Option<Contact>,
     touches: &mut BTreeMap<i32, Contact>,
-    deferred: &mut VecDeque<(TaskObjectId, InputEvent, u64)>,
+    deferred: &mut VecDeque<(TaskObjectId, QueuedInput, u64)>,
 ) {
     *pointer = None;
     touches.clear();
-    deferred.retain(|(_, event, _)| !matches!(event, InputEvent::Touch { .. }));
+    deferred.retain(|(_, event, _)| !event.is_contact());
 }
 
 struct App {
@@ -455,7 +473,7 @@ struct App {
     layer_globals: layers::Globals,
     colour: colour::Colour,
     clipboard: clipboard::Clipboard,
-    clipboard_inputs: VecDeque<(TaskObjectId, InputEvent, u64)>,
+    clipboard_inputs: VecDeque<(TaskObjectId, QueuedInput, u64)>,
     text_input: text_input::TextInput,
     links: links::Links,
     widgets: widgets::Widgets,
@@ -520,6 +538,8 @@ struct App {
     motion_times: input_time::Stream,
     key_times: input_time::Stream,
     input_timestamps: input_time::Timestamps,
+    /// Pens and erasers through the tablet protocol.
+    tablets: tablet::Tablets,
     next_buffer_id: u64,
     next_input_serial: u64,
     direct_input: input::DirectInput,
@@ -2564,11 +2584,13 @@ impl App {
             &mut self.touch_contacts,
             &mut self.clipboard_inputs,
         );
+        self.tablets.cancel_strokes();
     }
 
     fn retire_contacts(&mut self, object: Option<TaskObjectId>) {
         if let Some(object) = object {
             let route = self.tasks.get(&object).and_then(|task| task.input_route);
+            let held_stylus = route.is_some_and(|route| self.direct_input.holds_stylus(route));
             if let Some(route) = route {
                 match monotonic_timestamp_nanos() {
                     Ok(timestamp) => {
@@ -2589,9 +2611,11 @@ impl App {
                     .touch_contacts
                     .values()
                     .any(|contact| contact.object == object)
-                && !self.clipboard_inputs.iter().any(|(owner, event, _)| {
-                    *owner == object && matches!(event, InputEvent::Touch { .. })
-                })
+                && !self
+                    .clipboard_inputs
+                    .iter()
+                    .any(|(owner, event, _)| *owner == object && event.is_contact())
+                && !held_stylus
             {
                 return;
             }
@@ -2707,7 +2731,8 @@ impl App {
         ) && self.clipboard.blocked()
             && self.clipboard_inputs.len() < 512
         {
-            self.clipboard_inputs.push_back((object, event, timestamp));
+            self.clipboard_inputs
+                .push_back((object, QueuedInput::Event(event), timestamp));
             return Ok(true);
         }
         self.next_input_serial = self
@@ -2767,6 +2792,52 @@ impl App {
             .as_ref()
             .ok_or(PresenterError::Configuration("endpoint is absent"))?
             .send_input(object, self.next_input_serial, timestamp, event)?;
+        Ok(true)
+    }
+
+    /// Send one pen frame to a task, behind the clipboard as touches wait.
+    fn send_stylus(
+        &mut self,
+        object: TaskObjectId,
+        frame: droidloom_input_protocol::StylusFrame,
+        timestamp: u64,
+    ) -> Result<bool, PresenterError> {
+        if self.clipboard.blocked() && self.clipboard_inputs.len() < 512 {
+            self.clipboard_inputs
+                .push_back((object, QueuedInput::Stylus(frame), timestamp));
+            return Ok(true);
+        }
+        if !self
+            .endpoint
+            .as_ref()
+            .is_some_and(DenialEndpoint::direct_input)
+        {
+            // Every Composer negotiates direct input; a pen has no other path.
+            return Ok(false);
+        }
+        let window = self
+            .tasks
+            .get(&object)
+            .ok_or(PresenterError::UnknownTask(object))?;
+        let Some(route) = window.input_route.filter(|_| !window.closing) else {
+            return Ok(false);
+        };
+        if droidloom_timing::traced(droidloom_timing::Diagnostic::Input) {
+            eprintln!(
+                "Droidloom input trace: stage=wayland object={} stylus={frame:?} time_ns={timestamp}",
+                object.0
+            );
+        }
+        if let Err(error) = self.direct_input.send_stylus(
+            route,
+            (window.applied_scale_120, FRACTIONAL_SCALE_DENOMINATOR),
+            timestamp,
+            frame,
+        ) {
+            eprintln!("Droidloom direct input: {error}");
+            self.clear_contacts();
+            return Ok(false);
+        }
         Ok(true)
     }
 
@@ -3697,7 +3768,9 @@ impl SeatHandler for App {
         &mut self.seat_state
     }
 
-    fn new_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _conn: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.tablets.add_seat(&seat, qh);
+    }
 
     fn new_capability(
         &mut self,
@@ -3800,6 +3873,7 @@ impl SeatHandler for App {
         for capability in [Capability::Keyboard, Capability::Pointer, Capability::Touch] {
             self.remove_capability(conn, qh, seat.clone(), capability);
         }
+        self.remove_tablet_seat(conn, qh, &seat);
     }
 }
 
@@ -4132,7 +4206,10 @@ impl TouchHandler for App {
             self.retire_contacts(None);
         }
         let finger = (_serial, time, id);
-        if self.title_bar_touched(conn, qh, _touch, &surface, finger, position) {
+        let touch_seat = _touch
+            .data::<smithay_client_toolkit::seat::touch::TouchData>()
+            .map(smithay_client_toolkit::seat::touch::TouchData::seat);
+        if self.title_bar_touched(conn, qh, touch_seat, &surface, finger, position) {
             return;
         }
         let Some(object) = self.task_for_surface(&surface) else {
@@ -4178,7 +4255,10 @@ impl TouchHandler for App {
         if self.widget_touch_up(id, time) {
             return;
         }
-        if self.title_bar_released(conn, qh, _touch, (_serial, time, id)) {
+        let touch_seat = _touch
+            .data::<smithay_client_toolkit::seat::touch::TouchData>()
+            .map(smithay_client_toolkit::seat::touch::TouchData::seat);
+        if self.title_bar_released(conn, qh, touch_seat, (_serial, time, id)) {
             return;
         }
         let Some(contact) = self.touch_contacts.remove(&id) else {
@@ -4470,6 +4550,7 @@ fn run() -> Result<(), PresenterError> {
         motion_times: input_time::Stream::default(),
         key_times: input_time::Stream::default(),
         input_timestamps: input_time::Timestamps::new(globals.bind(&qh, 1..=1, ()).ok()),
+        tablets: tablet::Tablets::default(),
         next_buffer_id: 0,
         next_input_serial: 0,
         direct_input: input::DirectInput::default(),
@@ -4477,6 +4558,8 @@ fn run() -> Result<(), PresenterError> {
         fatal: None,
     };
     app.text_input.bind_panel_feedback(&globals, &qh);
+    let seats: Vec<_> = app.seat_state.seats().collect();
+    app.tablets = tablet::Tablets::bind(&globals, &qh, &seats);
     app.dmabuf_state.get_default_feedback(&qh)?;
     while app.feedback.is_none() || app.host_canvas_size().is_none() {
         event_queue.blocking_dispatch(&mut app)?;
@@ -4516,7 +4599,11 @@ fn run_presenter_loop(
         if !app.clipboard.blocked() {
             while let Some((object, input, timestamp)) = app.clipboard_inputs.pop_front() {
                 if app.tasks.contains_key(&object) {
-                    if let Err(error) = app.send_input(object, input, timestamp) {
+                    let sent = match input {
+                        QueuedInput::Event(event) => app.send_input(object, event, timestamp),
+                        QueuedInput::Stylus(frame) => app.send_stylus(object, frame, timestamp),
+                    };
+                    if let Err(error) = sent {
                         eprintln!("Droidloom queued input: {error}");
                     }
                 }
@@ -5138,14 +5225,34 @@ mod tests {
             repeat: 0,
         };
         let mut deferred = VecDeque::from([
-            (first.object, first.event(TouchAction::Down), 1),
-            (second.object, second.event(TouchAction::Motion), 2),
-            (mouse.object, mouse.event(TouchAction::Up), 3),
-            (first.object, key.clone(), 4),
+            (
+                first.object,
+                QueuedInput::Event(first.event(TouchAction::Down)),
+                1,
+            ),
+            (
+                second.object,
+                QueuedInput::Event(second.event(TouchAction::Motion)),
+                2,
+            ),
+            (
+                mouse.object,
+                QueuedInput::Event(mouse.event(TouchAction::Up)),
+                3,
+            ),
+            (first.object, QueuedInput::Event(key), 4),
+            (
+                first.object,
+                QueuedInput::Stylus(droidloom_input_protocol::StylusFrame::default()),
+                5,
+            ),
         ]);
         clear_contact_state(&mut pointer, &mut touches, &mut deferred);
         assert!(pointer.is_none() && touches.is_empty());
-        assert_eq!(deferred, VecDeque::from([(first.object, key, 4)]));
+        assert_eq!(
+            deferred,
+            VecDeque::from([(first.object, QueuedInput::Event(key), 4)])
+        );
         // Late UP/MOTION callbacks cannot find an old owner after reconnect,
         // surface removal or seat/capability retirement.
         assert!(touches.remove(&0).is_none());

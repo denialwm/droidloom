@@ -1,17 +1,33 @@
 //! Routed input state, independent of JNI, Binder and Android event objects.
 
 use crate::input_keys::android_keycode;
-use droidloom_input_protocol::{Payload, Sample};
+use droidloom_input_protocol::{stylus, Payload, Sample};
 use std::collections::{BTreeMap, BTreeSet};
 
 const FLAG_CANCELED: i32 = 0x20;
-/// Event kinds the Android adapter builds: a touchscreen motion, a key and a
-/// mouse scroll.
+/// Event kinds the Android adapter builds: a touchscreen motion, a key, a
+/// mouse scroll and a stylus motion.
 pub const KIND_TOUCH: i32 = 1;
 pub const KIND_KEY: i32 = 2;
 pub const KIND_SCROLL: i32 = 7;
-/// `AMOTION_EVENT_ACTION_SCROLL`.
+pub const KIND_STYLUS: i32 = 10;
+/// `AMOTION_EVENT_ACTION_*`.
+const ACTION_DOWN: i32 = 0;
+const ACTION_UP: i32 = 1;
+const ACTION_MOVE: i32 = 2;
+const ACTION_CANCEL: i32 = 3;
+const ACTION_HOVER_MOVE: i32 = 7;
 const ACTION_SCROLL: i32 = 8;
+const ACTION_HOVER_ENTER: i32 = 9;
+const ACTION_HOVER_EXIT: i32 = 10;
+const ACTION_BUTTON_PRESS: i32 = 11;
+const ACTION_BUTTON_RELEASE: i32 = 12;
+/// `AMOTION_EVENT_BUTTON_STYLUS_PRIMARY` and `_SECONDARY`.
+pub const BUTTON_STYLUS_PRIMARY: i32 = 0x20;
+pub const BUTTON_STYLUS_SECONDARY: i32 = 0x40;
+/// `AMOTION_EVENT_TOOL_TYPE_STYLUS` and `_ERASER`.
+pub const TOOL_TYPE_STYLUS: i32 = 2;
+pub const TOOL_TYPE_ERASER: i32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -59,12 +75,68 @@ pub struct Event {
     /// Scroll notches, positive up (`AXIS_VSCROLL`) and right (`AXIS_HSCROLL`).
     pub vertical_scroll: f32,
     pub horizontal_scroll: f32,
+    /// Stylus only: `MotionEvent` button state and action button, the tool
+    /// type, and the pointer's `AXIS_TILT`, `AXIS_ORIENTATION` (radians) and
+    /// `AXIS_DISTANCE`.
+    pub button_state: i32,
+    pub action_button: i32,
+    pub tool_type: i32,
+    pub tilt: f32,
+    pub orientation: f32,
+    pub distance: f32,
+}
+
+/// What Android has been shown of the stylus: whether it hovers or touches,
+/// the buttons it holds, and the last pointer sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StylusView {
+    pub task: i32,
+    pub hovering: bool,
+    pub touching: bool,
+    pub eraser: bool,
+    pub buttons: i32,
+    pub down_time: u64,
+    pub last_time: u64,
+    pub point: StylusPoint,
+}
+
+impl StylusView {
+    fn active(&self) -> bool {
+        self.hovering || self.touching
+    }
+}
+
+/// One stylus pointer sample in Android's terms.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StylusPoint {
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+    pub distance: f32,
+    pub tilt: f32,
+    pub orientation: f32,
+}
+
+/// Android's own mapping of evdev tilt (`TouchInputMapper::cookPointerData`):
+/// tilt is the angle from the screen's normal, orientation the direction the
+/// pen leans, zero pointing up and positive clockwise, both in radians.
+pub fn stylus_tilt(tilt_x_degrees: f32, tilt_y_degrees: f32) -> (f32, f32) {
+    let (across, down) = (tilt_x_degrees.to_radians(), tilt_y_degrees.to_radians());
+    if across == 0.0 && down == 0.0 {
+        return (0.0, 0.0);
+    }
+    (
+        (across.cos() * down.cos()).clamp(-1.0, 1.0).acos(),
+        (-across.sin()).atan2(down.sin()),
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct RoutedEvent {
     pub target: Target,
     pub event: Event,
+    /// Stylus events: Android's view of the stylus once it accepts this one.
+    pub stylus: Option<StylusView>,
 }
 
 #[derive(Clone)]
@@ -91,6 +163,8 @@ pub struct Engine {
     // not one device per task. Keep the first task's ownership until release;
     // contacts begun on another task must never become a new DOWN mid-contact.
     suppressed: BTreeSet<(i32, u32)>,
+    /// The one host stylus, as Android has accepted it so far.
+    stylus: Option<StylusView>,
 }
 
 impl Engine {
@@ -132,16 +206,42 @@ impl Engine {
             .collect()
     }
 
-    pub fn process(&mut self, sample: Sample) -> Result<Option<RoutedEvent>, &'static str> {
+    /// Android events for one sample, in order. A stylus sample may need
+    /// several (a hover exit before a down, button presses after it); each
+    /// carries the stylus state it leaves, which [`Self::settle_stylus`]
+    /// records as soon as Android accepts it.
+    #[allow(clippy::cast_precision_loss)] // Native MotionEvent coordinates are f32.
+    pub fn process(&mut self, sample: Sample) -> Result<Vec<RoutedEvent>, &'static str> {
         let Some(target) = self.targets.get(&sample.task).copied().filter(|target| {
             target.display == sample.display && target.incarnation == sample.incarnation
         }) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
+        if let Payload::Stylus {
+            x,
+            y,
+            pressure,
+            distance,
+            tilt_x,
+            tilt_y,
+        } = sample.payload
+        {
+            let (tilt, orientation) = stylus_tilt(tilt_x, tilt_y);
+            let touching = sample.action & stylus::CONTACT != 0;
+            let point = StylusPoint {
+                x: x + target.left as f32,
+                y: y + target.top as f32,
+                pressure: if touching { pressure } else { 0.0 },
+                distance: if touching { 0.0 } else { distance },
+                tilt,
+                orientation,
+            };
+            return Ok(self.stylus(target, sample.action, sample.timestamp, point));
+        }
         let event = match sample.payload {
             Payload::Touch { x, y, pressure } => {
                 if self.suppress_touch(sample) {
-                    return Ok(None);
+                    return Ok(Vec::new());
                 }
                 self.touch(sample, target, x, y, pressure)?
             }
@@ -152,8 +252,194 @@ impl Engine {
                 horizontal,
             } => Self::scroll(sample, target, x, y, vertical, horizontal),
             Payload::Key { repeat, serial } => self.key(sample, repeat, serial)?,
+            Payload::Stylus { .. } => unreachable!("handled above"),
         };
-        Ok(Some(RoutedEvent { target, event }))
+        Ok(vec![RoutedEvent {
+            target,
+            event,
+            stylus: None,
+        }])
+    }
+
+    /// Record a stylus event Android accepted.
+    pub fn settle_stylus(&mut self, event: &RoutedEvent) {
+        if event.event.kind == KIND_STYLUS {
+            self.stylus = event.stylus.filter(StylusView::active);
+        }
+    }
+
+    /// The transitions from what Android has seen of the stylus to the host's
+    /// new state, in the order Android's own reader sends them: releases,
+    /// hover exit, the contact, hover enter or move, then presses.
+    fn stylus(
+        &mut self,
+        target: Target,
+        state: u8,
+        time: u64,
+        point: StylusPoint,
+    ) -> Vec<RoutedEvent> {
+        let mut events = Vec::new();
+        let mut view = self.stylus.unwrap_or_default();
+        // The stylus left another task, or the host swapped pen and eraser:
+        // end the old stream before starting the new one.
+        if view.active()
+            && (view.task != target.task || (state & stylus::ERASER != 0) != view.eraser)
+        {
+            let owner = self.targets.get(&view.task).copied().unwrap_or(target);
+            Self::stylus_end(owner, &mut view, time, false, &mut events);
+        }
+        if state & (stylus::PROXIMITY | stylus::CANCEL) != stylus::PROXIMITY {
+            if view.active() {
+                Self::stylus_end(
+                    target,
+                    &mut view,
+                    time,
+                    state == stylus::CANCEL,
+                    &mut events,
+                );
+            }
+            self.stylus = Some(view).filter(StylusView::active);
+            return events;
+        }
+        let touching = state & stylus::CONTACT != 0;
+        let buttons = (if state & stylus::PRIMARY != 0 {
+            BUTTON_STYLUS_PRIMARY
+        } else {
+            0
+        }) | (if state & stylus::SECONDARY != 0 {
+            BUTTON_STYLUS_SECONDARY
+        } else {
+            0
+        });
+        view.task = target.task;
+        view.eraser = state & stylus::ERASER != 0;
+        view.last_time = time.max(view.last_time);
+        for button in [BUTTON_STYLUS_PRIMARY, BUTTON_STYLUS_SECONDARY] {
+            if view.buttons & button != 0 && buttons & button == 0 {
+                view.buttons &= !button;
+                Self::stylus_push(
+                    target,
+                    &mut view,
+                    ACTION_BUTTON_RELEASE,
+                    button,
+                    &mut events,
+                );
+            }
+        }
+        if view.hovering && touching {
+            view.hovering = false;
+            Self::stylus_push(target, &mut view, ACTION_HOVER_EXIT, 0, &mut events);
+        }
+        view.point = point;
+        match (view.touching, touching) {
+            (false, true) => {
+                view.touching = true;
+                view.down_time = view.last_time;
+                Self::stylus_push(target, &mut view, ACTION_DOWN, 0, &mut events);
+            }
+            (true, true) => Self::stylus_push(target, &mut view, ACTION_MOVE, 0, &mut events),
+            (true, false) => {
+                view.touching = false;
+                view.point.pressure = 0.0;
+                Self::stylus_push(target, &mut view, ACTION_UP, 0, &mut events);
+                view.point = point;
+            }
+            (false, false) => {}
+        }
+        if !touching {
+            let action = if view.hovering {
+                ACTION_HOVER_MOVE
+            } else {
+                ACTION_HOVER_ENTER
+            };
+            view.hovering = true;
+            Self::stylus_push(target, &mut view, action, 0, &mut events);
+        }
+        for button in [BUTTON_STYLUS_PRIMARY, BUTTON_STYLUS_SECONDARY] {
+            if buttons & button != 0 && view.buttons & button == 0 {
+                view.buttons |= button;
+                Self::stylus_push(target, &mut view, ACTION_BUTTON_PRESS, button, &mut events);
+            }
+        }
+        self.stylus = Some(view);
+        events
+    }
+
+    /// Release the held buttons, then lift (or cancel) the tip or leave hover,
+    /// at the last position Android saw.
+    fn stylus_end(
+        target: Target,
+        view: &mut StylusView,
+        time: u64,
+        cancel: bool,
+        events: &mut Vec<RoutedEvent>,
+    ) {
+        view.last_time = time.max(view.last_time);
+        for button in [BUTTON_STYLUS_PRIMARY, BUTTON_STYLUS_SECONDARY] {
+            if view.buttons & button != 0 {
+                view.buttons &= !button;
+                Self::stylus_push(target, view, ACTION_BUTTON_RELEASE, button, events);
+            }
+        }
+        if view.touching {
+            view.touching = false;
+            view.point.pressure = 0.0;
+            let action = if cancel { ACTION_CANCEL } else { ACTION_UP };
+            Self::stylus_push(target, view, action, 0, events);
+        }
+        if view.hovering {
+            view.hovering = false;
+            Self::stylus_push(target, view, ACTION_HOVER_EXIT, 0, events);
+        }
+    }
+
+    fn stylus_push(
+        target: Target,
+        view: &mut StylusView,
+        action: i32,
+        action_button: i32,
+        events: &mut Vec<RoutedEvent>,
+    ) {
+        let point = view.point;
+        let mut event = Event {
+            kind: KIND_STYLUS,
+            display: target.display,
+            action,
+            flags: if action == ACTION_CANCEL {
+                FLAG_CANCELED
+            } else {
+                0
+            },
+            count: 1,
+            down_time: if view.touching || action == ACTION_UP || action == ACTION_CANCEL {
+                view.down_time
+            } else {
+                view.last_time
+            },
+            event_time: view.last_time,
+            button_state: view.buttons,
+            action_button,
+            tool_type: if view.eraser {
+                TOOL_TYPE_ERASER
+            } else {
+                TOOL_TYPE_STYLUS
+            },
+            tilt: point.tilt,
+            orientation: point.orientation,
+            distance: point.distance,
+            ..Event::default()
+        };
+        event.pointers[0] = Pointer {
+            id: 0,
+            x: point.x,
+            y: point.y,
+            pressure: point.pressure,
+        };
+        events.push(RoutedEvent {
+            target,
+            event,
+            stylus: Some(*view),
+        });
     }
 
     fn suppress_touch(&mut self, sample: Sample) -> bool {
@@ -184,6 +470,7 @@ impl Engine {
     /// Commit only the retirement Android accepted. Failed cancellations keep
     /// their original pointer set/token available for a later reset attempt.
     pub fn acknowledge_cancel(&mut self, event: &RoutedEvent) {
+        self.settle_stylus(event);
         if event.event.kind == KIND_TOUCH {
             self.gestures.remove(&event.target.task);
         } else if event.event.kind == KIND_KEY {
@@ -394,7 +681,14 @@ impl Engine {
             cancelled.push(RoutedEvent {
                 target,
                 event: Self::motion(target, &mut gesture, 3, now),
+                stylus: None,
             });
+        }
+        if let Some(mut view) = self.stylus.filter(|view| view.task == task) {
+            // Each cancelled event also settles on its own as Android accepts
+            // it, so a partly rejected cancellation retries only the rest.
+            Self::stylus_end(target, &mut view, now, true, &mut cancelled);
+            self.stylus = None;
         }
         let keys: Vec<_> = self
             .keys
@@ -418,6 +712,7 @@ impl Engine {
                     event_time: now.max(key.last_time),
                     ..Event::default()
                 },
+                stylus: None,
             });
         }
         self.locks.remove(&task);
@@ -461,11 +756,199 @@ mod tests {
             ..touch(0, 0)
         }
     }
+    fn pen(state: u8, x: f32, timestamp: u64) -> Sample {
+        Sample {
+            timestamp,
+            action: state,
+            code: 0,
+            payload: Payload::Stylus {
+                x,
+                y: 3.0,
+                pressure: 0.75,
+                distance: 0.25,
+                tilt_x: 0.0,
+                tilt_y: 30.0,
+            },
+            ..touch(0, 0)
+        }
+    }
+    const HOVER: u8 = stylus::PROXIMITY;
+    const TIP: u8 = stylus::PROXIMITY | stylus::CONTACT;
+    /// Process and settle every event, as the receiver does when Android
+    /// accepts them all; returns (action, button state, action button).
+    fn run(engine: &mut Engine, sample: Sample) -> Vec<(i32, i32, i32)> {
+        let events = engine.process(sample).unwrap();
+        for event in &events {
+            engine.settle_stylus(event);
+        }
+        events
+            .iter()
+            .map(|e| (e.event.action, e.event.button_state, e.event.action_button))
+            .collect()
+    }
+
+    #[test]
+    fn a_stroke_hovers_touches_and_leaves_as_android_readers_send_it() {
+        let mut engine = Engine::default();
+        engine.publish(target(), 1);
+        let enter = engine.process(pen(HOVER, 2.5, 100)).unwrap();
+        assert_eq!(enter.len(), 1);
+        let event = enter[0].event;
+        assert_eq!((event.kind, event.action, event.count), (KIND_STYLUS, 9, 1));
+        assert_eq!(event.tool_type, TOOL_TYPE_STYLUS);
+        assert_eq!((event.pointers[0].x, event.pointers[0].y), (32.5, 43.0));
+        // Hovering has no pressure but a distance; touching the reverse.
+        assert_eq!((event.pointers[0].pressure, event.distance), (0.0, 0.25));
+        assert!((event.tilt - 30_f32.to_radians()).abs() < 1e-6);
+        engine.settle_stylus(&enter[0]);
+        assert_eq!(run(&mut engine, pen(HOVER, 3.0, 110)), [(7, 0, 0)]);
+        let down = engine.process(pen(TIP, 4.0, 120)).unwrap();
+        let actions: Vec<_> = down.iter().map(|e| e.event.action).collect();
+        assert_eq!(actions, [10, 0]);
+        let tip = down[1].event;
+        assert_eq!((tip.pointers[0].pressure, tip.distance), (0.75, 0.0));
+        assert_eq!((tip.down_time, tip.event_time), (120, 120));
+        for event in &down {
+            engine.settle_stylus(event);
+        }
+        let moved = engine.process(pen(TIP, 5.0, 130)).unwrap();
+        assert_eq!((moved[0].event.action, moved[0].event.down_time), (2, 120));
+        engine.settle_stylus(&moved[0]);
+        let lifted = engine.process(pen(HOVER, 5.0, 140)).unwrap();
+        let actions: Vec<_> = lifted.iter().map(|e| e.event.action).collect();
+        assert_eq!(actions, [1, 9]);
+        assert!(lifted[0].event.pointers[0].pressure.abs() < f32::EPSILON);
+        for event in &lifted {
+            engine.settle_stylus(event);
+        }
+        assert_eq!(run(&mut engine, pen(0, 0.0, 150)), [(10, 0, 0)]);
+        // Out of range, the pen holds nothing to cancel.
+        assert!(engine.reset(200).is_empty());
+        assert!(engine.process(pen(0, 0.0, 160)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn side_buttons_press_and_release_around_the_contact() {
+        let mut engine = Engine::default();
+        engine.publish(target(), 1);
+        let primary = HOVER | stylus::PRIMARY;
+        assert_eq!(run(&mut engine, pen(HOVER, 1.0, 100)), [(9, 0, 0)]);
+        assert_eq!(
+            run(&mut engine, pen(primary, 1.0, 110)),
+            [
+                (7, 0, 0),
+                (11, BUTTON_STYLUS_PRIMARY, BUTTON_STYLUS_PRIMARY)
+            ]
+        );
+        assert_eq!(
+            run(&mut engine, pen(primary | stylus::CONTACT, 1.0, 120)),
+            [(10, 0x20, 0), (0, 0x20, 0)]
+        );
+        // Primary up, secondary down in one frame, while touching.
+        assert_eq!(
+            run(&mut engine, pen(TIP | stylus::SECONDARY, 1.0, 130)),
+            [(12, 0, 0x20), (2, 0, 0), (11, 0x40, 0x40)]
+        );
+        // Leaving range releases the button first, at the last position.
+        assert_eq!(
+            run(&mut engine, pen(0, 0.0, 140)),
+            [(12, 0, 0x40), (1, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn the_eraser_is_its_own_tool_and_a_switch_ends_the_pen_first() {
+        let mut engine = Engine::default();
+        engine.publish(target(), 1);
+        run(&mut engine, pen(TIP, 1.0, 100));
+        let switched = engine.process(pen(TIP | stylus::ERASER, 2.0, 110)).unwrap();
+        let summary: Vec<_> = switched
+            .iter()
+            .map(|e| (e.event.action, e.event.tool_type))
+            .collect();
+        assert_eq!(summary, [(1, TOOL_TYPE_STYLUS), (0, TOOL_TYPE_ERASER)]);
+        // The pen lifts where Android last saw it.
+        assert!((switched[0].event.pointers[0].x - 31.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn cancel_and_retirement_end_the_stylus_without_lifting_it() {
+        let mut engine = Engine::default();
+        engine.publish(target(), 1);
+        run(&mut engine, pen(TIP | stylus::SECONDARY, 1.0, 100));
+        let cancelled = engine.process(pen(stylus::CANCEL, 0.0, 110)).unwrap();
+        let summary: Vec<_> = cancelled
+            .iter()
+            .map(|e| (e.event.action, e.event.flags))
+            .collect();
+        assert_eq!(summary, [(12, 0), (3, FLAG_CANCELED)]);
+        for event in &cancelled {
+            engine.settle_stylus(event);
+        }
+
+        run(&mut engine, pen(TIP, 1.0, 120));
+        let mut next = engine.clone();
+        let retired = next.retire(42, 7, 130);
+        assert_eq!(retired.len(), 1);
+        assert_eq!(
+            (retired[0].event.action, retired[0].event.flags),
+            (3, FLAG_CANCELED)
+        );
+        // A rejected cancellation leaves the stylus held for the next reset.
+        assert_eq!(engine.clone().reset(140).len(), 1);
+        engine.acknowledge_cancel(&retired[0]);
+        assert!(engine.reset(140).is_empty());
+        assert!(next.reset(140).is_empty());
+    }
+
+    #[test]
+    fn the_stylus_moving_to_another_task_leaves_the_first() {
+        let mut engine = Engine::default();
+        engine.publish(target(), 1);
+        engine.publish(
+            Target {
+                task: 43,
+                token: 10,
+                ..target()
+            },
+            1,
+        );
+        run(&mut engine, pen(HOVER, 1.0, 100));
+        let moved = engine
+            .process(Sample {
+                task: 43,
+                ..pen(HOVER, 1.0, 110)
+            })
+            .unwrap();
+        let summary: Vec<_> = moved
+            .iter()
+            .map(|e| (e.event.action, e.target.task))
+            .collect();
+        assert_eq!(summary, [(10, 42), (9, 43)]);
+    }
+
+    #[test]
+    fn tilt_maps_to_android_tilt_and_orientation() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        assert_eq!(stylus_tilt(0.0, 0.0), (0.0, 0.0));
+        let (tilt, orientation) = stylus_tilt(0.0, 45.0);
+        assert!(close(tilt, std::f32::consts::FRAC_PI_4) && close(orientation, 0.0));
+        let (tilt, orientation) = stylus_tilt(45.0, 0.0);
+        assert!(close(tilt, std::f32::consts::FRAC_PI_4));
+        assert!(close(orientation, -std::f32::consts::FRAC_PI_2));
+        let (tilt, orientation) = stylus_tilt(-30.0, -40.0);
+        let (x, y) = (-30_f32.to_radians(), -40_f32.to_radians());
+        assert!(close(tilt, (x.cos() * y.cos()).acos()));
+        assert!(close(orientation, (-x.sin()).atan2(y.sin())));
+        let (tilt, _) = stylus_tilt(90.0, 0.0);
+        assert!(close(tilt, std::f32::consts::FRAC_PI_2));
+    }
+
     #[test]
     fn a_scroll_is_one_mouse_event_at_the_window_position() {
         let mut engine = Engine::default();
         engine.publish(target(), 1);
-        let held = engine.process(touch(7, 0)).unwrap().unwrap().event;
+        let held = engine.process(touch(7, 0)).unwrap().pop().unwrap().event;
         let scroll = engine
             .process(Sample {
                 payload: Payload::Scroll {
@@ -477,6 +960,7 @@ mod tests {
                 ..touch(0, 0)
             })
             .unwrap()
+            .pop()
             .unwrap()
             .event;
         assert_eq!(
@@ -490,7 +974,7 @@ mod tests {
         );
         assert_eq!((scroll.down_time, scroll.event_time), (100, 100));
         // A scroll holds nothing: the touch still lifts as its own gesture.
-        let lifted = engine.process(touch(7, 2)).unwrap().unwrap().event;
+        let lifted = engine.process(touch(7, 2)).unwrap().pop().unwrap().event;
         assert_eq!((lifted.action, lifted.down_time), (1, held.down_time));
         assert!(engine.reset(200).is_empty());
     }
@@ -499,10 +983,10 @@ mod tests {
     fn multi_touch_indices_and_bounds_follow_the_same_live_task() {
         let mut engine = Engine::default();
         engine.publish(target(), 1);
-        let first = engine.process(touch(7, 0)).unwrap().unwrap().event;
+        let first = engine.process(touch(7, 0)).unwrap().pop().unwrap().event;
         assert_eq!((first.action, first.count), (0, 1));
         assert_eq!((first.pointers[0].x, first.pointers[0].y), (32.5, 43.0));
-        let second = engine.process(touch(2, 0)).unwrap().unwrap().event;
+        let second = engine.process(touch(2, 0)).unwrap().pop().unwrap().event;
         assert_eq!((second.action, second.count), (5, 2));
         assert_eq!((second.pointers[0].id, second.pointers[1].id), (2, 7));
         assert!(engine
@@ -520,13 +1004,20 @@ mod tests {
                 ..touch(7, 1)
             })
             .unwrap()
+            .pop()
             .unwrap()
             .event;
         assert_eq!((moved.pointers[1].x, moved.event_time), (52.5, 100));
-        let up = engine.process(touch(7, 2)).unwrap().unwrap().event;
+        let up = engine.process(touch(7, 2)).unwrap().pop().unwrap().event;
         assert_eq!(up.action, 6 | 1 << 8);
         assert_eq!(
-            engine.process(touch(2, 2)).unwrap().unwrap().event.action,
+            engine
+                .process(touch(2, 2))
+                .unwrap()
+                .pop()
+                .unwrap()
+                .event
+                .action,
             1
         );
         assert!(engine.process(touch(2, 1)).is_err());
@@ -548,7 +1039,7 @@ mod tests {
         assert_eq!(cancelled[0].event.action, 3);
         assert_eq!(cancelled[0].event.flags & FLAG_CANCELED, FLAG_CANCELED);
         assert_eq!(cancelled[1].event.flags & 0x20, 0x20);
-        assert!(engine.process(touch(0, 0)).unwrap().is_none());
+        assert!(engine.process(touch(0, 0)).unwrap().is_empty());
         assert!(engine.retire(42, 7, 201).is_empty());
         assert!(engine
             .process(Sample {
@@ -556,6 +1047,7 @@ mod tests {
                 ..touch(0, 0)
             })
             .unwrap()
+            .pop()
             .is_some());
         assert_eq!(engine.publish(Target { token: 11, ..new }, 202).len(), 1);
     }
@@ -572,7 +1064,7 @@ mod tests {
         );
         engine.process(key(42, 0, 0)).unwrap();
         engine.process(key(54, 0, 0)).unwrap();
-        let left_up = engine.process(key(42, 1, 0)).unwrap().unwrap().event;
+        let left_up = engine.process(key(42, 1, 0)).unwrap().pop().unwrap().event;
         assert_eq!(left_up.meta, 0x81);
         let other = engine
             .process(Sample {
@@ -580,6 +1072,7 @@ mod tests {
                 ..key(30, 0, 0)
             })
             .unwrap()
+            .pop()
             .unwrap()
             .event;
         assert_eq!(other.meta, 0);
@@ -598,6 +1091,7 @@ mod tests {
                 ..key(30, 0, 2)
             })
             .unwrap()
+            .pop()
             .unwrap()
             .event;
         assert_eq!(
@@ -609,7 +1103,7 @@ mod tests {
             ),
             (100, 300, 2, 55)
         );
-        let up = engine.process(key(30, 1, 0)).unwrap().unwrap().event;
+        let up = engine.process(key(30, 1, 0)).unwrap().pop().unwrap().event;
         assert_eq!(up.event_time, 300);
     }
     #[test]
@@ -637,6 +1131,7 @@ mod tests {
                 ..touch(0, 1)
             })
             .unwrap()
+            .pop()
             .is_some());
         assert!(engine
             .process(Sample {
@@ -645,7 +1140,7 @@ mod tests {
                 ..touch(0, 1)
             })
             .unwrap()
-            .is_none());
+            .is_empty());
     }
 
     #[test]
@@ -666,23 +1161,35 @@ mod tests {
         };
         // A second app cannot start another DeviceId(-1) stream or contribute
         // coordinates to the first app's pointer set.
-        assert!(engine.process(other(1, 0)).unwrap().is_none());
-        assert!(engine.process(other(1, 1)).unwrap().is_none());
-        let second = engine.process(touch(2, 0)).unwrap().unwrap().event;
+        assert!(engine.process(other(1, 0)).unwrap().is_empty());
+        assert!(engine.process(other(1, 1)).unwrap().is_empty());
+        let second = engine.process(touch(2, 0)).unwrap().pop().unwrap().event;
         assert_eq!((second.action, second.count), (5 | 1 << 8, 2));
         let cancelled = engine.retire(42, 7, 200);
         assert_eq!(
             (cancelled[0].event.count, cancelled[0].event.flags),
             (2, FLAG_CANCELED)
         );
-        assert!(engine.process(other(1, 1)).unwrap().is_none());
-        assert!(engine.process(other(1, 2)).unwrap().is_none());
+        assert!(engine.process(other(1, 1)).unwrap().is_empty());
+        assert!(engine.process(other(1, 2)).unwrap().is_empty());
         assert_eq!(
-            engine.process(other(1, 0)).unwrap().unwrap().event.action,
+            engine
+                .process(other(1, 0))
+                .unwrap()
+                .pop()
+                .unwrap()
+                .event
+                .action,
             0
         );
         assert_eq!(
-            engine.process(other(1, 2)).unwrap().unwrap().event.action,
+            engine
+                .process(other(1, 2))
+                .unwrap()
+                .pop()
+                .unwrap()
+                .event
+                .action,
             1
         );
     }
@@ -706,14 +1213,23 @@ mod tests {
             display: 1,
             ..touch(0, 0)
         };
-        assert_eq!(engine.process(other).unwrap().unwrap().event.action, 0);
+        assert_eq!(
+            engine.process(other).unwrap().pop().unwrap().event.action,
+            0
+        );
         let cancelled = engine.reset(200);
         assert_eq!(cancelled.len(), 2);
         assert_eq!(cancelled[0].event.count, 2);
         assert_eq!(cancelled[1].event.count, 1);
         assert!(cancelled.iter().all(|e| e.event.flags == FLAG_CANCELED));
         assert_eq!(
-            engine.process(touch(0, 0)).unwrap().unwrap().event.action,
+            engine
+                .process(touch(0, 0))
+                .unwrap()
+                .pop()
+                .unwrap()
+                .event
+                .action,
             0
         );
     }
