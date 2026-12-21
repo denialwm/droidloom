@@ -256,6 +256,7 @@ fn configuration(
             "data_dir",
             "gapps_dir",
             "shared_storage_directories",
+            "share_user_folders",
             "subordinate_uids",
             "subordinate_gids",
         ] {
@@ -727,10 +728,13 @@ mod tests {
         previous["data_dir"] = json!("/var/lib/droidloom/preserved-data");
         previous["gapps_dir"] = json!("/usr/lib/droidloom/addons/gapps");
         previous["android_file_overrides"] = json!([]);
+        previous["share_user_folders"] = json!(false);
         let updated =
             configuration(recipe(), Some(&previous), 1234, &GpuChoice::Auto, &drm(128)).unwrap();
         assert_eq!(updated["data_dir"], previous["data_dir"]);
         assert_eq!(updated["gapps_dir"], previous["gapps_dir"]);
+        // Turned off, home folders stay out of Android through updates (#178).
+        assert_eq!(updated["share_user_folders"], json!(false));
         assert!(
             !updated["android_file_overrides"]
                 .as_array()

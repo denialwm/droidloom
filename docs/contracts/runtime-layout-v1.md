@@ -173,6 +173,8 @@ links.
   are found at each start; a folder is shared while it is a real directory
   owned by the user and the user's primary group, and gets the setgid bit
   before the cell starts. Android keeps its own folder for the others.
+  Updates and setup keep a user's `share_user_folders`, as they keep
+  `shared_storage_directories`: `false` in `/etc/droidloom/cell.json` lasts.
   Host writes to shared folders bypass MediaProvider's FUSE layer, so while
   the cell runs `droidloomd` watches them with inotify and sends each changed
   path, batched after 250 ms of quiet, to the framework's control socket;
