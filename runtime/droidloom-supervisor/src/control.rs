@@ -433,6 +433,11 @@ pub struct ApplicationDetails {
     /// keeps it on the host; Android does not say.
     #[serde(default)]
     pub keep_running: bool,
+    /// The store that installed it, as Android records it (`com.android.vending`,
+    /// `com.aurora.store`...); none for the system image, adb or an APK opened
+    /// in the package installer.
+    #[serde(default)]
+    pub installer: Option<String>,
 }
 
 /// A package's busy threads, as the host numbers them, and the cycle

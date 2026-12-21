@@ -532,7 +532,9 @@ Settings asks for it every few seconds.
 `display` answers the built-in display's density (`dpi`) and the one it started
 with (`initial_dpi`) from the framework RPC endpoint; `set_dpi` changes it.
 `application_details` and `application_action` go to the framework RPC
-endpoint: a package's version, install dates and storage, and stop, uninstall
+endpoint: a package's version, install dates and storage, the store that
+installed it (`installer`, the installing package Android records, null for
+the system image, adb and the package installer), and stop, uninstall
 (not for system packages), clear cache, clear data, or opening Android's App
 info for it in a window.
 Two actions stay on the host: `keep_running` and `stop_when_hidden` add a

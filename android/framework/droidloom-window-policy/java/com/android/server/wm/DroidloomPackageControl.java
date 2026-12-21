@@ -41,6 +41,11 @@ final class DroidloomPackageControl {
     private static final int INSTALLED = PackageManager.MATCH_DIRECT_BOOT_AWARE
             | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
 
+    /** Installers that are no store. */
+    private static final java.util.Set<String> NOT_STORES = java.util.Set.of(
+            "android", "com.android.shell", "com.android.packageinstaller",
+            "com.google.android.packageinstaller");
+
     private DroidloomPackageControl() {}
 
     static JSONObject details(Context context, String name) throws Exception {
@@ -62,7 +67,24 @@ final class DroidloomPackageControl {
         details.put("cache_bytes", stats.getCacheBytes());
         details.put("background", runsInBackground(context, application));
         details.put("background_fixed", keptByAndroid(context, name));
+        String installer = store(packages, name);
+        details.put("installer", installer == null ? JSONObject.NULL : installer);
         return details;
+    }
+
+    /**
+     * The store that installed the package, as Android records it; null for the system image,
+     * adb and an APK opened in the package installer, which are no store to open it in.
+     */
+    private static String store(PackageManager packages, String name) {
+        String installer;
+        try {
+            installer = packages.getInstallSourceInfo(name).getInstallingPackageName();
+        } catch (PackageManager.NameNotFoundException e) {
+            return null;
+        }
+        if (installer == null || NOT_STORES.contains(installer)) return null;
+        return installer;
     }
 
     static String act(Context context, DroidloomTaskBackend backend, String name, String action)
