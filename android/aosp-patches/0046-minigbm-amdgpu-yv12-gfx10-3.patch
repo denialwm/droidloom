@@ -1,0 +1,49 @@
+diff --git a/amdgpu.c b/amdgpu.c
+index 41c716a..4d16ac9 100644
+--- a/amdgpu.c
++++ b/amdgpu.c
+@@ -28,6 +28,9 @@
+ #define DRI_PATH STRINGIZE(DRI_DRIVER_DIR/radeonsi_dri.so)
+ // clang-format on
+ 
++/* The first Navi revision that is GFX10.3 (Sienna Cichlid), as Mesa's addrlib has it. */
++#define GFX10_3_FIRST_REV 0x28
++
+ #define TILE_TYPE_LINEAR 0
+ /* We decide a modifier and then use DRI to manage allocation */
+ #define TILE_TYPE_DRI_MODIFIER 1
+@@ -563,23 +566,20 @@ static int amdgpu_create_bo_linear(struct bo *bo, uint32_t width, uint32_t heigh
+ 		stride = ALIGN(stride, stride_align);
+ 
+ 		/* Android YV12 requires the UV stride to be half of the Y
+-		 * stride.  Before GFX10, we can double the alignment for the
+-		 * Y stride, which makes sure the UV stride is still aligned
+-		 * to 256 bytes after halving.
+-		 *
+-		 * GFX10+ additionally requires the stride to be as small as
+-		 * possible.  It is impossible to support the format in some
+-		 * cases.  Instead, we force DRM_FORMAT_YVU420 and knowingly
+-		 * vioate Android YV12 stride requirement.  This is done
+-		 * because
++		 * stride.  Doubling the alignment for the Y stride makes sure
++		 * the UV stride is still aligned to 256 bytes after halving.
+ 		 *
+-		 *  - we would like to know what breaks, and
+-		 *  - when used as a classic resource by virglrenderer, the
+-		 *    requirement hopefully does not matter
++		 * GFX10 (Navi 1x) alone cannot sample a linear image whose
++		 * stride is wider than the smallest one; GFX10.3 and newer take
++		 * any aligned stride, as Mesa does.  Only GFX10 keeps the
++		 * fallback to DRM_FORMAT_YVU420, knowingly violating Android's
++		 * YV12 layout where it has no other way.
+ 		 */
+ 		bool double_align = format == DRM_FORMAT_YVU420_ANDROID;
+-		if (double_align && priv->dev_info.family >= AMDGPU_FAMILY_NV &&
+-		    (use_flags & BO_USE_GPU_HW) && ((stride / stride_align) & 1)) {
++		bool gfx10_1 = priv->dev_info.family == AMDGPU_FAMILY_NV &&
++			       priv->dev_info.external_rev < GFX10_3_FIRST_REV;
++		if (double_align && gfx10_1 && (use_flags & BO_USE_GPU_HW) &&
++		    ((stride / stride_align) & 1)) {
+ 			drv_loge("allocating %dx%d YV12 bo (usage 0x%" PRIx64 ") with bad strides",
+ 				 width, height, use_flags);
+ 			format = DRM_FORMAT_YVU420;
