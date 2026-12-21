@@ -2,6 +2,8 @@
 // each top-level host window. Installing this as a vendor RRO keeps that
 // display model intact even though the system partition is an official,
 // immutable Android artifact.
+// It also lists the WebView providers Android accepts, so the Play Store's
+// WebView can take over from the image's own and keep it updated.
 runtime_resource_overlay {
     name: "DroidloomFrameworkDisplayOverlay",
     vendor: true,
