@@ -8,17 +8,20 @@
 //! sessions: braun lets the user of an active local session in, and the
 //! session's socket goes to Android as it is. Android's fingerprint service
 //! verifies through fprintd on a third ([`fingerprint`]). Neither D-Bus nor a
-//! device node enters Android. Without hapticd, braun or fprintd, Android
-//! hears there is no vibrator, camera or fingerprint reader. Root's
-//! supervisor asks on a fourth for the host's screen lock when an Android app
-//! wants the device credential ([`credential`]). Android's GNSS service gets
-//! dmail's positions on a fifth ([`location`]). Droidloom's SystemUI sets
-//! the host's backlight on a sixth ([`brightness`]).
+//! device node enters Android. A host without braun's package serves its
+//! webcams from PipeWire instead, over braun's own session protocol
+//! ([`webcam`]). Without hapticd, cameras or fprintd, Android hears there
+//! is no vibrator, camera or fingerprint reader. Root's supervisor asks on
+//! a fourth for the host's screen lock when an Android app wants the device
+//! credential ([`credential`]). Android's GNSS service gets dmail's
+//! positions on a fifth ([`location`]). Droidloom's SystemUI sets the
+//! host's backlight on a sixth ([`brightness`]).
 
 mod brightness;
 mod credential;
 mod fingerprint;
 mod location;
+mod webcam;
 
 use std::collections::HashMap;
 use std::io;
@@ -43,6 +46,10 @@ const BRAUN: &str = "org.braun";
 const BRAUN_PATH: &str = "/org/braun";
 const BRAUN_INTERFACE: &str = "org.braun.Camera1";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+/// While braun lists no camera, it is asked again this often, this many
+/// times, as it finds cameras whose drivers load late.
+const BRAUN_RETRY_EVERY: Duration = Duration::from_secs(2);
+const BRAUN_RETRIES: u32 = 30;
 /// Android has one vibrator, camera, fingerprint and GNSS service; leave room for restarts.
 const MAX_CLIENTS: usize = 8;
 
@@ -297,6 +304,33 @@ fn braun_session(bus: &Bus) -> Result<OwnedFd, String> {
     .map_err(|error| format!("braun refused a session: {error}"))
 }
 
+/// Sends the host's cameras now and on every change, until Android closes
+/// the watch. braun's cameras do not come and go, but braun finds those
+/// whose drivers load late, so it is asked again while it lists none.
+fn watch_cameras(socket: &SeqPacket, bus: &Bus) -> io::Result<()> {
+    if !webcam::braun_installed() {
+        return webcam::watch(socket, |cameras| {
+            send(socket, &Message::Cameras(cameras.to_vec()))
+        });
+    }
+    let mut sent = cameras(bus);
+    send(socket, &Message::Cameras(sent.clone()))?;
+    for _ in 0..BRAUN_RETRIES {
+        if !sent.is_empty() {
+            break;
+        }
+        if webcam::closed_within(socket, Some(BRAUN_RETRY_EVERY))? {
+            return Ok(());
+        }
+        let now = cameras(bus);
+        if now != sent {
+            send(socket, &Message::Cameras(now.clone()))?;
+            sent = now;
+        }
+    }
+    webcam::closed_within(socket, None).map(drop)
+}
+
 fn send(socket: &SeqPacket, message: &Message) -> io::Result<()> {
     socket
         .send_record(&message.encode(), &[])
@@ -318,17 +352,30 @@ fn serve(socket: &SeqPacket, endpoint: Endpoint, haptics: &Haptics, bus: &Bus) -
             (Endpoint::Haptics, Message::HapticsPlay(steps)) => haptics.play(&steps),
             (Endpoint::Haptics, Message::HapticsStop) => haptics.stop(),
             (Endpoint::Camera, Message::CameraList) => {
-                send(socket, &Message::Cameras(cameras(bus)))?;
+                let cameras = if webcam::braun_installed() {
+                    cameras(bus)
+                } else {
+                    webcam::cameras()
+                };
+                send(socket, &Message::Cameras(cameras))?;
             }
-            (Endpoint::Camera, Message::CameraConnect) => match braun_session(bus) {
-                Ok(session) => socket
-                    .send_record(&Message::CameraSession.encode(), &[session.as_fd()])
-                    .map_err(io::Error::other)?,
-                Err(reason) => {
-                    eprintln!("droidloom-devices: {reason}");
-                    send(socket, &Message::CameraUnavailable(reason))?;
+            (Endpoint::Camera, Message::CameraWatch) => return watch_cameras(socket, bus),
+            (Endpoint::Camera, Message::CameraConnect) => {
+                let session = if webcam::braun_installed() {
+                    braun_session(bus)
+                } else {
+                    webcam::session()
+                };
+                match session {
+                    Ok(session) => socket
+                        .send_record(&Message::CameraSession.encode(), &[session.as_fd()])
+                        .map_err(io::Error::other)?,
+                    Err(reason) => {
+                        eprintln!("droidloom-devices: {reason}");
+                        send(socket, &Message::CameraUnavailable(reason))?;
+                    }
                 }
-            },
+            }
             _ => return Err(io::Error::other("record for the other endpoint")),
         }
     }

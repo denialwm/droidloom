@@ -222,16 +222,35 @@ the authentication service (root, 0) and the GNSS HAL (gps, 1021) on each.
 Records carry `DLDEV001`, a kind and bounded fields. Haptics clients send
 patterns of at most 64 steps and 30 seconds, which the broker plays through
 hapticd on the system bus; a client that disconnects stops its pattern. Camera
-clients list braun's cameras or ask for a braun session, which the broker
-passes on as braun's own session descriptor; the HAL then speaks braun's
-protocol directly. Fingerprint clients ask for the reader and the user's
+clients list the host's cameras, watch the list (the broker sends it at once
+and again on every change until the client closes), or ask for a braun
+session. When braun's package is installed (its D-Bus activation file
+`org.braun.service` exists), the cameras are braun's and a session is braun's
+own descriptor, passed on as it is; the HAL then speaks braun's protocol
+directly. Otherwise the cameras are the webcams the xdg-desktop-portal Camera
+portal grants, and only while the user allows them: `{"webcams": true}` in
+`$XDG_CONFIG_HOME/droidloom/camera-v1.json`, the Webcams switch in Droidloom's
+window, read every few seconds. Without it the broker lists none and opens no
+portal or PipeWire connection; turned off, it ends the open sessions with
+braun's `Failed(0, ..)` and a watcher hears an empty list. Allowed, the
+broker asks `AccessCamera`, opens the portal's PipeWire remote with
+`OpenPipeWireRemote` and keeps it, and a session is one end of a socket pair
+whose other end the broker serves in braun's protocol. Each
+webcam is listed by its PipeWire `node.name`, as external unless libcamera
+says front or back, at the mode it streams in: the largest frame up to
+1920x1080 that runs at 24 Hz or more, then the fastest up to 30 Hz, then the
+format cheapest to turn into BGRA (BGRx, RGBx, NV12, I420, YUY2, UYVY, then
+MJPEG). Its frames are read in place from PipeWire's buffers and written once,
+as BGRA, into braun's preview slots; a photo is the next frame as JPEG. A
+webcam unplugged ends its open session with braun's `Failed(0, ..)`.
+Fingerprint clients ask for the reader and the user's
 enrolled fingers, and start or cancel a verification. Where the compositor
 offers `denial_fingerprint_verifier_v1` (Denial), the broker asks it: Denial
 runs the reader, lights the panel and marks the sensor, and a pending
 verification waits while the session is locked. Elsewhere the broker claims
 fprintd's reader for each verification only, listens again after a no-match,
-and stops and releases the reader however it ends. Without hapticd, braun or
-fprintd the broker reports no vibrator, no cameras and no reader.
+and stops and releases the reader however it ends. Without hapticd, a camera
+or fprintd the broker reports no vibrator, no cameras and no reader.
 
 GNSS clients start and stop location. While started, the broker holds
 dmail's `org.dmail.Location1.Start` on a private system-bus connection, so

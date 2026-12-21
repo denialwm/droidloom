@@ -4,7 +4,9 @@
 //!
 //! Every record starts with [`MAGIC`] and a 32-bit kind. Haptics are fire and
 //! forget except the query; the camera list and connect each get one reply.
-//! A camera session is braun's own socket, passed beside [`Message::CameraSession`].
+//! A camera watch gets the list at once and again whenever it changes, until
+//! the connection closes. A camera session is braun's own socket, or one
+//! speaking braun's protocol, passed beside [`Message::CameraSession`].
 //! A fingerprint query gets one reply; a verification sends events until one
 //! that ends it ([`Scan::ends`]), also after a cancel.
 //! Location runs from [`Message::LocationStart`] to [`Message::LocationStop`]
@@ -56,6 +58,7 @@ const CAMERA_CAMERAS: u32 = 17;
 const CAMERA_CONNECT: u32 = 18;
 const CAMERA_SESSION: u32 = 19;
 const CAMERA_UNAVAILABLE: u32 = 20;
+const CAMERA_WATCH: u32 = 21;
 const FINGERPRINT_QUERY: u32 = 32;
 const FINGERPRINT_READER: u32 = 33;
 const FINGERPRINT_VERIFY: u32 = 34;
@@ -288,6 +291,9 @@ pub enum Message {
     CameraSession,
     /// No session, and why.
     CameraUnavailable(String),
+    /// Android asks for the host's cameras now and on every change: a
+    /// camera plugged in or unplugged.
+    CameraWatch,
     /// Android asks for the host's fingerprint reader.
     FingerprintQuery,
     /// The host's fingerprint reader.
@@ -691,6 +697,7 @@ impl Message {
             }
             Message::CameraConnect => Writer::new(CAMERA_CONNECT),
             Message::CameraSession => Writer::new(CAMERA_SESSION),
+            Message::CameraWatch => Writer::new(CAMERA_WATCH),
             Message::CameraUnavailable(reason) => {
                 let mut writer = Writer::new(CAMERA_UNAVAILABLE);
                 writer.text(reason);
@@ -874,6 +881,7 @@ impl Message {
             }
             CAMERA_CONNECT => Message::CameraConnect,
             CAMERA_SESSION => Message::CameraSession,
+            CAMERA_WATCH => Message::CameraWatch,
             CAMERA_UNAVAILABLE => Message::CameraUnavailable(reader.text()?),
             FINGERPRINT_QUERY => Message::FingerprintQuery,
             FINGERPRINT_READER => {
@@ -985,6 +993,7 @@ mod tests {
             Message::CameraConnect,
             Message::CameraSession,
             Message::CameraUnavailable("braun is not installed".into()),
+            Message::CameraWatch,
             Message::FingerprintQuery,
             Message::FingerprintReader {
                 present: true,

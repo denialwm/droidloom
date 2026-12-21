@@ -14,10 +14,20 @@ clap.workspace = true
 droidloom-denial-ipc = { path = "../../graphics/droidloom-denial-ipc" }
 droidloom-device-protocol = { path = "../droidloom-device-protocol" }
 futures-lite = "2.6.1"
+jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
 libc.workspace = true
+serde_json.workspace = true
 wayland-client.workspace = true
 wayland-scanner = "0.31.10"
 zbus = { version = "5.18.0", default-features = false, features = ["async-io", "blocking-api"] }
+zune-core = "0.5"
+zune-jpeg = "0.5.17"
+
+[build-dependencies]
+cc.workspace = true
+
+[dev-dependencies]
+droidloom-camera = { path = "../../android/camera/droidloom-camera" }
 
 [lints.rust]
 unsafe_code = "allow"

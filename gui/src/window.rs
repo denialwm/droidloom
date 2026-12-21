@@ -116,6 +116,9 @@ pub struct Droidloom {
     choosing: bool,
     /// The density per scale apps are laid out at.
     density: f64,
+    /// Whether Android apps may use the webcams; `None` until read, and
+    /// where braun serves the cameras.
+    webcams: Option<bool>,
     /// The last thing that went wrong, until the next change.
     note: Option<SharedString>,
     apps: Apps,
@@ -168,6 +171,7 @@ impl Droidloom {
             renderer: None,
             choosing: false,
             density: DENSITY,
+            webcams: None,
             note: None,
             apps: Apps::None,
             list: list_state(HOME_ISLANDS + 1),
@@ -175,15 +179,16 @@ impl Droidloom {
             visible: window.visibility().is_visible(),
             poke,
             _poll: cx.spawn(async move |this, cx| {
-                let density = cx
-                    .background_spawn(async { droidloom::app_density() })
+                let (density, webcams) = cx
+                    .background_spawn(async { (droidloom::app_density(), droidloom::webcams()) })
                     .await;
-                if let Some(density) = density {
-                    let _ = this.update(cx, |view, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(density) = density {
                         view.density = density;
-                        cx.notify();
-                    });
-                }
+                    }
+                    view.webcams = webcams;
+                    cx.notify();
+                });
                 Self::poll(this, poked, cx).await
             }),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
@@ -382,6 +387,31 @@ impl Droidloom {
                 match done {
                     Ok(()) => view.driver = Some(driver),
                     Err(why) => view.note = Some(why.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn choose_webcams(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.choosing || self.webcams == Some(on) {
+            return;
+        }
+        self.choosing = true;
+        self.note = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { droidloom::set_webcams(on) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.choosing = false;
+                match done {
+                    Ok(()) => view.webcams = Some(on),
+                    Err(why) => {
+                        view.note = Some(format!("Could not change the webcams: {why}").into());
+                    }
                 }
                 cx.notify();
             });
@@ -796,8 +826,37 @@ impl Droidloom {
             .child(div().flex().gap(px(6.)).children(pills))
     }
 
-    /// Droidloom's own settings: how big apps draw, how they draw, and the
-    /// games driver.
+    /// The webcam switch: off until the user turns it on.
+    fn webcams_row(&self, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let free = !self.choosing;
+        div()
+            .id("webcams")
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child("Webcams")
+                    .child(self.secondary(
+                        "Android apps may use this computer's cameras. Android still asks each app first",
+                    )),
+            )
+            .child(self.toggle(on).when(!free, |toggle| toggle.opacity(0.4)))
+            .when(free, |row| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_webcams(!on, cx)))
+            })
+    }
+
+    /// Droidloom's own settings: how big apps draw, how they draw, the
+    /// games driver, and the webcams where braun does not serve the cameras.
     fn settings_island(&self, cx: &mut Context<Self>) -> Div {
         let free = !self.choosing;
         let sizes: Vec<_> = SIZES
@@ -881,6 +940,11 @@ impl Droidloom {
                 Self::choose_renderer,
                 cx,
             ))
+            .when_some(self.webcams, |island, on| {
+                island
+                    .child(self.separator())
+                    .child(self.webcams_row(on, cx))
+            })
     }
 
     /// One island that says something about the apps.

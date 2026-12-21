@@ -236,7 +236,8 @@ rust_binary {
     ],
 }
 
-// Camera provider AIDL V4 service: braun's cameras, previews and photos.
+// Camera provider AIDL V4 service: braun's cameras or the host's webcams,
+// previews and photos.
 rust_library {
     name: "libdroidloom_camera",
     crate_name: "droidloom_camera",

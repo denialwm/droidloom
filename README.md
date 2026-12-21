@@ -85,7 +85,11 @@ is on.
   logind, locking Keystore keys that require an unlocked device.
 - **Your cameras and haptics.** On phones running Phonewave, Android apps take
   photos and previews with the phone's cameras through its camera service,
-  `braun`, and vibrate through its haptics service, `hapticd`.
+  `braun`, and vibrate through its haptics service, `hapticd`. Elsewhere,
+  Android apps can use your webcams through the desktop's Camera portal and
+  PipeWire, on any compositor, once you turn on **Webcams** in Droidloom's
+  window (off by default); a webcam plugged in while Droidloom runs shows up
+  in Android, and one unplugged goes away.
 - **Your tools.** `droidloomctl logs` and `droidloomctl crashes` work without
   sudo, even during boot. Back up all Android storage to one file with
   `droidloomctl backup`.

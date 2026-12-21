@@ -1,10 +1,13 @@
 //! Android camera provider AIDL V4 service for Droidloom.
 //!
-//! Every camera braun offers on the host is one Android camera. A session
-//! asks the host user's device broker for a braun session, opens its camera
-//! when the first request comes, and fills each request's buffers from the
-//! next preview braun renders. A JPEG output takes a braun photo; its
-//! buffer comes back once braun has developed it, seconds later.
+//! Every camera braun offers on the host is one Android camera; on a host
+//! without braun, every webcam the broker serves from PipeWire over braun's
+//! protocol. A session asks the host user's device broker for a braun
+//! session, opens its camera when the first request comes, and fills each
+//! request's buffers from the next preview braun renders. A JPEG output
+//! takes a braun photo; its buffer comes back once braun has developed it,
+//! seconds later. The provider watches the broker's list and tells the
+//! camera service when a webcam is plugged in or unplugged.
 //!
 //! One braun camera streams at a time, so every camera conflicts with every
 //! other. A host app that takes the camera ends the Android session with a
@@ -71,6 +74,7 @@ use droidloom_camera::control::Control;
 use droidloom_camera::exif;
 use droidloom_camera::frame::{self, Plane, Source, Target};
 use droidloom_camera::metadata::Metadata;
+use droidloom_camera::roster::{Change, Roster};
 use droidloom_camera::tags;
 use droidloom_denial_ipc::{IpcError, SeqPacket};
 use droidloom_device_protocol::{Camera, Facing, MAX_RECORD, Message};
@@ -79,10 +83,8 @@ use droidloom_minigbm::{MinigbmMetadata, parse_minigbm_handle};
 const SERVICE_NAME: &str = "android.hardware.camera.provider.ICameraProvider/internal/0";
 /// The supervisor binds the broker's camera socket here.
 const SOCKET: &str = "/dev/socket/droidloom/camera";
-/// While no camera is listed, the broker is asked again this often, as
-/// braun finds cameras whose drivers load late.
+/// How soon the provider watches the broker again after losing it.
 const RETRY_EVERY: Duration = Duration::from_secs(2);
-const RETRIES: u32 = 30;
 /// How long a request waits for braun's next preview. A photo's burst
 /// holds the preview for about a second.
 const FRAME_WAIT: Duration = Duration::from_secs(5);
@@ -128,20 +130,12 @@ fn ask_broker(message: &Message) -> Option<(Message, Vec<OwnedFd>)> {
     Some((reply, record.descriptors))
 }
 
-/// braun's cameras: the first back camera, then the first front one, then
-/// the rest, so that cameras 0 and 1 are where apps expect them.
+/// The host's cameras now.
 fn list_cameras() -> Vec<Camera> {
-    let Some((Message::Cameras(mut cameras), _)) = ask_broker(&Message::CameraList) else {
-        return Vec::new();
-    };
-    let mut ordered = Vec::with_capacity(cameras.len());
-    for facing in [Facing::Back, Facing::Front] {
-        if let Some(index) = cameras.iter().position(|camera| camera.facing == facing) {
-            ordered.push(cameras.remove(index));
-        }
+    match ask_broker(&Message::CameraList) {
+        Some((Message::Cameras(cameras), _)) => cameras,
+        _ => Vec::new(),
     }
-    ordered.append(&mut cameras);
-    ordered
 }
 
 fn boottime_ns() -> i64 {
@@ -1071,7 +1065,7 @@ impl ICameraDevice for Device {
 }
 
 struct ProviderState {
-    cameras: Vec<Camera>,
+    roster: Roster,
     callback: Option<Strong<dyn ICameraProviderCallback>>,
 }
 
@@ -1080,31 +1074,37 @@ struct Provider(Arc<Mutex<ProviderState>>);
 impl Interface for Provider {}
 
 impl Provider {
-    /// Asks the broker again while no camera is listed, and tells the
-    /// camera service about the cameras once there are.
+    /// Watches the broker's camera list for the provider's life and tells
+    /// the camera service of every camera that comes or goes.
     fn watch(state: Arc<Mutex<ProviderState>>) {
-        for _ in 0..RETRIES {
-            if !lock(&state).cameras.is_empty() {
-                return;
-            }
-            thread::sleep(RETRY_EVERY);
-            let cameras = list_cameras();
-            if cameras.is_empty() {
-                continue;
-            }
-            eprintln!("droidloom camera: {} cameras", cameras.len());
-            let count = cameras.len();
-            let callback = {
-                let mut state = lock(&state);
-                state.cameras = cameras;
-                state.callback.clone()
-            };
-            if let Some(callback) = callback {
-                for index in 0..count {
-                    let _ = callback.cameraDeviceStatusChange(&device_name(index), CameraDeviceStatus::PRESENT);
+        let mut bytes = vec![0; MAX_RECORD];
+        loop {
+            let socket = SeqPacket::connect(SOCKET)
+                .and_then(|socket| socket.send_record(&Message::CameraWatch.encode(), &[]).map(|()| socket));
+            if let Ok(socket) = socket {
+                while let Ok(record) = socket.receive_record_into(&mut bytes) {
+                    let Ok(Message::Cameras(cameras)) = Message::decode(record.bytes) else {
+                        continue;
+                    };
+                    let (changes, callback) = {
+                        let mut state = lock(&state);
+                        let changes = state.roster.update(cameras);
+                        (changes, state.callback.clone())
+                    };
+                    for change in changes {
+                        let (index, status, word) = match change {
+                            Change::Present(index) => (index, CameraDeviceStatus::PRESENT, "present"),
+                            Change::Gone(index) => (index, CameraDeviceStatus::NOT_PRESENT, "gone"),
+                        };
+                        eprintln!("droidloom camera: {} {word}", device_name(index));
+                        if let Some(callback) = &callback {
+                            let _ = callback.cameraDeviceStatusChange(&device_name(index), status);
+                        }
+                    }
                 }
             }
-            return;
+            // The broker restarted, or is not up yet.
+            thread::sleep(RETRY_EVERY);
         }
     }
 }
@@ -1120,20 +1120,18 @@ impl ICameraProvider for Provider {
     }
 
     fn getCameraIdList(&self) -> binder::Result<Vec<String>> {
-        Ok((0..lock(&self.0).cameras.len()).map(device_name).collect())
+        Ok(lock(&self.0).roster.present().into_iter().map(device_name).collect())
     }
 
     fn getCameraDeviceInterface(&self, name: &str) -> binder::Result<Strong<dyn ICameraDevice>> {
         let state = lock(&self.0);
-        let index = name
-            .strip_prefix("device@1.1/internal/")
-            .and_then(|index| index.parse::<usize>().ok())
-            .filter(|index| *index < state.cameras.len());
-        let Some(index) = index else {
+        let index = name.strip_prefix("device@1.1/internal/").and_then(|index| index.parse::<usize>().ok());
+        let Some((index, camera)) = index.and_then(|index| Some((index, state.roster.get(index)?))) else {
             return illegal();
         };
-        let conflicting = (0..state.cameras.len()).filter(|other| *other != index).map(device_name).collect();
-        let device = Device { camera: state.cameras[index].clone(), conflicting };
+        let conflicting =
+            state.roster.present().into_iter().filter(|other| *other != index).map(device_name).collect();
+        let device = Device { camera: camera.clone(), conflicting };
         Ok(BnCameraDevice::new_binder(device, BinderFeatures::default()))
     }
 
@@ -1153,7 +1151,7 @@ impl ICameraProvider for Provider {
 fn main() {
     let cameras = list_cameras();
     eprintln!("droidloom camera: {} cameras", cameras.len());
-    let state = Arc::new(Mutex::new(ProviderState { cameras, callback: None }));
+    let state = Arc::new(Mutex::new(ProviderState { roster: Roster::new(cameras), callback: None }));
     let watched = state.clone();
     thread::spawn(move || Provider::watch(watched));
     let provider = BnCameraProvider::new_binder(Provider(state), BinderFeatures::default());

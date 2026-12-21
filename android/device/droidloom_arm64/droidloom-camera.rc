@@ -1,6 +1,7 @@
-# Cameras come from the host's braun through the user's device broker; the
-# supervisor binds its socket into the cell. The session's buffers come from
-# the camera service, so the provider runs as cameraserver.
+# Cameras come from the user's device broker: braun's on a phone, the host's
+# webcams through the Camera portal elsewhere. The supervisor binds its socket
+# into the cell. The session's buffers come from the camera service, so the
+# provider runs as cameraserver.
 service vendor.camera-provider-droidloom /vendor/bin/hw/android.hardware.camera.provider-service.droidloom
     class hal
     user cameraserver

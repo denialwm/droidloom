@@ -608,11 +608,14 @@ forwarded beside the player.
 Camera, location and screen capture should use backends in their owning Android
 services with narrowly granted host resources. Use portal/device capability
 discovery and host revocation, preserving Android API behavior and app policy.
-For example, investigate a CameraService/provider backend consuming a permitted
-PipeWire camera stream; screen capture needs the MediaProjection consent and
-session lifecycle as well as host capture permission. A PipeWire connection
-alone supplies neither contract. See the
-[Camera portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Camera.html).
+Cameras do: on hosts without braun, the device broker serves the webcams the
+[Camera portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Camera.html)
+grants from PipeWire to Android's camera provider, in braun's session protocol
+([runtime layout](contracts/runtime-layout-v1.md)), once the user turns on
+Webcams in Droidloom's window; turning it off ends the open ones. Android's own
+camera permission still decides per app. Screen capture still needs
+the MediaProjection consent and session lifecycle as well as host capture
+permission; a PipeWire connection alone supplies neither.
 
 Native permission UI can render an Android permission transaction through the
 existing PermissionController, while the Android permission engine continues to

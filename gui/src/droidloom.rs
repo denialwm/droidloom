@@ -5,7 +5,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 
 const SOCKET: &str = "/run/droidloom/control.sock";
 const SPEC: &str = "/etc/droidloom/cell.json";
+/// braun's D-Bus activation file: braun serves the cameras, not the webcams.
+const BRAUN_SERVICE: &str = "/usr/share/dbus-1/system-services/org.braun.service";
 /// droidloomd answers one request at a time, and reading the apps or
 /// opening one may wait for Android to start.
 const ANSWER: Duration = Duration::from_secs(150);
@@ -352,11 +354,61 @@ fn droidloomctl(args: &[&str]) -> Result<(), String> {
 /// `$XDG_CONFIG_HOME/droidloom/density-v1.json`. It watches it, so open
 /// apps follow a change at once.
 fn densities_file() -> Option<PathBuf> {
+    config_file("density-v1.json")
+}
+
+/// The switch the device broker reads before it serves a webcam:
+/// `$XDG_CONFIG_HOME/droidloom/camera-v1.json`. It reads it every few
+/// seconds, so Android hears of the change at once.
+fn webcams_file() -> Option<PathBuf> {
+    config_file("camera-v1.json")
+}
+
+fn config_file(name: &str) -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|config| config.join("droidloom/density-v1.json"))
+        .map(|config| config.join("droidloom").join(name))
+}
+
+/// Writes `value` to `file` whole, through a file beside it.
+fn write_json(file: &Path, value: &Value) -> Result<(), String> {
+    let written = (|| {
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let temporary = file.with_extension("json.tmp");
+        std::fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
+        std::fs::rename(&temporary, file)
+    })();
+    written.map_err(|error| error.to_string())
+}
+
+/// Whether Android apps may use this computer's webcams; off until the
+/// user turns it on. `None` where braun serves the cameras: phones keep
+/// theirs without this switch.
+pub fn webcams() -> Option<bool> {
+    if Path::new(BRAUN_SERVICE).is_file() {
+        return None;
+    }
+    Some(webcams_in(&webcams_file()?))
+}
+
+fn webcams_in(file: &Path) -> bool {
+    std::fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|switch| switch["webcams"].as_bool())
+        .unwrap_or(false)
+}
+
+/// Lets Android apps use the webcams, or takes them away, open ones too.
+pub fn set_webcams(on: bool) -> Result<(), String> {
+    write_json(
+        &webcams_file().ok_or("No home folder")?,
+        &json!({"webcams": on}),
+    )
 }
 
 /// The density the presenter lays every screen's apps out at, in dots per
@@ -376,15 +428,7 @@ pub fn set_app_density(per_scale: f64) -> Result<(), String> {
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     densities["dpiPerScale"] = json!(per_scale);
-    let written = (|| {
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let temporary = file.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec_pretty(&densities)?)?;
-        std::fs::rename(&temporary, &file)
-    })();
-    written.map_err(|error| error.to_string())
+    write_json(&file, &densities)
 }
 
 /// The icon Droidloom's catalog put on the host for `component`:
@@ -418,6 +462,21 @@ fn application_id(user: u32, component: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webcams_stay_off_until_turned_on() {
+        let folder =
+            std::env::temp_dir().join(format!("droidloom-gui-webcams-{}", std::process::id()));
+        let file = folder.join("droidloom/camera-v1.json");
+        assert!(!webcams_in(&file));
+        write_json(&file, &json!({"webcams": true})).unwrap();
+        assert!(webcams_in(&file));
+        write_json(&file, &json!({"webcams": false})).unwrap();
+        assert!(!webcams_in(&file));
+        std::fs::write(&file, "{").unwrap();
+        assert!(!webcams_in(&file));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn icons_carry_the_catalogs_id() {
