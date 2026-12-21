@@ -82,6 +82,13 @@ impl HostGpu {
         }
     }
 
+    /// The image's Android Vulkan driver for this GPU when it is not the
+    /// image's own default (`vulkan.<name>.so`): ANV for Intel. RADV, Turnip
+    /// and PanVK are the defaults of the images that carry them.
+    pub fn vulkan_driver(&self) -> Option<&'static str> {
+        (self.vendor() == Some(Vendor::Intel)).then_some("intel")
+    }
+
     fn native(&self) -> bool {
         matches!(self.vendor(), Some(Vendor::Amd | Vendor::Intel | Vendor::Qualcomm | Vendor::Mali))
     }
@@ -92,6 +99,17 @@ impl Display for HostGpu {
         let vendor = self.vendor().map_or("unsupported", Vendor::label);
         write!(f, "{vendor} GPU {} ({}, {})", self.device, self.driver, self.render_node)
     }
+}
+
+/// The Android Vulkan driver a cell rendering natively on `render_node` loads
+/// instead of the image's default, as `HostGpu::vulkan_driver` names it.
+/// `sys` is `/sys/class/drm`.
+pub fn native_vulkan_driver(sys: &Path, render_node: &Path) -> Option<&'static str> {
+    HostGpu::list(sys)
+        .ok()?
+        .into_iter()
+        .find(|gpu| Path::new(&gpu.render_node) == render_node)?
+        .vulkan_driver()
 }
 
 /// A GPU vendor Droidloom has a driver for.
@@ -316,6 +334,15 @@ mod tests {
         assert!(error.contains("nvidia 550.163.01"), "{error}");
         old.push(gpu(129, "0000:0a:00.0", "amdgpu"));
         assert_eq!(Graphics::resolve(&GpuChoice::Auto, &old).unwrap().renderer, old[1]);
+    }
+
+    #[test]
+    fn intel_gpus_load_anv() {
+        assert_eq!(gpu(128, "0000:00:02.0", "i915").vulkan_driver(), Some("intel"));
+        assert_eq!(gpu(128, "0000:00:02.0", "xe").vulkan_driver(), Some("intel"));
+        assert_eq!(gpu(128, "0000:0a:00.0", "amdgpu").vulkan_driver(), None);
+        assert_eq!(gpu(128, "ae01000.display-controller", "msm_dpu").vulkan_driver(), None);
+        assert_eq!(gpu(128, "0000:04:00.0", "nvidia").vulkan_driver(), None);
     }
 
     #[test]

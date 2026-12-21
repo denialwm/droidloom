@@ -37,12 +37,14 @@ SOONG_CONFIG_NAMESPACES += minigbm
 SOONG_CONFIG_minigbm += platform
 SOONG_CONFIG_minigbm_platform := droidloom_x86
 
-# Produce Bionic RadeonSI and Iris EGL/GLES drivers for the two supported host
-# GPU families. This remains fully native: there is no gfxstream, virgl, or
-# software renderer between the Android app and the kernel DRM driver.
+# Produce Bionic RadeonSI and Iris EGL/GLES drivers, and RADV and ANV Vulkan
+# drivers, for the two supported host GPU families. This remains fully native:
+# there is no gfxstream, virgl, or software renderer between the Android app
+# and the kernel DRM driver. ANV covers Gen9 (Skylake) and newer; Gen8 and
+# older Intel GPUs keep OpenGL ES only.
 BOARD_MESA3D_USES_MESON_BUILD := true
 BOARD_MESA3D_GALLIUM_DRIVERS := radeonsi iris
-BOARD_MESA3D_VULKAN_DRIVERS := amd
+BOARD_MESA3D_VULKAN_DRIVERS := amd intel
 BOARD_MESA3D_BUILD_LIBGBM := true
 # Mesa 26 can compile RadeonSI shaders with ACO. Keep the Android vendor image
 # independent from an otherwise unused target LLVM runtime; RADV already uses

@@ -170,23 +170,27 @@ impl GraphicsBackend {
     /// `original` product properties with this pairing's driver choices.
     /// Product properties load last, so they win over the vendor image's.
     pub(crate) fn product_properties(self, original: &str) -> String {
-        let chosen = self.properties();
-        let mut output = String::with_capacity(original.len() + 64);
-        for line in original.lines() {
-            if line
-                .split_once('=')
-                .is_some_and(|(key, _)| chosen.iter().any(|(name, _)| *name == key.trim()))
-            {
-                continue;
-            }
-            output.push_str(line);
-            output.push('\n');
-        }
-        for (key, value) in chosen {
-            output.push_str(&format!("{key}={value}\n"));
-        }
-        output
+        override_properties(original, self.properties())
     }
+}
+
+/// `original` properties with `chosen` in place of any value they had.
+pub(crate) fn override_properties(original: &str, chosen: &[(&str, &str)]) -> String {
+    let mut output = String::with_capacity(original.len() + 64);
+    for line in original.lines() {
+        if line
+            .split_once('=')
+            .is_some_and(|(key, _)| chosen.iter().any(|(name, _)| *name == key.trim()))
+        {
+            continue;
+        }
+        output.push_str(line);
+        output.push('\n');
+    }
+    for (key, value) in chosen {
+        output.push_str(&format!("{key}={value}\n"));
+    }
+    output
 }
 
 /// Immutable inputs required to construct one cell.

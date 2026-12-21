@@ -2425,6 +2425,17 @@ fn bind_product_properties(
     let properties = crate::identity::product_properties(&properties, identity);
     let properties = crate::app_properties::product_properties(&properties, identity);
     let properties = spec.graphics_backend.product_properties(&properties);
+    // An image carries one default Vulkan driver per architecture: the x86_64
+    // image's is RADV, so a cell on an Intel GPU loads ANV instead.
+    let properties = match (
+        spec.graphics_backend,
+        crate::host_gpu::native_vulkan_driver(Path::new("/sys/class/drm"), &spec.render_node),
+    ) {
+        (crate::GraphicsBackend::Drm, Some(driver)) => {
+            crate::override_properties(&properties, &[("ro.hardware.vulkan", driver)])
+        }
+        _ => properties,
+    };
     let source = spec.runtime_dir.join("android-product.prop");
     fs::write(&source, properties)
         .map_err(|source| io_error("write Android product properties", source))?;

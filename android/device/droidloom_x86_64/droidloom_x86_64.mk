@@ -63,6 +63,7 @@ PRODUCT_PACKAGES += \
     libGLESv1_CM_mesa \
     libGLESv2_mesa \
     vulkan.radeon \
+    vulkan.intel \
     vulkan.droidloom
 
 PRODUCT_COPY_FILES += \
@@ -93,6 +94,8 @@ PRODUCT_COPY_FILES += \
 # Games are not held to Android's 60 fps default: SurfaceFlinger rounds it
 # down to a divisor of the host's refresh, 48 fps on a 144 Hz screen.
 # The base names a default ringtone and notification sound, but no alarm.
+# Android loads one Vulkan driver, vulkan.<ro.hardware.vulkan>: RADV here; the
+# supervisor names intel (ANV) for a cell on an Intel GPU.
 PRODUCT_VENDOR_PROPERTIES += \
     debug.graphics.game_default_frame_rate.disabled=true \
     ro.config.alarm_alert=Alarm_Classic.ogg \

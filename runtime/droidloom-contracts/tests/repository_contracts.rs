@@ -471,7 +471,7 @@ fn x86_64_product_uses_native_amd_and_intel_dmabufs_and_drivers() {
     assert!(board.contains("TARGET_ARCH := x86_64"));
     assert!(board.contains("SOONG_CONFIG_minigbm_platform := droidloom_x86"));
     assert!(board.contains("BOARD_MESA3D_GALLIUM_DRIVERS := radeonsi iris"));
-    assert!(board.contains("BOARD_MESA3D_VULKAN_DRIVERS := amd"));
+    assert!(board.contains("BOARD_MESA3D_VULKAN_DRIVERS := amd intel"));
     assert!(board.contains("BOARD_MESA3D_MESON_ARGS := -Damd-use-llvm=false"));
     for forbidden in ["gfxstream", "virgl", "llvmpipe"] {
         assert!(
@@ -489,6 +489,8 @@ fn x86_64_product_uses_native_amd_and_intel_dmabufs_and_drivers() {
     assert!(product.contains("android.hardware.graphics.allocator-service.minigbm"));
     assert!(product.contains("vulkan.radeon"));
     assert!(product.contains("ro.hardware.vulkan=radeon"));
+    // A cell on an Intel GPU selects ANV over radeon (host_gpu).
+    assert!(product.contains("vulkan.intel"));
     // The cell's `forwarding` graphics pairing selects it over radeon.
     assert!(product.contains("vulkan.droidloom"));
 }
