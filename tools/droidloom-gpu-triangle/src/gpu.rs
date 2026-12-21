@@ -656,6 +656,43 @@ impl Gpu {
 }
 
 impl Gpu {
+    /// Command pools made, recorded into and destroyed more times than the
+    /// forwarding region has stream chunks: destroying a pool must give its
+    /// command buffers' streams back, as a game that makes pools per scene
+    /// does.
+    pub fn check_pools(&self) -> Result<String, String> {
+        const POOLS: u32 = 2048;
+        let started = std::time::Instant::now();
+        // SAFETY: each pool and its buffer are created, recorded and destroyed
+        // here; nothing is submitted.
+        unsafe {
+            let device = &self.device;
+            for _ in 0..POOLS {
+                let pool = device
+                    .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(self.queue_family), None)
+                    .map_err(|error| format!("create command pool: {error}"))?;
+                let commands = device
+                    .allocate_command_buffers(
+                        &vk::CommandBufferAllocateInfo::default()
+                            .command_pool(pool)
+                            .level(vk::CommandBufferLevel::PRIMARY)
+                            .command_buffer_count(2),
+                    )
+                    .map_err(|error| format!("allocate command buffers: {error}"))?;
+                for &buffer in &commands {
+                    device
+                        .begin_command_buffer(buffer, &vk::CommandBufferBeginInfo::default())
+                        .map_err(|error| format!("begin command buffer: {error}"))?;
+                    device.end_command_buffer(buffer).map_err(|error| format!("end command buffer: {error}"))?;
+                }
+                // One buffer goes back by hand, the other with its pool.
+                device.free_command_buffers(pool, &commands[..1]);
+                device.destroy_command_pool(pool, None);
+            }
+        }
+        Ok(format!("{POOLS} command pools made and destroyed in {:.0?}", started.elapsed()))
+    }
+
     /// `check_memory_type` on every mappable memory type, system memory and
     /// VRAM alike.
     pub fn check_memory(&self) -> Result<String, String> {

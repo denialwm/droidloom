@@ -200,7 +200,7 @@ command vkResetEvent
 
 # Command buffers
 command vkCreateCommandPool server
-command vkDestroyCommandPool server
+command vkDestroyCommandPool client server
 command vkResetCommandPool
 command vkTrimCommandPool
 command vkResetCommandBuffer

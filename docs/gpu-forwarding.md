@@ -109,6 +109,12 @@ own. Types that pass are offered as mappable; the start-up line in
 types. `droidloom-gpu-triangle --headless --check-memory` checks every
 mappable type both ways through the forwarding.
 
+Command buffers record into 256 KiB chunks of the region the driver shares
+with the server, and keep them between recordings. Freeing a command buffer,
+or destroying its pool, gives them back.
+`droidloom-gpu-triangle --headless --check-pools` makes and destroys more
+pools than the region has chunks.
+
 `droidloom-gpu-triangle --headless --check-target` renders into an exported
 buffer, imports its DMA-BUF a second time the way a compositor does, and
 compares the two after each of two frames. With `--vram` the buffer lies in

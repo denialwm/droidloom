@@ -682,6 +682,15 @@ pub unsafe extern "system" fn vkImportFenceFdKHR(_device: VkDevice, pImportFence
     }
 }
 
+/// Each command pool's live command buffers. Destroying a pool frees them,
+/// and with them the region chunks their streams hold: an application that
+/// makes new pools for each scene would otherwise run the region out.
+static POOL_BUFFERS: Mutex<Option<HashMap<VkCommandPool, Vec<usize>>>> = Mutex::new(None);
+
+fn pool_buffers<T>(use_them: impl FnOnce(&mut HashMap<VkCommandPool, Vec<usize>>) -> T) -> T {
+    use_them(POOL_BUFFERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(HashMap::new))
+}
+
 pub unsafe extern "system" fn vkAllocateCommandBuffers(
     device: VkDevice,
     pAllocateInfo: *const VkCommandBufferAllocateInfo,
@@ -699,9 +708,13 @@ pub unsafe extern "system" fn vkAllocateCommandBuffers(
     body_vkAllocateCommandBuffers(&mut w, &ids, &mut outs, device, pAllocateInfo, pCommandBuffers);
     ring.publish(false);
     drop(ring);
+    let mut handles = Vec::with_capacity(count);
     for (i, &id) in ids.iter().enumerate() {
-        *pCommandBuffers.add(i) = CommandBuffer::new(id);
+        let handle = CommandBuffer::new(id);
+        *pCommandBuffers.add(i) = handle;
+        handles.push(handle);
     }
+    pool_buffers(|pools| pools.entry((*pAllocateInfo).commandPool).or_default().extend(handles));
     VK_SUCCESS
 }
 
@@ -723,9 +736,34 @@ pub unsafe extern "system" fn vkFreeCommandBuffers(
     body_vkFreeCommandBuffers(&mut w, &ids, &mut outs, device, commandPool, live.len() as u32, live.as_ptr());
     ring.publish(false);
     drop(ring);
+    pool_buffers(|pools| {
+        if let Some(buffers) = pools.get_mut(&commandPool) {
+            buffers.retain(|buffer| !live.contains(buffer));
+        }
+    });
     for cb in live {
         CommandBuffer::free(cb);
     }
+}
+
+pub unsafe extern "system" fn vkDestroyCommandPool(device: VkDevice, commandPool: VkCommandPool, pAllocator: *const VkAllocationCallbacks) {
+    if commandPool == 0 {
+        return;
+    }
+    let ids: [u64; 0] = [];
+    let mut outs = [0i64; 1];
+    let record_size = 8 + size_of::<frame::vkDestroyCommandPool>();
+    let mut ring = rt::ring();
+    let rec = ring.reserve(op::vkDestroyCommandPool, record_size);
+    let mut w = rt::Write::new(rec, record_size);
+    body_vkDestroyCommandPool(&mut w, &ids, &mut outs, device, commandPool, pAllocator);
+    ring.publish(false);
+    drop(ring);
+    // The host frees the pool's buffers with it; their streams come back here.
+    for buffer in pool_buffers(|pools| pools.remove(&commandPool)).unwrap_or_default() {
+        CommandBuffer::free(buffer);
+    }
+    rt::free_id(commandPool);
 }
 
 pub unsafe extern "system" fn vkBeginCommandBuffer(commandBuffer: VkCommandBuffer, pBeginInfo: *const VkCommandBufferBeginInfo) -> VkResult {

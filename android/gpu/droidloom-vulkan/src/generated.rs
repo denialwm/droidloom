@@ -14976,20 +14976,6 @@ pub unsafe fn body_vkDestroyCommandPool<W: Sink>(w: &mut W, ids: &[u64], outs: &
     w.put(8 + offset_of!(frame::vkDestroyCommandPool, commandPool) as i64, commandPool);
 }
 
-pub unsafe extern "system" fn vkDestroyCommandPool(device: VkDevice, commandPool: VkCommandPool, pAllocator: *const VkAllocationCallbacks) {
-    if commandPool as u64 == 0 { return; }
-    let ids: [u64; 0] = [];
-    let mut outs = [0i64; 1];
-    let record_size = 8 + size_of::<frame::vkDestroyCommandPool>();
-    let mut ring = rt::ring();
-    let rec = ring.reserve(op::vkDestroyCommandPool, record_size);
-    let mut w = rt::Write::new(rec, 8 + size_of::<frame::vkDestroyCommandPool>());
-    body_vkDestroyCommandPool(&mut w, &ids, &mut outs, device, commandPool, pAllocator);
-    ring.publish(false);
-    drop(ring);
-    rt::free_id(commandPool);
-}
-
 #[inline(always)]
 pub unsafe fn body_vkResetCommandPool<W: Sink>(w: &mut W, ids: &[u64], outs: &mut [i64; 1], device: VkDevice, commandPool: VkCommandPool, flags: VkCommandPoolResetFlags) {
     let _ = (&ids, &outs);
@@ -16925,7 +16911,7 @@ pub fn proc_addr(name: &[u8]) -> Option<(*const c_void, rt::Level)> {
         b"vkSetEvent" => (vkSetEvent as *const c_void, rt::Level::Device),
         b"vkResetEvent" => (vkResetEvent as *const c_void, rt::Level::Device),
         b"vkCreateCommandPool" => (vkCreateCommandPool as *const c_void, rt::Level::Device),
-        b"vkDestroyCommandPool" => (vkDestroyCommandPool as *const c_void, rt::Level::Device),
+        b"vkDestroyCommandPool" => (crate::manual::vkDestroyCommandPool as *const c_void, rt::Level::Device),
         b"vkResetCommandPool" => (vkResetCommandPool as *const c_void, rt::Level::Device),
         b"vkTrimCommandPool" => (vkTrimCommandPool as *const c_void, rt::Level::Device),
         b"vkTrimCommandPoolKHR" => (vkTrimCommandPool as *const c_void, rt::Level::Device),

@@ -21,6 +21,7 @@ struct Options {
     fps: u32,
     draws: u32,
     check_memory: bool,
+    check_pools: bool,
     check_target: bool,
     vram: bool,
     width: u32,
@@ -35,6 +36,7 @@ fn parse() -> Result<Options, String> {
         fps: 0,
         draws: 1,
         check_memory: false,
+        check_pools: false,
         check_target: false,
         vram: false,
         width: 960,
@@ -48,6 +50,7 @@ fn parse() -> Result<Options, String> {
             "--frames" => options.frames = value()?.parse().map_err(|_| "bad --frames")?,
             "--headless" => options.headless = true,
             "--check-memory" => options.check_memory = true,
+            "--check-pools" => options.check_pools = true,
             "--check-target" => options.check_target = true,
             "--vram" => options.vram = true,
             "--fps" => options.fps = value()?.parse().map_err(|_| "bad --fps")?,
@@ -60,7 +63,7 @@ fn parse() -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: droidloom-gpu-triangle [--gpu NAME] [--frames N] [--size WxH] [--draws N] [--vram] [--headless [--fps N]] [--check-memory] [--check-target]"
+                    "Usage: droidloom-gpu-triangle [--gpu NAME] [--frames N] [--size WxH] [--draws N] [--vram] [--headless [--fps N]] [--check-memory] [--check-pools] [--check-target]"
                 );
                 std::process::exit(0);
             }
@@ -86,6 +89,9 @@ fn run() -> Result<(), String> {
     gpu.draws = options.draws.max(1);
     if options.check_memory {
         eprintln!("{}", gpu.check_memory()?);
+    }
+    if options.check_pools {
+        eprintln!("{}", gpu.check_pools()?);
     }
     if options.check_target {
         eprintln!("{}", gpu.check_target()?);
