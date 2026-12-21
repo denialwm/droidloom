@@ -15,6 +15,7 @@ import android.content.pm.PackageManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.hardware.biometrics.IBiometricSysuiReceiver;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Process;
@@ -329,6 +330,7 @@ final class DroidloomCredential {
     private static final String HANDLE = "gk_pw_handle";
     private static final String TOKEN = "hw_auth_token";
     private static final int NOTICE = 1;
+    private static final long NOTICE_TIMEOUT_MS = 15_000;
 
     /**
      * Settings' confirmation as ConfirmLockPassword would answer it: a check, or a verification
@@ -490,6 +492,12 @@ final class DroidloomCredential {
     }
 
     /** One line in place of the screens that change the lock, as a notification on the host. */
+    private static Bundle transientExtras() {
+        Bundle extras = new Bundle();
+        extras.putBoolean("droidloom.transient", true);
+        return extras;
+    }
+
     private static void notice(Context context, boolean none) {
         NotificationManager notifications = context.getSystemService(NotificationManager.class);
         if (notifications == null) return;
@@ -501,6 +509,10 @@ final class DroidloomCredential {
                         ? "Android has no lock because your Linux account has no password."
                         : "Your Linux session's lock protects Android.")
                 .setAutoCancel(true)
+                // A banner only: Droidloom SystemUI sends it to the host as
+                // transient, and Android drops it after the banner too.
+                .addExtras(transientExtras())
+                .setTimeoutAfter(NOTICE_TIMEOUT_MS)
                 .build();
         notifications.notifyAsUser(TAG, NOTICE, notification, UserHandle.SYSTEM);
     }

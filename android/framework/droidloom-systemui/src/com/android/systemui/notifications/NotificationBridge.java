@@ -36,6 +36,8 @@ import org.json.JSONObject;
 public final class NotificationBridge extends NotificationListenerService implements AutoCloseable {
     private static final String TAG = "DroidloomNotifications";
     private static final int MAX_ACTIVE = 256;
+    /** The extra Droidloom's system server sets on a notice meant only as a banner. */
+    private static final String TRANSIENT = "droidloom.transient";
     // Room for a 96 px large icon in hex next to the longest texts.
     private static final int MAX_FRAME = 262144;
     private final Context context;
@@ -110,7 +112,11 @@ public final class NotificationBridge extends NotificationListenerService implem
         boolean update=active.containsKey(sbn.getKey());
         if (!update && active.size()>=MAX_ACTIVE) { String oldest=active.keySet().iterator().next(); active.remove(oldest); alerting.remove(oldest); }
         active.put(sbn.getKey(),new Entry(sbn,session+"-"+(++generation),importance));
-        if (live && alerts(sbn,rank,ranked,importance,update)) alerting.add(sbn.getKey());
+        if (live && (transientNotice(sbn) || alerts(sbn,rank,ranked,importance,update))) alerting.add(sbn.getKey());
+    }
+    /** A notice from the system server that shows once as a banner and never stays in the list. */
+    private static boolean transientNotice(StatusBarNotification sbn) {
+        return "android".equals(sbn.getPackageName()) && sbn.getNotification().extras.getBoolean(TRANSIENT);
     }
     /** SystemUI's heads-up decision: HIGH importance, and the post says something new. */
     private static boolean alerts(StatusBarNotification sbn, Ranking rank, boolean ranked, int importance, boolean update) {
@@ -233,6 +239,7 @@ public final class NotificationBridge extends NotificationListenerService implem
                 .put("urgency",entry.importance<=NotificationManager.IMPORTANCE_LOW?0:1)
                 .put("ongoing",sbn.isOngoing()).put("clearable",sbn.isClearable())
                 .put("alert",alert)
+                .put("transient",transientNotice(sbn))
                 // Ungrouped notifications get a unique group key; the host groups those by app.
                 .put("group",sbn.isGroup()?text(sbn.getGroupKey(),512):"")
                 .put("summary",n.isGroupSummary())

@@ -115,6 +115,10 @@ struct Note {
     icon: String,
     /// Android's heads-up decision for this post.
     alert: bool,
+    /// A banner that never enters the host's notification list. Older
+    /// Droidloom SystemUI builds do not send it.
+    #[serde(default)]
+    transient: bool,
     /// Android's group key; empty when the notification is not grouped.
     group: String,
     summary: bool,
@@ -396,6 +400,7 @@ fn notify_hints(n: &Note, quiet: bool) -> (&'static str, HashMap<&'static str, V
     // Android retains sound policy, including channel preferences and DND.
     hints.insert("suppress-sound", Value::from(true));
     hints.insert("x-denial-alert", Value::from(n.alert && !quiet));
+    hints.insert("transient", Value::from(n.transient));
     let desktop_entry = (!n.component.is_empty()).then(|| {
         format!(
             "droidloom-{}",

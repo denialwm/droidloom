@@ -92,6 +92,7 @@ fn note(version: &str) -> Note {
         clearable: true,
         icon: "7f".repeat(48 * 48 * 4),
         alert: true,
+        transient: false,
         group: String::new(),
         summary: false,
         when: 1_700_000_000_000,
@@ -557,4 +558,17 @@ fn launcher_activity_names_the_droidloom_desktop_entry_and_groups_cross() {
     assert!(hints.contains_key("image-data"));
     assert!(hints.contains_key("x-denial-messages"));
     assert!(!bool::try_from(hints.get("x-denial-clearable").unwrap()).unwrap());
+}
+#[test]
+fn transient_notices_reach_the_host_as_transient() {
+    let mut n = note("v1");
+    assert!(!bool::try_from(notify_hints(&n, false).1.get("transient").unwrap()).unwrap());
+    n.transient = true;
+    let (_, hints) = notify_hints(&n, false);
+    assert!(bool::try_from(hints.get("transient").unwrap()).unwrap());
+    assert!(bool::try_from(hints.get("x-denial-alert").unwrap()).unwrap());
+    // Older SystemUI builds send no transient field.
+    let mut old = serde_json::to_value(note("v1")).unwrap();
+    old.as_object_mut().unwrap().remove("transient");
+    assert!(!serde_json::from_value::<Note>(old).unwrap().transient);
 }
