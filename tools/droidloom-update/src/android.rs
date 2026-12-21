@@ -1093,7 +1093,11 @@ pub fn build_targets(
         format!("#define DROIDLOOM_MESA_IDENTITY \"{identity}\"\n"),
     )?;
     for name in PANFROST_PATCHES {
-        p.patch(source, "vendor/droidloom/mesa3d", &repo.join("android/aosp-patches").join(name))?;
+        p.patch(
+            source,
+            "vendor/droidloom/mesa3d",
+            &repo.join("android/aosp-patches").join(name),
+        )?;
     }
     let cross = mesa.join("android/mesa3d_cross.mk");
     let cross_text = fs::read_to_string(&cross)?;
@@ -1101,12 +1105,25 @@ pub fn build_targets(
     if !cross_text.contains(python_assignment) {
         return fail("Mesa Python build projection no longer matches its pinned source");
     }
+    // AOSP's make adds -DANDROID_STRICT to every module outside external/,
+    // and Mesa sits in vendor/. Meson's android-strict option decides
+    // instead: arm64 keeps its default (strict), x86_64 turns it off so
+    // RADV reports Vulkan 1.4 and its video extensions.
+    let cflags_assignment = "$(MESON_GEN_FILES_TARGET): PRIVATE_CFLAGS := $(my_cflags)";
+    if !cross_text.contains(cflags_assignment) {
+        return fail("Mesa C flags projection no longer matches its pinned source");
+    }
     p.put(
         &cross,
-        cross_text.replace(
-            python_assignment,
-            &format!("MESA3D_PYTHONPATH := {}", work.join("python").display()),
-        ),
+        cross_text
+            .replace(
+                python_assignment,
+                &format!("MESA3D_PYTHONPATH := {}", work.join("python").display()),
+            )
+            .replace(
+                cflags_assignment,
+                "$(MESON_GEN_FILES_TARGET): PRIVATE_CFLAGS := $(filter-out -DANDROID_STRICT,$(my_cflags))",
+            ),
     )?;
     p.put(
         &vendor.join("android/prebuilts/framework-res.apk"),

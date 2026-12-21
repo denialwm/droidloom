@@ -473,6 +473,13 @@ fn x86_64_product_uses_native_amd_and_intel_dmabufs_and_drivers() {
     assert!(board.contains("BOARD_MESA3D_GALLIUM_DRIVERS := radeonsi iris"));
     assert!(board.contains("BOARD_MESA3D_VULKAN_DRIVERS := amd intel"));
     assert!(board.contains("BOARD_MESA3D_MESON_ARGS := -Damd-use-llvm=false"));
+    // RADV reports Vulkan 1.4 and its video extensions only without Android
+    // strict mode, which AOSP's make would otherwise force on vendor/ code.
+    assert!(board.contains("-Dandroid-strict=false"));
+    assert!(board.contains("-Dvideo-codecs=h264dec,h265dec,vp9dec,av1dec"));
+    let update = fs::read_to_string(root.join("tools/droidloom-update/src/android.rs"))
+        .expect("read Android source projection");
+    assert!(update.contains("$(filter-out -DANDROID_STRICT,$(my_cflags))"));
     for forbidden in ["gfxstream", "virgl", "llvmpipe"] {
         assert!(
             !board

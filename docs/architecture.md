@@ -66,6 +66,16 @@ With `drm`, the cell gets `/dev/dma_heap/system` for Codec2 media buffers when
 the host has it, verified the same way. A host without it still starts the
 cell; apps then cannot decode audio or video.
 
+The x86_64 image decodes H.264, H.265 (Main, Main 10) and VP9 (profiles 0
+and 2) on the GPU through Vulkan Video (`android/media/droidloom-vulkan-c2`).
+Its own parsers read headers and keep references and display order; Mesa's
+native driver decodes each picture straight into the gralloc buffer Codec2
+hands out, imported as a DMA-BUF. A codec is offered only when the driver
+decodes it into such a buffer. Under GPU forwarding (`vulkan.droidloom`) the
+service offers nothing and Android's software decoders stay. Mesa is built
+without Android strict mode on x86_64; strict mode caps RADV and ANV at Vulkan
+1.1 and hides their video extensions.
+
 The image backend preserves minigbm's native-handle ABI, AIDL allocator and
 stable-C mapper. RGB, HDR, YUV and blob layouts share DMA-BUFs directly with
 the GPU; CPU locks retain DMA-BUF cache synchronization. Imports require one
