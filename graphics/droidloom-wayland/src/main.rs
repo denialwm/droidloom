@@ -3190,7 +3190,8 @@ impl WindowHandler for App {
             || (self.insets_manager.is_some() && configure.is_tiled());
         task.update_fullscreen();
         let hidden = configure.state.contains(WindowState::SUSPENDED);
-        if hidden && !task.hidden {
+        let newly_hidden = hidden && !task.hidden;
+        if newly_hidden {
             self.keep_running.refresh_unwatched();
         }
         task.hidden = hidden;
@@ -3198,6 +3199,12 @@ impl WindowHandler for App {
             return;
         }
         let task = &self.tasks[&object];
+        if newly_hidden && !task.suspended {
+            eprintln!(
+                "Droidloom task {} ({}): hidden, keeps running",
+                object.0, task.package
+            );
+        }
         let package = task.package.clone();
         let previous = task.resize.logical_size(task.logical_size);
         let mut bounds = configure.suggested_bounds;
