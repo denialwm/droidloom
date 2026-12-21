@@ -18,6 +18,7 @@ mod imports;
 mod input;
 mod input_time;
 mod insets;
+mod keep_running;
 mod keyboard_layout;
 mod keys;
 mod layers;
@@ -325,7 +326,10 @@ struct TaskWindow {
     /// does: its layers go over a clear root instead of the backing.
     see_through: bool,
     focused: bool,
-    /// Denial minimized the window (xdg `suspended`): Android stops the task.
+    /// The compositor hides the window (xdg `suspended`).
+    hidden: bool,
+    /// Android stops the task: its window is hidden, and on Denial or for an
+    /// app that does not keep running while hidden (`keep_running`).
     suspended: bool,
     /// A minimized window may keep the buffers it shows until it is restored.
     /// Android stops a task only once its own buffers are off the window, or
@@ -498,6 +502,7 @@ struct App {
     window_policy: WindowPolicyStore,
     /// The density each task gets on the output it is on.
     densities: density::Densities,
+    keep_running: keep_running::Kept,
     controllers: controllers::Controllers,
     titles: titles::Titles,
     /// The density last sent for Android's display.
@@ -1342,6 +1347,7 @@ impl App {
                 presentation_audit: droidloom_timing::traced(droidloom_timing::Diagnostic::Audit)
                     .then(presentation_audit::Audit::default),
                 focused: false,
+                hidden: false,
                 suspended: false,
                 hide_due: None,
                 targets_used: None,
@@ -2942,6 +2948,43 @@ impl App {
         (fixed_16_16(x), fixed_16_16(y))
     }
 
+    /// Stops the task while its window is hidden, or keeps it running when
+    /// its app does so away from Denial; false when Android could not be
+    /// told.
+    fn update_suspended(&mut self, object: TaskObjectId) -> bool {
+        let denial = self.insets_manager.is_some();
+        let Some(task) = self.tasks.get_mut(&object) else {
+            return true;
+        };
+        let suspended = task.hidden && self.keep_running.stops(&task.package, denial);
+        if task.suspended == suspended {
+            return true;
+        }
+        if task.hidden {
+            let what = if suspended { "stops" } else { "keeps running" };
+            eprintln!(
+                "Droidloom task {} ({}): hidden, {what}",
+                object.0, task.package
+            );
+        }
+        let before = task.visibility();
+        task.suspended = suspended;
+        // Suspended windows take no layers: SurfaceFlinger composes the
+        // next frame into our own target, which replaces Android's buffers.
+        task.hide_due = (suspended && task.layers.as_ref().is_some_and(|l| l.shows_android()))
+            .then(|| Instant::now() + HIDE_GRACE);
+        self.task_work.mark(object, readiness::CONFIG);
+        let (visibility, focused) = (task.visibility(), task.focused);
+        if visibility != before
+            && let Some(endpoint) = self.endpoint.as_ref()
+            && let Err(error) = endpoint.send_visibility(object, visibility, focused)
+        {
+            self.fail(&error);
+            return false;
+        }
+        true
+    }
+
     fn fail(&mut self, error: &dyn ToString) {
         self.fatal = Some(error.to_string());
     }
@@ -3146,23 +3189,13 @@ impl WindowHandler for App {
         task.phone = self.window_policy.is_mobile()
             || (self.insets_manager.is_some() && configure.is_tiled());
         task.update_fullscreen();
-        let suspended = configure.state.contains(WindowState::SUSPENDED);
-        if task.suspended != suspended {
-            let before = task.visibility();
-            task.suspended = suspended;
-            // Suspended windows take no layers: SurfaceFlinger composes the
-            // next frame into our own target, which replaces Android's buffers.
-            task.hide_due = (suspended && task.layers.as_ref().is_some_and(|l| l.shows_android()))
-                .then(|| Instant::now() + HIDE_GRACE);
-            self.task_work.mark(object, readiness::CONFIG);
-            let (visibility, focused) = (task.visibility(), task.focused);
-            if visibility != before
-                && let Some(endpoint) = self.endpoint.as_ref()
-                && let Err(error) = endpoint.send_visibility(object, visibility, focused)
-            {
-                self.fail(&error);
-                return;
-            }
+        let hidden = configure.state.contains(WindowState::SUSPENDED);
+        if hidden && !task.hidden {
+            self.keep_running.refresh_unwatched();
+        }
+        task.hidden = hidden;
+        if !self.update_suspended(object) {
+            return;
         }
         let task = &self.tasks[&object];
         let package = task.package.clone();
@@ -4405,6 +4438,7 @@ fn run() -> Result<(), PresenterError> {
         listener,
         window_policy,
         densities: density::Densities::load(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME")),
+        keep_running: keep_running::Kept::load(identity.uid()),
         controllers: controllers::Controllers::watch(),
         titles: titles::Titles::new(env::var_os("XDG_DATA_HOME"), env::var_os("HOME")),
         display_density: None,
@@ -4566,7 +4600,13 @@ fn poll_sources(
             revents: 0,
         });
     }
-    for fd in app.densities.fd().into_iter().chain(app.controllers.fd()) {
+    for fd in app
+        .densities
+        .fd()
+        .into_iter()
+        .chain(app.controllers.fd())
+        .chain(app.keep_running.fd())
+    {
         descriptors.push(libc::pollfd {
             fd,
             events: libc::POLLIN,
@@ -4687,6 +4727,17 @@ fn poll_sources(
             app.update_task_density(object)?;
         }
         app.update_all_widget_densities();
+    }
+    let keep_running = app.keep_running.fd();
+    if descriptors
+        .iter()
+        .any(|event| Some(event.fd) == keep_running && event.revents & libc::POLLIN != 0)
+        && app.keep_running.changed()
+    {
+        let objects: Vec<TaskObjectId> = app.tasks.keys().copied().collect();
+        for object in objects {
+            app.update_suspended(object);
+        }
     }
     let controllers = app.controllers.fd();
     if descriptors

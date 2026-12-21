@@ -76,12 +76,7 @@ impl Densities {
     /// Drains the watch and reads the file again; true when it changed.
     pub fn changed(&mut self) -> bool {
         if let Some(watch) = &self.watch {
-            let mut events = [0_u8; 4096];
-            // SAFETY: the buffer is writable for its length and the watch is
-            // a live nonblocking inotify descriptor.
-            while unsafe { libc::read(watch.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) }
-                > 0
-            {}
+            drain(watch);
         }
         self.reload()
     }
@@ -129,6 +124,19 @@ fn watch(path: &Path) -> io::Result<OwnedFd> {
         .parent()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     fs::create_dir_all(folder)?;
+    watch_folder(folder)
+}
+
+/// Reads every pending event off an inotify watch.
+pub(crate) fn drain(watch: &OwnedFd) {
+    let mut events = [0_u8; 4096];
+    // SAFETY: the buffer is writable for its length and the watch is a live
+    // nonblocking inotify descriptor.
+    while unsafe { libc::read(watch.as_raw_fd(), events.as_mut_ptr().cast(), events.len()) } > 0 {}
+}
+
+/// Watches `folder` for files written, moved into it or deleted.
+pub(crate) fn watch_folder(folder: &Path) -> io::Result<OwnedFd> {
     // SAFETY: plain syscall without pointers.
     let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     if fd < 0 {

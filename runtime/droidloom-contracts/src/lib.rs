@@ -7,6 +7,7 @@
 
 pub mod applications;
 pub mod gapps;
+pub mod keep_running;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;

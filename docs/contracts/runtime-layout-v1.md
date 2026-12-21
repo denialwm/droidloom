@@ -535,6 +535,14 @@ with (`initial_dpi`) from the framework RPC endpoint; `set_dpi` changes it.
 endpoint: a package's version, install dates and storage, and stop, uninstall
 (not for system packages), clear cache, clear data, or opening Android's App
 info for it in a window.
+Two actions stay on the host: `keep_running` and `stop_when_hidden` add a
+package to, or take it off, `/var/lib/droidloom/users/UID/keep-running-v1.json`
+(root's, readable by everyone; `{"packages": [...]}`), and
+`application_details` answers it as `keep_running`. The presenter follows the
+file: a window the compositor suspends (xdg `suspended`) stops its task,
+except a listed app's away from Denial, as on Hyprland's hidden workspaces.
+On Denial a window is suspended only when minimized or under the lock
+screen, and the task stops all the same.
 
 Boot waiting is bounded at 120 seconds, with short timeouts on readiness probes.
 Native framework replies have a 120-second deadline. Package-manager commands

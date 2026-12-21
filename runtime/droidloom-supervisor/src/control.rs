@@ -70,6 +70,9 @@ mod cpu_floor;
 #[path = "games_driver.rs"]
 mod games_driver;
 
+#[path = "keep_running.rs"]
+mod keep_running;
+
 use progress::{LOG_HINT, Reporter};
 
 /// Default root-owned lifecycle socket.
@@ -326,6 +329,12 @@ pub enum ApplicationAction {
     AllowBackground,
     /// Keep it from running in the background, as Android's "Restricted".
     RestrictBackground,
+    /// Keep its task running while a compositor other than Denial hides its
+    /// window, as Hyprland does on a hidden workspace. Droidloom keeps this
+    /// on the host, not in Android.
+    KeepRunning,
+    /// Stop its task while its window is hidden, as by default.
+    StopWhenHidden,
 }
 
 impl ApplicationAction {
@@ -338,6 +347,8 @@ impl ApplicationAction {
             Self::Settings => "settings",
             Self::AllowBackground => "allow_background",
             Self::RestrictBackground => "restrict_background",
+            Self::KeepRunning => "keep_running",
+            Self::StopWhenHidden => "stop_when_hidden",
         }
     }
 }
@@ -418,6 +429,10 @@ pub struct ApplicationDetails {
     pub background: bool,
     /// Android keeps it running in the background; it cannot be restricted.
     pub background_fixed: bool,
+    /// Its task keeps running while its window is hidden, as droidloomd
+    /// keeps it on the host; Android does not say.
+    #[serde(default)]
+    pub keep_running: bool,
 }
 
 /// A package's busy threads, as the host numbers them, and the cycle
@@ -1356,6 +1371,8 @@ impl Daemon {
                 "Android described a different package".into(),
             ));
         }
+        let mut details = details;
+        details.keep_running = keep_running::read(active.spec.host_uid).keeps(package);
         let mut response = self.success(format!("read {package}"));
         response.application = Some(details);
         Ok(response)
@@ -1371,6 +1388,23 @@ impl Daemon {
         validate_package(package)?;
         validate_android_user(user)?;
         let active = self.require_active_cell(peer_uid, None)?;
+        if let Some(on) = match action {
+            ApplicationAction::KeepRunning => Some(true),
+            ApplicationAction::StopWhenHidden => Some(false),
+            _ => None,
+        } {
+            if user != 0 {
+                return Err(ControlError::Invalid(
+                    "only Android user 0 keeps apps running while hidden".into(),
+                ));
+            }
+            keep_running::set(active.spec.host_uid, package, on)?;
+            return Ok(self.success(if on {
+                format!("{package} keeps running while hidden")
+            } else {
+                format!("{package} stops while hidden")
+            }));
+        }
         let init = active.ready_init(&self.progress)?;
         let output = framework_request(
             init,
@@ -2640,6 +2674,8 @@ mod tests {
         for action in [
             ApplicationAction::AllowBackground,
             ApplicationAction::RestrictBackground,
+            ApplicationAction::KeepRunning,
+            ApplicationAction::StopWhenHidden,
         ] {
             assert_eq!(
                 parse(&format!(
