@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Droidloom
+Comment=Start and stop Android, open its apps, and choose how each runs
+Exec=droidloom-gui
+Icon=phone
+Terminal=false
+Categories=System;Settings;
+Keywords=Android;Droidloom;
+StartupNotify=true
+StartupWMClass=org.droidloom.Droidloom

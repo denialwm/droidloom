@@ -234,6 +234,8 @@ on the same x86_64 machine.
 - `android/`: Android components, patches and pinned upstream inputs.
 - `protocol/`: the private Android-to-host wire protocol.
 - `packaging/`: pacman metadata, service units and lifecycle integration.
+- [`gui/`](gui/README.md): Droidloom's own window, an optional build of its own
+  on GPUI; Droidloom's build never reads it.
 
 Run `cargo check --locked --workspace -j 1` to check host Rust code. This does not
 build Android or install anything. Generated sources, images and packages are

@@ -1,0 +1,22 @@
+# Droidloom's GUI, apart from Droidloom's own packages: droidloom-runtime
+# never needs it. `gui/tool package` fills this in and builds the program
+# first; package() only lays the files out.
+pkgname=droidloom-gui
+pkgver=@VERSION@
+pkgrel=@RELEASE@
+pkgdesc="Droidloom's window: whether Android runs, its apps, and how each runs"
+arch=(@ARCH@)
+url='https://github.com/denialwm/droidloom'
+license=(GPL-3.0-or-later)
+depends=(droidloom-runtime glibc gcc-libs wayland libxkbcommon fontconfig
+  vulkan-icd-loader)
+options=(!strip !debug !lto)
+
+package() {
+  local payload=${DROIDLOOM_GUI_PAYLOAD:?gui/tool package sets it}
+  install -Dm755 "$payload/droidloom-gui" "$pkgdir/usr/bin/droidloom-gui"
+  install -Dm644 "$payload/org.droidloom.Droidloom.desktop" \
+    "$pkgdir/usr/share/applications/org.droidloom.Droidloom.desktop"
+  install -Dm644 "$payload/SOURCE_LOCK.json" "$pkgdir/usr/share/droidloom-gui/SOURCE_LOCK.json"
+  install -Dm644 "$payload/LICENSE" "$pkgdir/usr/share/licenses/droidloom-gui/LICENSE"
+}

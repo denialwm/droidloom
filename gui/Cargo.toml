@@ -1,0 +1,32 @@
+[package]
+name = "droidloom-gui"
+description = "Droidloom's own window: whether Android runs, its apps, and how each runs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/denialwm/droidloom"
+publish = false
+
+# The toolkit is denialwm/gpui and the look is denial-apps' denial-look and
+# denial-look-gpui, at the commits SOURCE_LOCK.json names. They are found as
+# siblings of this repository, as denial-look-gpui finds gpui
+# (../../../gpui): `tool` lays them out so. Droidloom's own build never
+# reads this folder.
+[dependencies]
+async-channel = "2.5"
+async-io = "2.6"
+denial-look = { path = "../../denial-apps/libraries/denial-look" }
+denial-look-gpui = { path = "../../denial-apps/libraries/denial-look-gpui" }
+futures-lite = "2.6"
+gpui = { path = "../../gpui/crates/gpui" }
+gpui_platform = { path = "../../gpui/crates/gpui_platform", features = ["wayland"] }
+serde_json = "1"
+sha2 = "0.10"
+
+# A workspace of its own, apart from Droidloom's.
+[workspace]
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1

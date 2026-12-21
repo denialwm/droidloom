@@ -1,0 +1,13 @@
+[package]
+name = "droidloom-gui-tool"
+description = "Builds and packages Droidloom's GUI from the commits SOURCE_LOCK.json names"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+# A workspace of its own: it builds before the GUI's sources are laid out.
+[workspace]

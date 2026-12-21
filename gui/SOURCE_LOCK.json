@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "denial_apps": {
+    "repository": "https://github.com/denialwm/denial-apps.git",
+    "branch": "main",
+    "revision": "3e7dd7eaf1eb4443d0f8e3f4645a6156fb93d198"
+  },
+  "gpui": {
+    "repository": "https://github.com/denialwm/gpui.git",
+    "branch": "main",
+    "revision": "f81e0d23052e3ed1448949299afc8da5ac9549f0"
+  }
+}
