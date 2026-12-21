@@ -12,7 +12,7 @@
 #include <memory>
 #include <vector>
 
-#include "V4l2Component.h"
+#include "Component.h"
 #include "V4l2Device.h"
 
 namespace droidloom::v4l2c2 {
@@ -26,7 +26,7 @@ const char* encoderComponentName(EncoderCodec codec);
 const char* encoderMediaType(EncoderCodec codec);
 uint32_t encoderV4l2Fourcc(EncoderCodec codec);
 
-class V4l2EncoderIntf : public V4l2InterfaceBase {
+class V4l2EncoderIntf : public c2::InterfaceBase {
 public:
     V4l2EncoderIntf(const std::shared_ptr<C2ReflectorHelper>& reflector, EncoderCodec codec);
     ~V4l2EncoderIntf() override = default;
@@ -62,7 +62,7 @@ private:
     std::shared_ptr<C2StreamPixelFormatInfo::input> mPixelFormat;
 };
 
-class V4l2Encoder : public V4l2Component {
+class V4l2Encoder : public c2::Component {
 public:
     V4l2Encoder(const std::shared_ptr<V4l2EncoderIntf>& intf, c2_node_id_t id);
     ~V4l2Encoder() override;

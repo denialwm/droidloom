@@ -12,52 +12,22 @@
 #include <set>
 #include <vector>
 
-#include "V4l2Component.h"
+#include "Component.h"
+#include "DecoderInterface.h"
 #include "V4l2Device.h"
 
 namespace droidloom::v4l2c2 {
 
-enum class DecoderCodec {
-    AVC,
-    HEVC,
-    VP9,
-    AV1,
-};
+using c2::DecoderCodec;
+using c2::DecoderIntf;
+using c2::decoderComponentName;
+using c2::decoderMediaType;
 
-const char* decoderComponentName(DecoderCodec codec);
-const char* decoderMediaType(DecoderCodec codec);
 uint32_t decoderV4l2Fourcc(DecoderCodec codec);
 
-class V4l2DecoderIntf : public V4l2InterfaceBase {
+class V4l2Decoder : public c2::Component {
 public:
-    V4l2DecoderIntf(const std::shared_ptr<C2ReflectorHelper>& reflector, DecoderCodec codec);
-    ~V4l2DecoderIntf() override = default;
-
-    DecoderCodec codec() const { return mCodec; }
-    uint32_t width() const { return mSize->width; }
-    uint32_t height() const { return mSize->height; }
-    std::shared_ptr<C2StreamColorAspectsInfo::output> colorAspects() const { return mColorAspects; }
-
-    void setPictureSize(uint32_t w, uint32_t h);
-
-private:
-    DecoderCodec mCodec;
-    std::shared_ptr<C2ComponentAttributesSetting> mAttrib;
-    std::shared_ptr<C2PortActualDelayTuning::output> mActualOutputDelay;
-    std::shared_ptr<C2StreamPictureSizeInfo::output> mSize;
-    std::shared_ptr<C2StreamMaxPictureSizeTuning::output> mMaxSize;
-    std::shared_ptr<C2StreamProfileLevelInfo::input> mProfileLevel;
-    std::shared_ptr<C2StreamMaxBufferSizeInfo::input> mMaxInputSize;
-    std::shared_ptr<C2StreamColorInfo::output> mColorInfo;
-    std::shared_ptr<C2StreamColorAspectsTuning::output> mDefaultColorAspects;
-    std::shared_ptr<C2StreamColorAspectsInfo::input> mCodedColorAspects;
-    std::shared_ptr<C2StreamColorAspectsInfo::output> mColorAspects;
-    std::shared_ptr<C2StreamPixelFormatInfo::output> mPixelFormat;
-};
-
-class V4l2Decoder : public V4l2Component {
-public:
-    V4l2Decoder(const std::shared_ptr<V4l2DecoderIntf>& intf, c2_node_id_t id);
+    V4l2Decoder(const std::shared_ptr<DecoderIntf>& intf, c2_node_id_t id);
     ~V4l2Decoder() override;
 
 protected:
@@ -91,7 +61,7 @@ private:
                        const std::unique_ptr<C2Work>* currentWork);
     void finishRemainingAsDropped();
 
-    std::shared_ptr<V4l2DecoderIntf> mDecIntf;
+    std::shared_ptr<DecoderIntf> mDecIntf;
     V4l2Device mDev;
     bool mInitialized = false;
     bool mOutputStreaming = false;

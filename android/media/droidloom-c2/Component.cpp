@@ -5,9 +5,9 @@
  * you may not use this file except in compliance with the License.
  */
 
-#define LOG_TAG "DroidloomV4l2C2"
+#define LOG_TAG "DroidloomC2"
 
-#include "V4l2Component.h"
+#include "Component.h"
 
 #include <poll.h>
 #include <sys/eventfd.h>
@@ -16,7 +16,7 @@
 #include <media/stagefright/foundation/MediaDefs.h>
 #include <log/log.h>
 
-namespace droidloom::v4l2c2 {
+namespace droidloom::c2 {
 
 namespace {
 
@@ -28,7 +28,7 @@ C2R SubscribedParamIndicesSetter(
 
 }  // namespace
 
-V4l2InterfaceBase::V4l2InterfaceBase(const std::shared_ptr<C2ReflectorHelper>& reflector,
+InterfaceBase::InterfaceBase(const std::shared_ptr<C2ReflectorHelper>& reflector,
                                      C2String name,
                                      C2Component::kind_t kind,
                                      C2String mediaType)
@@ -137,7 +137,7 @@ V4l2InterfaceBase::V4l2InterfaceBase(const std::shared_ptr<C2ReflectorHelper>& r
             .build());
 }
 
-void V4l2InterfaceBase::addZeroInputLatency() {
+void InterfaceBase::addZeroInputLatency() {
     addParameter(
             DefineParam(mReqInputDelay, C2_PARAMKEY_INPUT_DELAY_REQUEST)
             .withConstValue(new C2PortRequestedDelayTuning::input(0u))
@@ -148,7 +148,7 @@ void V4l2InterfaceBase::addZeroInputLatency() {
             .build());
 }
 
-void V4l2InterfaceBase::addZeroOutputLatency() {
+void InterfaceBase::addZeroOutputLatency() {
     addParameter(
             DefineParam(mReqOutputDelay, C2_PARAMKEY_OUTPUT_DELAY_REQUEST)
             .withConstValue(new C2PortRequestedDelayTuning::output(0u))
@@ -159,7 +159,7 @@ void V4l2InterfaceBase::addZeroOutputLatency() {
             .build());
 }
 
-void V4l2InterfaceBase::addZeroPipelineLatency() {
+void InterfaceBase::addZeroPipelineLatency() {
     addParameter(
             DefineParam(mReqPipelineDelay, C2_PARAMKEY_PIPELINE_DELAY_REQUEST)
             .withConstValue(new C2RequestedPipelineDelayTuning(0u))
@@ -170,7 +170,7 @@ void V4l2InterfaceBase::addZeroPipelineLatency() {
             .build());
 }
 
-void V4l2InterfaceBase::addZeroPrivateBuffers() {
+void InterfaceBase::addZeroPrivateBuffers() {
     addParameter(
             DefineParam(mMaxPrivateBufs, C2_PARAMKEY_MAX_PRIVATE_BUFFER_COUNT)
             .withConstValue(C2MaxPrivateBufferCountTuning::AllocShared(0u))
@@ -185,7 +185,7 @@ void V4l2InterfaceBase::addZeroPrivateBuffers() {
             .build());
 }
 
-void V4l2InterfaceBase::addZeroReferences() {
+void InterfaceBase::addZeroReferences() {
     addParameter(
             DefineParam(mInputMaxRefAge, C2_PARAMKEY_INPUT_MAX_REFERENCE_AGE)
             .withConstValue(new C2StreamMaxReferenceAgeTuning::input(0u, 0u))
@@ -204,7 +204,7 @@ void V4l2InterfaceBase::addZeroReferences() {
             .build());
 }
 
-void V4l2InterfaceBase::addNoTimeStretch() {
+void InterfaceBase::addNoTimeStretch() {
     addParameter(
             DefineParam(mTimeStretch, C2_PARAMKEY_TIME_STRETCH)
             .withConstValue(new C2ComponentTimeStretchTuning(1.0f))
@@ -213,12 +213,12 @@ void V4l2InterfaceBase::addNoTimeStretch() {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-V4l2Component::V4l2Component(const std::shared_ptr<C2ComponentInterface>& intf)
+Component::Component(const std::shared_ptr<C2ComponentInterface>& intf)
     : mIntf(intf),
       mWakeFd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)),
-      mWorker(&V4l2Component::workerLoop, this) {}
+      mWorker(&Component::workerLoop, this) {}
 
-V4l2Component::~V4l2Component() {
+Component::~Component() {
     {
         std::lock_guard<std::mutex> lock(mMutex);
         mStopWorker = true;
@@ -233,7 +233,7 @@ V4l2Component::~V4l2Component() {
     }
 }
 
-void V4l2Component::wakeWorker() {
+void Component::wakeWorker() {
     mCv.notify_all();
     if (mWakeFd >= 0) {
         uint64_t one = 1;
@@ -242,7 +242,7 @@ void V4l2Component::wakeWorker() {
     }
 }
 
-c2_status_t V4l2Component::setListener_vb(const std::shared_ptr<Listener>& listener,
+c2_status_t Component::setListener_vb(const std::shared_ptr<Listener>& listener,
                                           c2_blocking_t mayBlock) {
     (void)mayBlock;
     std::lock_guard<std::mutex> lock(mMutex);
@@ -253,7 +253,7 @@ c2_status_t V4l2Component::setListener_vb(const std::shared_ptr<Listener>& liste
     return C2_OK;
 }
 
-c2_status_t V4l2Component::queue_nb(std::list<std::unique_ptr<C2Work>>* const items) {
+c2_status_t Component::queue_nb(std::list<std::unique_ptr<C2Work>>* const items) {
     std::lock_guard<std::mutex> lock(mMutex);
     if (mState != State::RUNNING) {
         return C2_BAD_STATE;
@@ -268,11 +268,11 @@ c2_status_t V4l2Component::queue_nb(std::list<std::unique_ptr<C2Work>>* const it
     return C2_OK;
 }
 
-c2_status_t V4l2Component::announce_nb(const std::vector<C2WorkOutline>& /*items*/) {
+c2_status_t Component::announce_nb(const std::vector<C2WorkOutline>& /*items*/) {
     return C2_OMITTED;
 }
 
-c2_status_t V4l2Component::flush_sm(flush_mode_t /*mode*/,
+c2_status_t Component::flush_sm(flush_mode_t /*mode*/,
                                     std::list<std::unique_ptr<C2Work>>* const flushedWork) {
     std::unique_lock<std::mutex> lock(mMutex);
     if (mState != State::RUNNING) {
@@ -293,7 +293,7 @@ c2_status_t V4l2Component::flush_sm(flush_mode_t /*mode*/,
     }
     mPendingWork.clear();
 
-    // Synchronously flush V4L2 queues on the worker thread so no stale buffers remain.
+    // Flush the backend on the worker thread so no stale buffers remain.
     c2_status_t err = C2_OK;
     mCmdFunc = [this, &err]() {
         err = onFlush();
@@ -305,7 +305,7 @@ c2_status_t V4l2Component::flush_sm(flush_mode_t /*mode*/,
     return err;
 }
 
-c2_status_t V4l2Component::drain_nb(drain_mode_t mode) {
+c2_status_t Component::drain_nb(drain_mode_t mode) {
     if (mode == DRAIN_CHAIN) {
         return C2_OMITTED;
     }
@@ -321,7 +321,7 @@ c2_status_t V4l2Component::drain_nb(drain_mode_t mode) {
     return C2_OK;
 }
 
-c2_status_t V4l2Component::start() {
+c2_status_t Component::start() {
     std::unique_lock<std::mutex> lock(mMutex);
     if (mState == State::RUNNING || mState == State::RELEASED) {
         return C2_BAD_STATE;
@@ -342,7 +342,7 @@ c2_status_t V4l2Component::start() {
     return C2_OK;
 }
 
-c2_status_t V4l2Component::stop() {
+c2_status_t Component::stop() {
     std::unique_lock<std::mutex> lock(mMutex);
     if (mState != State::RUNNING) {
         return C2_BAD_STATE;
@@ -362,7 +362,7 @@ c2_status_t V4l2Component::stop() {
     return err;
 }
 
-c2_status_t V4l2Component::reset() {
+c2_status_t Component::reset() {
     std::unique_lock<std::mutex> lock(mMutex);
     if (mState == State::RELEASED) {
         return C2_BAD_STATE;
@@ -381,7 +381,7 @@ c2_status_t V4l2Component::reset() {
     return C2_OK;
 }
 
-c2_status_t V4l2Component::release() {
+c2_status_t Component::release() {
     std::unique_lock<std::mutex> lock(mMutex);
     if (mState == State::RELEASED) {
         return C2_OK;
@@ -400,7 +400,7 @@ c2_status_t V4l2Component::release() {
     return C2_OK;
 }
 
-bool V4l2Component::ensureBlockPoolLocked(std::shared_ptr<C2BlockPool>* outPool) {
+bool Component::ensureBlockPoolLocked(std::shared_ptr<C2BlockPool>* outPool) {
     if (mOutputBlockPool) {
         *outPool = mOutputBlockPool;
         return true;
@@ -439,7 +439,7 @@ bool V4l2Component::ensureBlockPoolLocked(std::shared_ptr<C2BlockPool>* outPool)
     return true;
 }
 
-void V4l2Component::deliverWork(std::unique_ptr<C2Work> work) {
+void Component::deliverWork(std::unique_ptr<C2Work> work) {
     std::shared_ptr<Listener> listener;
     {
         std::lock_guard<std::mutex> lock(mMutex);
@@ -452,7 +452,7 @@ void V4l2Component::deliverWork(std::unique_ptr<C2Work> work) {
     }
 }
 
-void V4l2Component::deliverError(c2_status_t err) {
+void Component::deliverError(c2_status_t err) {
     std::shared_ptr<Listener> listener;
     {
         std::lock_guard<std::mutex> lock(mMutex);
@@ -463,7 +463,7 @@ void V4l2Component::deliverError(c2_status_t err) {
     }
 }
 
-bool V4l2Component::finishPending(
+bool Component::finishPending(
         uint64_t frameIndex,
         const std::function<void(const std::unique_ptr<C2Work>&)>& fillWork) {
     std::unique_ptr<C2Work> work;
@@ -484,27 +484,27 @@ bool V4l2Component::finishPending(
     return false;
 }
 
-bool V4l2Component::hasPendingWork() const {
+bool Component::hasPendingWork() const {
     std::lock_guard<std::mutex> lock(mMutex);
     return !mPendingWork.empty();
 }
 
-void V4l2Component::dropAllPendingWork() {
+void Component::dropAllPendingWork() {
     std::lock_guard<std::mutex> lock(mMutex);
     mPendingWork.clear();
 }
 
-std::shared_ptr<C2Buffer> V4l2Component::createLinearBuffer(
+std::shared_ptr<C2Buffer> Component::createLinearBuffer(
         const std::shared_ptr<C2LinearBlock>& block, size_t offset, size_t size) {
     return C2Buffer::CreateLinearBuffer(block->share(offset, size, C2Fence()));
 }
 
-std::shared_ptr<C2Buffer> V4l2Component::createGraphicBuffer(
+std::shared_ptr<C2Buffer> Component::createGraphicBuffer(
         const std::shared_ptr<C2GraphicBlock>& block, const C2Rect& crop) {
     return C2Buffer::CreateGraphicBuffer(block->share(crop, C2Fence()));
 }
 
-void V4l2Component::workerLoop() {
+void Component::workerLoop() {
     while (true) {
         QueueEntry entry;
         uint64_t gen = 0;
@@ -653,4 +653,4 @@ void V4l2Component::workerLoop() {
     }
 }
 
-}  // namespace droidloom::v4l2c2
+}  // namespace droidloom::c2

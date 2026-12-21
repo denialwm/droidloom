@@ -148,10 +148,10 @@ uint32_t encoderV4l2Fourcc(EncoderCodec codec) {
 
 V4l2EncoderIntf::V4l2EncoderIntf(const std::shared_ptr<C2ReflectorHelper>& reflector,
                                  EncoderCodec codec)
-    : V4l2InterfaceBase(reflector,
-                        encoderComponentName(codec),
-                        C2Component::KIND_ENCODER,
-                        encoderMediaType(codec)),
+    : c2::InterfaceBase(reflector,
+                       encoderComponentName(codec),
+                       C2Component::KIND_ENCODER,
+                       encoderMediaType(codec)),
       mCodec(codec) {
     reflector->addStructDescriptors<C2GopLayerStruct>();
     addZeroPrivateBuffers();
@@ -196,7 +196,7 @@ V4l2EncoderIntf::V4l2EncoderIntf(const std::shared_ptr<C2ReflectorHelper>& refle
             DefineParam(mFrameRate, C2_PARAMKEY_FRAME_RATE)
             .withDefault(new C2StreamFrameRateInfo::output(0u, 30.0f))
             .withFields({ C2F(mFrameRate, value).greaterThan(0.0f) })
-            .withSetter(Setter<decltype(*mFrameRate)>::StrictValueWithNoDeps)
+            .withSetter(c2::Setter<decltype(*mFrameRate)>::StrictValueWithNoDeps)
             .build());
 
     addParameter(
@@ -209,7 +209,7 @@ V4l2EncoderIntf::V4l2EncoderIntf(const std::shared_ptr<C2ReflectorHelper>& refle
                     C2Config::BITRATE_IGNORE,
                 }),
             })
-            .withSetter(Setter<decltype(*mBitrateMode)>::StrictValueWithNoDeps)
+            .withSetter(c2::Setter<decltype(*mBitrateMode)>::StrictValueWithNoDeps)
             .build());
 
     addParameter(
@@ -287,14 +287,14 @@ V4l2EncoderIntf::V4l2EncoderIntf(const std::shared_ptr<C2ReflectorHelper>& refle
             DefineParam(mRequestSync, C2_PARAMKEY_REQUEST_SYNC_FRAME)
             .withDefault(new C2StreamRequestSyncFrameTuning::output(0u, C2_FALSE))
             .withFields({ C2F(mRequestSync, value).oneOf({ C2_FALSE, C2_TRUE }) })
-            .withSetter(Setter<decltype(*mRequestSync)>::NonStrictValueWithNoDeps)
+            .withSetter(c2::Setter<decltype(*mRequestSync)>::NonStrictValueWithNoDeps)
             .build());
 
     addParameter(
             DefineParam(mSyncFramePeriod, C2_PARAMKEY_SYNC_FRAME_INTERVAL)
             .withDefault(new C2StreamSyncFrameIntervalTuning::output(0u, 1000000))
             .withFields({ C2F(mSyncFramePeriod, value).any() })
-            .withSetter(Setter<decltype(*mSyncFramePeriod)>::StrictValueWithNoDeps)
+            .withSetter(c2::Setter<decltype(*mSyncFramePeriod)>::StrictValueWithNoDeps)
             .build());
 
     addParameter(
@@ -352,7 +352,7 @@ bool V4l2EncoderIntf::consumeRequestSyncFrame() {
 ////////////////////////////////////////////////////////////////////////////////
 
 V4l2Encoder::V4l2Encoder(const std::shared_ptr<V4l2EncoderIntf>& intf, c2_node_id_t id)
-    : V4l2Component(std::make_shared<V4l2ComponentInterface<V4l2EncoderIntf>>(
+    : c2::Component(std::make_shared<c2::ComponentInterface<V4l2EncoderIntf>>(
               encoderComponentName(intf->codec()), id, intf)),
       mEncIntf(intf) {}
 

@@ -26,7 +26,7 @@
 #include <C2PlatformSupport.h>
 #include <util/C2InterfaceHelper.h>
 
-namespace droidloom::v4l2c2 {
+namespace droidloom::c2 {
 
 template <typename T, typename... Args>
 std::shared_ptr<T> AllocSharedString(const Args(&... args), const char* str) {
@@ -67,13 +67,13 @@ struct Setter {
     }
 };
 
-class V4l2InterfaceBase : public C2InterfaceHelper {
+class InterfaceBase : public C2InterfaceHelper {
 public:
-    V4l2InterfaceBase(const std::shared_ptr<C2ReflectorHelper>& reflector,
+    InterfaceBase(const std::shared_ptr<C2ReflectorHelper>& reflector,
                       C2String name,
                       C2Component::kind_t kind,
                       C2String mediaType);
-    ~V4l2InterfaceBase() override = default;
+    ~InterfaceBase() override = default;
 
     C2BlockPool::local_id_t outputPoolId() const {
         if (mOutputPoolIds && mOutputPoolIds->flexCount() >= 1) {
@@ -124,9 +124,9 @@ private:
 };
 
 template <typename T>
-class V4l2ComponentInterface : public C2ComponentInterface {
+class ComponentInterface : public C2ComponentInterface {
 public:
-    V4l2ComponentInterface(C2String name, c2_node_id_t id, const std::shared_ptr<T>& impl)
+    ComponentInterface(C2String name, c2_node_id_t id, const std::shared_ptr<T>& impl)
         : mName(std::move(name)), mId(id), mImpl(impl) {}
 
     C2String getName() const override { return mName; }
@@ -164,10 +164,14 @@ private:
     std::shared_ptr<T> mImpl;
 };
 
-class V4l2Component : public C2Component, public std::enable_shared_from_this<V4l2Component> {
+// The Codec2 component shell every Droidloom hardware codec shares: state
+// machine, work queue, pending work and one worker thread. A backend (V4L2
+// M2M, Vulkan Video) implements the virtuals below; all of them run on the
+// worker thread.
+class Component : public C2Component, public std::enable_shared_from_this<Component> {
 public:
-    explicit V4l2Component(const std::shared_ptr<C2ComponentInterface>& intf);
-    ~V4l2Component() override;
+    explicit Component(const std::shared_ptr<C2ComponentInterface>& intf);
+    ~Component() override;
 
     c2_status_t setListener_vb(const std::shared_ptr<Listener>& listener,
                                c2_blocking_t mayBlock) override;
@@ -246,4 +250,4 @@ private:
     std::thread mWorker;
 };
 
-}  // namespace droidloom::v4l2c2
+}  // namespace droidloom::c2

@@ -663,23 +663,21 @@ rust_test {
     ],
 }
 
-// Hardware video Codec2 AIDL V2 service backed by host V4L2 M2M codec nodes.
-cc_binary {
-    name: "android.hardware.media.c2-service.droidloom",
+// The Codec2 component shell, decoder interface and component store every
+// Droidloom hardware codec service shares; each backend adds its own sources.
+cc_defaults {
+    name: "droidloom-c2-defaults",
     vendor: true,
     relative_install_path: "hw",
     defaults: [
         "libcodec2-aidl-noisurface-defaults",
     ],
-    init_rc: ["android/device/droidloom_arm64/droidloom-v4l2-c2.rc"],
-    vintf_fragments: ["android/device/droidloom_arm64/droidloom-v4l2-c2.xml"],
     srcs: [
-        "android/media/droidloom-v4l2-c2/Service.cpp",
-        "android/media/droidloom-v4l2-c2/V4l2Component.cpp",
-        "android/media/droidloom-v4l2-c2/V4l2Decoder.cpp",
-        "android/media/droidloom-v4l2-c2/V4l2Device.cpp",
-        "android/media/droidloom-v4l2-c2/V4l2Encoder.cpp",
+        "android/media/droidloom-c2/Component.cpp",
+        "android/media/droidloom-c2/DecoderInterface.cpp",
+        "android/media/droidloom-c2/Store.cpp",
     ],
+    local_include_dirs: ["android/media/droidloom-c2"],
     header_libs: [
         "libarect_headers",
         "libhardware_headers",
@@ -694,6 +692,20 @@ cc_binary {
         "-Wall",
         "-Wextra",
         "-Wno-unused-parameter",
+    ],
+}
+
+// Hardware video Codec2 AIDL V2 service backed by host V4L2 M2M codec nodes.
+cc_binary {
+    name: "android.hardware.media.c2-service.droidloom",
+    defaults: ["droidloom-c2-defaults"],
+    init_rc: ["android/device/droidloom_arm64/droidloom-v4l2-c2.rc"],
+    vintf_fragments: ["android/device/droidloom_arm64/droidloom-v4l2-c2.xml"],
+    srcs: [
+        "android/media/droidloom-v4l2-c2/Service.cpp",
+        "android/media/droidloom-v4l2-c2/V4l2Decoder.cpp",
+        "android/media/droidloom-v4l2-c2/V4l2Device.cpp",
+        "android/media/droidloom-v4l2-c2/V4l2Encoder.cpp",
     ],
 }
 
