@@ -28,9 +28,6 @@ use serde_json::Value;
 
 const PROGRAM: &str = "droidloom-gui";
 const DESKTOP: &str = "org.droidloom.Droidloom.desktop";
-/// The release of this version's package; raise it when the package changes
-/// without a new version.
-const RELEASE: u32 = 1;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -400,17 +397,18 @@ fn toolchain(gui: &Path) -> Result<String> {
         .ok_or_else(|| format!("{} names no channel", path.display()))
 }
 
-/// The package's version: the GUI crate's.
-fn version(gui: &Path) -> Result<String> {
-    let manifest = fs::read_to_string(gui.join("Cargo.toml")).map_err(|error| error.to_string())?;
-    manifest
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("version = \"")
-                .and_then(|rest| rest.strip_suffix('"'))
-        })
-        .map(str::to_owned)
-        .ok_or_else(|| "gui/Cargo.toml has no version".to_owned())
+/// The package's version and release: Droidloom's, from
+/// `packaging/arch/version.json`. Each Droidloom release ships the GUI too,
+/// so a package name is never published twice.
+fn version() -> Result<(String, u64)> {
+    let path = repository().join("packaging/arch/version.json");
+    let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let json: Value =
+        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    match (json["version"].as_str(), json["release"].as_u64()) {
+        (Some(version), Some(release)) if !version.is_empty() => Ok((version.to_owned(), release)),
+        _ => Err(format!("{} names no version and release", path.display())),
+    }
 }
 
 /// Packs the built program with makepkg and returns the package.
@@ -429,12 +427,12 @@ fn package(gui: &Path, options: &Options, program: &Path) -> Result<PathBuf> {
     copy(&gui.join(DESKTOP), DESKTOP)?;
     copy(&gui.join("SOURCE_LOCK.json"), "SOURCE_LOCK.json")?;
     copy(&repository().join("LICENSE"), "LICENSE")?;
-    let version = version(gui)?;
+    let (version, release) = version()?;
     let template = fs::read_to_string(gui.join("packaging/arch/PKGBUILD.in"))
         .map_err(|error| error.to_string())?;
     let pkgbuild = template
         .replace("@VERSION@", &version)
-        .replace("@RELEASE@", &RELEASE.to_string())
+        .replace("@RELEASE@", &release.to_string())
         .replace("@ARCH@", &options.architecture);
     fs::write(work.join("PKGBUILD"), pkgbuild).map_err(|error| error.to_string())?;
     let destination = match &options.destination {
@@ -471,7 +469,7 @@ fn package(gui: &Path, options: &Options, program: &Path) -> Result<PathBuf> {
         return Err(format!("makepkg ended with {status}"));
     }
     Ok(destination.join(format!(
-        "{PROGRAM}-{version}-{RELEASE}-{}.pkg.tar.zst",
+        "{PROGRAM}-{version}-{release}-{}.pkg.tar.zst",
         options.architecture
     )))
 }
@@ -501,7 +499,9 @@ mod tests {
     }
 
     #[test]
-    fn the_package_takes_the_crates_version() {
-        assert!(!version(&gui_folder()).unwrap().is_empty());
+    fn the_package_takes_droidloom_s_version() {
+        let (version, release) = version().unwrap();
+        assert!(!version.is_empty());
+        assert!(release > 0);
     }
 }

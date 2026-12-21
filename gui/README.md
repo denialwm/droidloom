@@ -30,8 +30,9 @@ icons are the ones Droidloom's catalog puts among the user's icons.
 ## Apart from Droidloom's build
 
 This folder is a Cargo workspace of its own, and so is `tool/`. Droidloom's
-workspace, its packages and its CI never read it, and `droidloom-runtime`
-does not depend on the GUI's package.
+workspace never reads it, and `droidloom-runtime` does not depend on the
+GUI's package. A release builds it through `tool` alone (`droidloom-package
+ship gui`), after Droidloom's own packages.
 
 The toolkit is [denialwm/gpui](https://github.com/denialwm/gpui) and the look
 is `denial-look` and `denial-look-gpui` from
@@ -66,6 +67,10 @@ cargo run --locked --manifest-path gui/tool/Cargo.toml -- lock
   `~/.cache/droidloom-gui/target`.
 
 ## The package
+
+Every Droidloom release ships `droidloom-gui` for x86_64 and aarch64 in the
+same pacman repository (`pacman -S droidloom-gui`), at Droidloom's version
+and release from `packaging/arch/version.json`.
 
 `droidloom-gui` installs `/usr/bin/droidloom-gui`, its launcher entry
 `org.droidloom.Droidloom.desktop` (the window's app ID), the lock as

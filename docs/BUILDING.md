@@ -69,6 +69,10 @@ stay available for users with cached pacman databases. Each package release also
 includes a matching Git source snapshot; pinned upstream sources and licenses
 are documented in that snapshot. Each release also publishes `droidloom-gapps`
 ([Google apps in releases](#google-apps-in-releases)).
+Each release also builds `droidloom-gui`, Droidloom's window, for both
+architectures with `gui/tool` (`ship gui`, after the Debian and RPM packages,
+pacman only), at the release's version; its Cargo output stays in the build
+workspace's `gui-target`. See `gui/README.md`.
 
 `droidloom-base` holds the Android partitions that change only with the pinned
 base, Teto or the image policy: `system.img`, `system_ext.img` and

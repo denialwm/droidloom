@@ -64,6 +64,9 @@ jobs:
         run: cargo run --locked -j 1 -p droidloom-package -- ship gapps
       - name: Make the Debian and RPM packages
         run: cargo run --locked -j 1 -p droidloom-package -- ship distros
+      # After distros: the window is pacman only for now.
+      - name: Build Droidloom's window for each architecture
+        run: cargo run --locked -j 1 -p droidloom-package -- ship gui --sysroot "$DROIDLOOM_ARM64_SYSROOT"
       - name: Prepare pacman database and installer
         run: cargo run --locked -j 1 -p droidloom-package -- ship prepare
       - name: Upload packages and matching source

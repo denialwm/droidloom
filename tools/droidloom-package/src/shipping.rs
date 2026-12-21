@@ -2,7 +2,7 @@
 use super::{
     Architecture, Result, Version,
     base::{Decision, PAGES, sha256},
-    repository, run,
+    build_workspace, repository, run,
 };
 use clap::Subcommand;
 use std::{
@@ -24,15 +24,23 @@ pub enum Action {
     Gapps,
     /// Make the x86_64 Debian and RPM packages from the pacman packages.
     Distros,
+    /// Build droidloom-gui, Droidloom's window, beside each architecture's
+    /// packages, with gui/tool at the release's version. Pacman only: it
+    /// runs after `distros`, which never sees it.
+    Gui {
+        /// ARM64 root filesystem the aarch64 program links against.
+        #[arg(long)]
+        sysroot: PathBuf,
+    },
     /// Write the Pages databases and installer from the current package pairs.
     Prepare,
     /// Upload immutable package archives before deploying the Pages database.
     Publish,
 }
 
-/// One architecture's packages: runtime and image, then the base when this
-/// release packed one and droidloom-gapps when `ship gapps` put one beside
-/// them, with the build's base decision.
+/// One architecture's packages: runtime, image and gui, then the base when
+/// this release packed one and droidloom-gapps when `ship gapps` put one
+/// beside them, with the build's base decision.
 struct Release {
     packages: Vec<PathBuf>,
     decision: Decision,
@@ -50,7 +58,7 @@ fn checked(path: PathBuf) -> Result<PathBuf> {
 
 fn packages(repo: &Path, version: &Version) -> Result<Release> {
     let output = version.output(repo);
-    let mut packages = ["runtime", "image"]
+    let mut packages = ["runtime", "image", "gui"]
         .iter()
         .map(|component| {
             checked(output.join(format!(
@@ -123,6 +131,8 @@ fn publish_flake(
         .packages
         .iter()
         .filter_map(|path| path.file_name()?.to_str())
+        // NixOS has no package of the GUI yet.
+        .filter(|name| !name.starts_with("droidloom-gui-"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
     files.push(release.decision.file());
@@ -223,6 +233,45 @@ fn gh() -> Command {
     command
 }
 
+/// Builds droidloom-gui into each architecture's output with gui/tool, whose
+/// own toolchain and locked denial-apps and gpui it keeps. Its Cargo output
+/// stays in the build workspace, so a release builds it incrementally.
+fn gui(repo: &Path, sysroot: &Path) -> Result<()> {
+    let target = build_workspace(repo)?.join("gui-target");
+    for architecture in Architecture::ALL {
+        let version = Version::read(repo, architecture)?;
+        let output = version.output(repo);
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(repo)
+            .env("CARGO_TARGET_DIR", &target)
+            .args([
+                "run",
+                "--locked",
+                "--manifest-path",
+                "gui/tool/Cargo.toml",
+                "--",
+            ])
+            .args([
+                "package",
+                "--architecture",
+                architecture.name(),
+                "--destination",
+            ])
+            .arg(&output);
+        if architecture == Architecture::Aarch64 {
+            command.arg("--sysroot").arg(sysroot);
+        }
+        run(&mut command)?;
+        checked(output.join(format!(
+            "droidloom-gui-{}-{}.pkg.tar.zst",
+            version.directory(),
+            version.architecture
+        )))?;
+    }
+    Ok(())
+}
+
 pub fn execute(action: Action) -> Result<()> {
     let repo = repository(None)?;
     if let Action::Gapps = action {
@@ -230,6 +279,9 @@ pub fn execute(action: Action) -> Result<()> {
     }
     if let Action::Distros = action {
         return super::distros::release(&repo);
+    }
+    if let Action::Gui { sysroot } = &action {
+        return gui(&repo, sysroot);
     }
     // Every architecture ships the same release, or none does.
     let mut releases = Vec::new();
@@ -301,7 +353,7 @@ pub fn execute(action: Action) -> Result<()> {
                 ),
             )?;
         }
-        Action::Gapps | Action::Distros => unreachable!(),
+        Action::Gapps | Action::Distros | Action::Gui { .. } => unreachable!(),
         Action::Publish => {
             let metadata = gh()
                 .args(["api", "repos/denialwm/droidloom/releases/tags/packages"])
@@ -402,7 +454,7 @@ mod tests {
         );
     }
     #[test]
-    fn publication_requires_runtime_image_and_a_packed_base_and_carries_gapps() {
+    fn publication_requires_runtime_image_gui_and_a_packed_base_and_carries_gapps() {
         let temp = tempfile::tempdir().unwrap();
         let version = Version {
             version: "1.2.3".into(),
@@ -435,13 +487,19 @@ mod tests {
             "image",
         )
         .unwrap();
-        assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 2);
+        assert!(packages(temp.path(), &version).is_err());
+        fs::write(
+            output.join("droidloom-gui-1.2.3-4-x86_64.pkg.tar.zst"),
+            "gui",
+        )
+        .unwrap();
+        assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 3);
         fs::write(
             output.join("droidloom-gapps-4.9-2-x86_64.pkg.tar.zst"),
             "addon",
         )
         .unwrap();
-        assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 3);
+        assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 4);
         fs::write(
             output.join("droidloom-gapps-4.9-1-x86_64.pkg.tar.zst"),
             "old",
@@ -461,6 +519,6 @@ mod tests {
             "base",
         )
         .unwrap();
-        assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 3);
+        assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 4);
     }
 }

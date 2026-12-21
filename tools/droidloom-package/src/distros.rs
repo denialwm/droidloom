@@ -466,7 +466,11 @@ pub fn release(repo: &Path) -> Result<()> {
     let mut lasting = vec![decision.file()];
     for entry in fs::read_dir(&packages)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("droidloom-") || !name.ends_with(".pkg.tar.zst") {
+        // The GUI is pacman only for now.
+        if !name.starts_with("droidloom-")
+            || !name.ends_with(".pkg.tar.zst")
+            || name.starts_with("droidloom-gui-")
+        {
             continue;
         }
         if name.starts_with("droidloom-gapps-") {
