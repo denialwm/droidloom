@@ -1914,7 +1914,10 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
     let control = dev.join("binderfs/binder-control");
     for name in BINDER_DEVICES {
         let binder = dev.join("binderfs").join(name);
-        match fs::symlink_metadata(&binder) {
+        // Some Binder modules, as minder on openSUSE, name their devices
+        // otherwise and link Binder's names to them inside binderfs: a link
+        // to a Binder character device serves as one.
+        match fs::metadata(&binder) {
             Ok(metadata) if metadata.file_type().is_char_device() => {}
             Ok(_) => {
                 return Err(DevelopmentError::InvalidInput(format!(
