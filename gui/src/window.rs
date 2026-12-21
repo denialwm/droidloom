@@ -1,6 +1,7 @@
 //! Droidloom's window, drawn to Denial's mobile materials (Islands,
-//! denial/docs/MOBILE_APP_MATERIALS.md): whether Android runs, with Start
-//! and Stop, its apps, and a page per app with how it may run.
+//! denial/docs/MOBILE_APP_MATERIALS.md): whether Android runs, with Start,
+//! Stop and Restart, Droidloom's own settings, its apps, and a page per app
+//! with how it may run, its storage and what can be done to it.
 //!
 //! Everything shown is worked out when Droidloom's answers arrive; render
 //! only reads it (denial-apps AGENTS.md, "Performance"). The app list is a
@@ -12,10 +13,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, content_bottom, content_top};
+use denial_look::motion::DIM_ALPHA;
 use denial_look::{INSET, Look, SettingsWatch};
 use denial_look_gpui::{
     Icon, Item, Segment, backing, color, control_fill, control_radius, glass_group, icon, island,
-    island_list, keep_count, list_state, solid,
+    island_list, keep_count, list_state, modal_island, modal_layer, solid,
 };
 use gpui::{
     AnyElement, App, AsyncApp, Context, Div, FocusHandle, Focusable, Font, FontWeight, ListState,
@@ -23,7 +25,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use crate::droidloom::{self, Action, Details, State};
+use crate::droidloom::{self, Action, Details, Figures, GamesDriver, State};
 
 actions!(droidloom_gui, [Back]);
 
@@ -36,6 +38,25 @@ const PAGE_ICON: f32 = 56.0;
 const ROW_TEXT: f32 = 14.0 + ROW_ICON + 12.0;
 /// The column's widest, for a wide window.
 const COLUMN: f32 = 640.0;
+/// The density per unit of scale the presenter takes when nothing is
+/// chosen, and the sizes offered around it.
+const DENSITY: f64 = 230.0;
+const SIZES: [(&str, f64); 4] = [
+    ("Small", 0.85),
+    ("Default", 1.0),
+    ("Large", 1.15),
+    ("Larger", 1.3),
+];
+/// The home list's islands above the apps: status, then settings.
+const HOME_ISLANDS: usize = 2;
+
+/// What happens to the whole runtime.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Start,
+    Stop,
+    Restart,
+}
 
 /// One app in the list, as it is shown.
 #[derive(Clone)]
@@ -61,11 +82,15 @@ struct Page {
     details: Option<Result<Details, SharedString>>,
     /// A switch was flipped and Droidloom has not answered yet.
     asking: bool,
+    /// What the last action did, when nothing on the page shows it.
+    said: Option<SharedString>,
+    /// An action that waits for the user to confirm it.
+    confirm: Option<Action>,
 }
 
 enum Screen {
     Home,
-    App(Page),
+    App(Box<Page>),
 }
 
 pub struct Droidloom {
@@ -77,8 +102,16 @@ pub struct Droidloom {
     /// What the status island says, worked out with `state`.
     headline: SharedString,
     detail: Option<SharedString>,
-    /// Starting or stopping, until droidloomctl is done.
+    /// How long Android runs and what it holds, while it runs.
+    figures: Option<SharedString>,
+    /// Starting, stopping or restarting, until droidloomctl is done.
     busy: Option<&'static str>,
+    /// The driver games start with, once read; Android must run for it.
+    driver: Option<GamesDriver>,
+    /// A setting was chosen and is being written.
+    choosing: bool,
+    /// The density per scale apps are laid out at.
+    density: f64,
     /// The last thing that went wrong, until the next change.
     note: Option<SharedString>,
     apps: Apps,
@@ -125,14 +158,29 @@ impl Droidloom {
             state,
             headline,
             detail,
+            figures: None,
             busy: None,
+            driver: None,
+            choosing: false,
+            density: DENSITY,
             note: None,
             apps: Apps::None,
-            list: list_state(2),
+            list: list_state(HOME_ISLANDS + 1),
             screen: Screen::Home,
             visible: window.visibility().is_visible(),
             poke,
-            _poll: cx.spawn(async move |this, cx| Self::poll(this, poked, cx).await),
+            _poll: cx.spawn(async move |this, cx| {
+                let density = cx
+                    .background_spawn(async { droidloom::app_density() })
+                    .await;
+                if let Some(density) = density {
+                    let _ = this.update(cx, |view, cx| {
+                        view.density = density;
+                        cx.notify();
+                    });
+                }
+                Self::poll(this, poked, cx).await
+            }),
             _settings: cx.spawn(async move |this, cx| Self::follow_settings(this, cx).await),
             _subscriptions: subscriptions,
         }
@@ -146,9 +194,9 @@ impl Droidloom {
             match visible {
                 Err(_) => return,
                 Ok(true) => {
-                    let state = cx.background_spawn(async { droidloom::state() }).await;
+                    let (state, figures) = cx.background_spawn(async { droidloom::state() }).await;
                     if this
-                        .update(cx, |view, cx| view.take_state(state, cx))
+                        .update(cx, |view, cx| view.take_state(state, figures, cx))
                         .is_err()
                     {
                         return;
@@ -190,7 +238,14 @@ impl Droidloom {
         }
     }
 
-    fn take_state(&mut self, state: State, cx: &mut Context<Self>) {
+    fn take_state(&mut self, state: State, figures: Figures, cx: &mut Context<Self>) {
+        let figures = matches!(state, State::Starting | State::Ready(_))
+            .then(|| say_figures(figures))
+            .flatten();
+        if figures != self.figures {
+            self.figures = figures;
+            cx.notify();
+        }
         if state == self.state {
             return;
         }
@@ -200,10 +255,13 @@ impl Droidloom {
         self.state = state;
         if ready && !was_ready {
             self.read_apps(cx);
+            self.read_driver(cx);
         } else if !ready {
             self.apps = Apps::None;
+            self.driver = None;
             if let Screen::App(page) = &mut self.screen {
                 page.details = None;
+                page.confirm = None;
             }
         }
         if ready
@@ -250,13 +308,74 @@ impl Droidloom {
         .detach();
     }
 
-    /// The home list's items: the status island, then the apps' rows or
-    /// one island about them.
+    fn read_driver(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let driver = cx
+                .background_spawn(async { droidloom::games_driver() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if matches!(view.state, State::Ready(_)) {
+                    view.driver = driver.ok();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn choose_driver(&mut self, driver: GamesDriver, cx: &mut Context<Self>) {
+        if self.choosing || self.driver == Some(driver) {
+            return;
+        }
+        self.choosing = true;
+        self.note = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { droidloom::set_games_driver(driver) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.choosing = false;
+                match done {
+                    Ok(()) => view.driver = Some(driver),
+                    Err(why) => view.note = Some(why.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn choose_density(&mut self, density: f64, cx: &mut Context<Self>) {
+        if self.choosing || self.density == density {
+            return;
+        }
+        self.choosing = true;
+        self.note = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { droidloom::set_app_density(density) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.choosing = false;
+                match done {
+                    Ok(()) => view.density = density,
+                    Err(why) => view.note = Some(format!("Could not keep the size: {why}").into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The home list's items: the status and settings islands, then the
+    /// apps' rows or one island about them.
     fn home_count(&self) -> usize {
         match &self.apps {
-            Apps::Read(rows) if !rows.is_empty() => 1 + rows.len(),
-            Apps::None => 1,
-            _ => 2,
+            Apps::Read(rows) if !rows.is_empty() => HOME_ISLANDS + rows.len(),
+            Apps::None => HOME_ISLANDS,
+            _ => HOME_ISLANDS + 1,
         }
     }
 
@@ -264,20 +383,24 @@ impl Droidloom {
         keep_count(&self.list, self.home_count());
     }
 
-    fn start_stop(&mut self, start: bool, cx: &mut Context<Self>) {
+    fn change_life(&mut self, life: Life, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
-        self.busy = Some(if start { "Starting…" } else { "Stopping…" });
+        self.busy = Some(match life {
+            Life::Start => "Starting…",
+            Life::Stop => "Stopping…",
+            Life::Restart => "Restarting…",
+        });
         self.note = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let done = cx
                 .background_spawn(async move {
-                    if start {
-                        droidloom::start()
-                    } else {
-                        droidloom::stop()
+                    match life {
+                        Life::Start => droidloom::start(),
+                        Life::Stop => droidloom::stop(),
+                        Life::Restart => droidloom::restart(),
                     }
                 })
                 .await;
@@ -313,11 +436,13 @@ impl Droidloom {
     fn show_page(&mut self, row: Row, cx: &mut Context<Self>) {
         let package = row.app.package.clone();
         self.note = None;
-        self.screen = Screen::App(Page {
+        self.screen = Screen::App(Box::new(Page {
             row,
             details: None,
             asking: false,
-        });
+            said: None,
+            confirm: None,
+        }));
         self.read_details(package, cx);
         cx.notify();
     }
@@ -341,15 +466,35 @@ impl Droidloom {
         .detach();
     }
 
-    /// Takes `action` on the page's app, then reads its details again.
+    /// Asks the user first for what cannot be undone.
+    fn ask_to(&mut self, action: Action, cx: &mut Context<Self>) {
+        if let Screen::App(page) = &mut self.screen
+            && !page.asking
+        {
+            page.confirm = Some(action);
+            cx.notify();
+        }
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if let Screen::App(page) = &mut self.screen {
+            page.confirm = None;
+            cx.notify();
+        }
+    }
+
+    /// Takes `action` on the page's app, then reads its details again; an
+    /// uninstalled app's page closes.
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         let Screen::App(page) = &mut self.screen else {
             return;
         };
+        page.confirm = None;
         if page.asking {
             return;
         }
         page.asking = true;
+        page.said = None;
         let package = page.row.app.package.clone();
         self.note = None;
         cx.notify();
@@ -359,8 +504,27 @@ impl Droidloom {
                 .background_spawn(async move { droidloom::act(&asked, action) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if let Err(why) = done {
-                    view.note = Some(why.into());
+                match done {
+                    Err(why) => view.note = Some(why.into()),
+                    Ok(()) if action == Action::Uninstall => {
+                        if matches!(&view.screen, Screen::App(page) if page.row.app.package == package)
+                        {
+                            view.screen = Screen::Home;
+                        }
+                        if matches!(view.state, State::Ready(_)) {
+                            view.read_apps(cx);
+                            view.fit_list();
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    Ok(()) => {
+                        if let Screen::App(page) = &mut view.screen
+                            && page.row.app.package == package
+                        {
+                            page.said = said(action);
+                        }
+                    }
                 }
                 view.read_details(package, cx);
                 cx.notify();
@@ -369,10 +533,11 @@ impl Droidloom {
         .detach();
     }
 
-    /// Denial's Back gesture and Escape: from an app's page to the list,
-    /// and from the list out of the window.
+    /// Denial's Back gesture and Escape: a question closes first, then an
+    /// app's page goes back to the list, and the list leaves the window.
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        match self.screen {
+        match &self.screen {
+            Screen::App(page) if page.confirm.is_some() => self.dismiss(cx),
             Screen::App(_) => {
                 self.screen = Screen::Home;
                 self.note = None;
@@ -475,21 +640,41 @@ impl Droidloom {
         })
     }
 
-    /// Whether Android runs, and Start or Stop.
+    /// Whether Android runs, what it holds, and Start, Stop or Restart.
     fn status_island(&self, cx: &mut Context<Self>) -> Div {
         let running = matches!(self.state, State::Starting | State::Ready(_));
-        let (label, start) = match (self.busy, running) {
-            (Some(busy), _) => (busy, !running),
-            (None, true) => ("Stop", false),
-            (None, false) => ("Start", true),
+        let (label, life) = match (self.busy, running) {
+            (Some(busy), _) => (busy, Life::Start),
+            (None, true) => ("Stop", Life::Stop),
+            (None, false) => ("Start", Life::Start),
         };
-        let mut button = self.button("start-stop", label, start, self.busy.is_none());
-        if self.busy.is_none() {
+        let idle = self.busy.is_none();
+        let mut button = self.button("start-stop", label, life == Life::Start, idle);
+        if idle {
             button = button.on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.start_stop(start, cx);
+                this.change_life(life, cx);
             }));
         }
+        let restart = (running && idle).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.secondary("Restart closes every Android app")),
+                )
+                .child(
+                    self.button("restart", "Restart", false, true)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.change_life(Life::Restart, cx);
+                        })),
+                )
+        });
         island(&self.look)
             .p(px(16.))
             .flex()
@@ -514,11 +699,109 @@ impl Droidloom {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(self.headline.clone()),
                             )
-                            .children(self.detail.clone().map(|detail| self.secondary(detail))),
+                            .children(self.detail.clone().map(|detail| self.secondary(detail)))
+                            .children(self.figures.clone().map(|figures| self.secondary(figures))),
                     )
                     .child(button),
             )
+            .children(restart)
             .children(self.note_line())
+    }
+
+    /// A choice of a few: its label, what it does, and one pill per option,
+    /// the chosen one in the accent.
+    fn choice<T: Copy + 'static>(
+        &self,
+        id: &'static str,
+        (label, detail): (&'static str, &'static str),
+        options: &[(&'static str, T, bool)],
+        enabled: bool,
+        choose: fn(&mut Self, T, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let pills = options
+            .iter()
+            .enumerate()
+            .map(|(ix, &(name, value, chosen))| {
+                let pill = self
+                    .button((id, ix), name, chosen, enabled)
+                    .flex_1()
+                    .px(px(8.));
+                if enabled && !chosen {
+                    pill.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        choose(this, value, cx);
+                    }))
+                } else {
+                    pill
+                }
+            });
+        div()
+            .px(px(16.))
+            .py(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(label)
+                    .child(self.secondary(detail)),
+            )
+            .child(div().flex().gap(px(6.)).children(pills))
+    }
+
+    /// Droidloom's own settings: how big apps draw, and the games driver.
+    fn settings_island(&self, cx: &mut Context<Self>) -> Div {
+        let free = !self.choosing;
+        let sizes: Vec<_> = SIZES
+            .iter()
+            .map(|&(name, factor)| {
+                let density = DENSITY * factor;
+                (name, density, (self.density - density).abs() < 0.5)
+            })
+            .collect();
+        let ready = matches!(self.state, State::Ready(_));
+        let drivers = [
+            (
+                "ANGLE",
+                GamesDriver::Angle,
+                self.driver == Some(GamesDriver::Angle),
+            ),
+            (
+                "Mesa",
+                GamesDriver::Mesa,
+                self.driver == Some(GamesDriver::Mesa),
+            ),
+        ];
+        let driver_detail = if ready {
+            "The OpenGL driver games start with. Open games keep theirs until they start again"
+        } else {
+            "The OpenGL driver games start with, once Android runs"
+        };
+        island(&self.look)
+            .child(self.choice(
+                "size",
+                (
+                    "App size",
+                    "How big Android apps draw on every screen. Open apps follow at once",
+                ),
+                &sizes,
+                free,
+                Self::choose_density,
+                cx,
+            ))
+            .child(self.separator())
+            .child(self.choice(
+                "driver",
+                ("Games driver", driver_detail),
+                &drivers,
+                free && ready && self.driver.is_some(),
+                Self::choose_driver,
+                cx,
+            ))
     }
 
     /// One island that says something about the apps.
@@ -565,17 +848,18 @@ impl Droidloom {
     }
 
     fn home_item(&self, ix: usize, cx: &mut Context<Self>) -> Item {
-        if ix == 0 {
-            return Item::apart(self.centered(self.status_island(cx)));
+        match ix {
+            0 => return Item::apart(self.status_island(cx)),
+            1 => return Item::apart(self.settings_island(cx)),
+            _ => {}
         }
+        let ix = ix + 1 - HOME_ISLANDS;
         match &self.apps {
             Apps::None => Item::None,
-            Apps::Reading => {
-                Item::apart(self.centered(self.apps_island("Reading Android's apps…".into())))
-            }
-            Apps::Failed(why) => Item::apart(self.centered(self.apps_island(why.clone()))),
+            Apps::Reading => Item::apart(self.apps_island("Reading Android's apps…".into())),
+            Apps::Failed(why) => Item::apart(self.apps_island(why.clone())),
             Apps::Read(rows) if rows.is_empty() => {
-                Item::apart(self.centered(self.apps_island("Android has no apps to open".into())))
+                Item::apart(self.apps_island("Android has no apps to open".into()))
             }
             Apps::Read(rows) => match rows.get(ix - 1) {
                 Some(row) => Item::row(
@@ -588,25 +872,29 @@ impl Droidloom {
         }
     }
 
-    /// `element` in the middle, no wider than the column.
-    fn centered(&self, element: impl IntoElement) -> Div {
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(div().w_full().max_w(px(COLUMN)).child(element))
-    }
-
+    /// The list, in the middle of a wide window, no wider than the column:
+    /// its rows take their island's width from it.
     fn home(&self, cx: &mut Context<Self>) -> AnyElement {
-        island_list(
+        let list = island_list(
             &self.list,
             &self.look,
             self.status_top + INSET + content_top(),
             content_bottom(0.0, 0.0, 0.0),
             cx,
             |this, ix, _, cx| this.home_item(ix, cx),
-        )
-        .into_any_element()
+        );
+        div()
+            .size_full()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .h_full()
+                    .w_full()
+                    .max_w(px(COLUMN + 2.0 * CONTENT_EDGE))
+                    .child(list),
+            )
+            .into_any_element()
     }
 
     /// A setting: its label, what it does, and its switch.
@@ -696,7 +984,13 @@ impl Droidloom {
                             .line_height(relative(1.25))
                             .child(page.row.name.clone()),
                     )
-                    .child(self.secondary(version)),
+                    .child(self.secondary(version))
+                    .children(
+                        details
+                            .filter(|_| ready)
+                            .and_then(installed)
+                            .map(|when| self.secondary(when)),
+                    ),
             )
             .child(open);
 
@@ -763,6 +1057,10 @@ impl Droidloom {
             ));
 
         let mut islands = vec![header, settings];
+        if let Some(details) = details.filter(|_| ready) {
+            islands.push(self.storage_island(details, live, cx));
+            islands.push(self.more_island(page, details, live, cx));
+        }
         if let Some(note) = self.note_line() {
             islands.push(island(&self.look).p(px(16.)).child(note));
         }
@@ -784,6 +1082,220 @@ impl Droidloom {
                 islands
                     .into_iter()
                     .map(|island| div().w_full().max_w(px(COLUMN)).child(island)),
+            )
+            .into_any_element()
+    }
+
+    /// A line of a figure: its label and its value.
+    fn figure(&self, label: &'static str, value: SharedString) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(10.))
+            .child(div().flex_1().min_w_0().child(label))
+            .child(self.secondary(value))
+    }
+
+    /// What the app takes, and Clear cache and Clear data.
+    fn storage_island(&self, details: &Details, live: bool, cx: &mut Context<Self>) -> Div {
+        let total = details.app_bytes + details.data_bytes + details.cache_bytes;
+        let mut clear_cache = self.button(
+            "clear-cache",
+            "Clear cache",
+            false,
+            live && details.cache_bytes > 0,
+        );
+        if live && details.cache_bytes > 0 {
+            clear_cache = clear_cache.on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.act(Action::ClearCache, cx);
+            }));
+        }
+        let mut clear_data = self.button("clear-data", "Clear data", false, live);
+        if live {
+            clear_data = clear_data.on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.ask_to(Action::ClearData, cx);
+            }));
+        }
+        island(&self.look)
+            .pt(px(6.))
+            .child(self.figure("App", bytes(details.app_bytes)))
+            .child(self.figure("Data", bytes(details.data_bytes)))
+            .child(self.figure("Cache", bytes(details.cache_bytes)))
+            .child(self.separator())
+            .child(
+                self.figure("Total", bytes(total))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                div()
+                    .px(px(16.))
+                    .pt(px(4.))
+                    .pb(px(16.))
+                    .flex()
+                    .gap(px(8.))
+                    .child(clear_cache.flex_1())
+                    .child(clear_data.flex_1()),
+            )
+    }
+
+    /// An action on its own row: its label and what it does. One that
+    /// cannot be undone is in the error color and asks first.
+    fn action_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        detail: &'static str,
+        action: Action,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let danger = matches!(action, Action::Uninstall | Action::ClearData);
+        let label_color = if danger {
+            self.look.palette.error
+        } else {
+            self.look.palette.foreground
+        };
+        let row = div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(16.))
+            .py(px(12.))
+            .child(
+                div()
+                    .text_color(solid(label_color))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label),
+            )
+            .child(self.secondary(detail));
+        if enabled {
+            row.cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if danger {
+                        this.ask_to(action, cx);
+                    } else {
+                        this.act(action, cx);
+                    }
+                }))
+        } else {
+            row.opacity(0.4)
+        }
+    }
+
+    /// Force stop, Android's own App info, and Uninstall.
+    fn more_island(
+        &self,
+        page: &Page,
+        details: &Details,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let more = island(&self.look)
+            .child(self.action_row(
+                "force-stop",
+                "Force stop",
+                "Stops all of its processes now",
+                Action::Stop,
+                live,
+                cx,
+            ))
+            .child(self.separator())
+            .child(self.action_row(
+                "app-info",
+                "Android's app info",
+                "Opens Android's own page for it, with its permissions and notifications",
+                Action::Settings,
+                live,
+                cx,
+            ));
+        let more = if details.system {
+            more
+        } else {
+            more.child(self.separator()).child(self.action_row(
+                "uninstall",
+                "Uninstall",
+                "Removes it and all of its data from Android",
+                Action::Uninstall,
+                live,
+                cx,
+            ))
+        };
+        more.children(
+            page.said
+                .clone()
+                .map(|said| div().px(px(16.)).pb(px(12.)).child(self.secondary(said))),
+        )
+    }
+
+    /// The question before what cannot be undone, over a dimmed window.
+    fn dialog(&self, page: &Page, action: Action, cx: &mut Context<Self>) -> AnyElement {
+        let (title, body, confirm) = match action {
+            Action::Uninstall => (
+                format!("Uninstall {}?", page.row.name),
+                "It goes from Android with all of its data. Installing it again starts afresh.",
+                "Uninstall",
+            ),
+            _ => (
+                format!("Clear the data of {}?", page.row.name),
+                "Its files, settings, accounts and databases are deleted, as if it were \
+                 newly installed.",
+                "Clear data",
+            ),
+        };
+        let buttons = div()
+            .flex()
+            .gap(px(8.))
+            .child(
+                self.button("dialog-cancel", "Cancel", false, true)
+                    .flex_1()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.dismiss(cx);
+                    })),
+            )
+            .child(
+                self.button("dialog-confirm", confirm, true, true)
+                    .flex_1()
+                    .bg(solid(self.look.palette.error))
+                    .text_color(solid(0xffffff))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.act(action, cx);
+                    })),
+            );
+        modal_layer(DIM_ALPHA)
+            .id("dialog-dim")
+            .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(CONTENT_EDGE))
+            .child(
+                modal_island(&self.look)
+                    .id("dialog")
+                    // A tap on the dialog itself keeps it.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .w_full()
+                    .max_w(px(420.))
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(19.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(relative(1.25))
+                            .child(title),
+                    )
+                    .child(self.secondary(body))
+                    .child(buttons),
             )
             .into_any_element()
     }
@@ -854,6 +1366,92 @@ fn describe(state: &State) -> (SharedString, Option<SharedString>) {
     }
 }
 
+/// How long Android runs, and what it holds, in one line.
+fn say_figures(figures: Figures) -> Option<SharedString> {
+    let mut parts = Vec::new();
+    if let Some(up) = figures.up {
+        parts.push(format!("Up {}", duration(up)));
+    }
+    if let Some(memory) = figures.memory {
+        parts.push(format!("{} memory", bytes(memory)));
+    }
+    match figures.app_processes {
+        Some(1) => parts.push("1 app running".to_owned()),
+        Some(apps) => parts.push(format!("{apps} apps running")),
+        None => {}
+    }
+    (!parts.is_empty()).then(|| parts.join(" · ").into())
+}
+
+fn duration(time: Duration) -> String {
+    let minutes = time.as_secs() / 60;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    match (days, hours) {
+        (0, 0) if minutes == 0 => "less than a minute".to_owned(),
+        (0, 0) => format!("{minutes} min"),
+        (0, _) => format!("{hours} h {minutes} min"),
+        _ => format!("{days} d {hours} h"),
+    }
+}
+
+/// Bytes as Android counts them, in thousands.
+fn bytes(count: u64) -> SharedString {
+    const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
+    if count < 1000 {
+        return format!("{count} B").into();
+    }
+    let mut value = count as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    let digits = if value < 10.0 { 1 } else { 0 };
+    format!("{value:.digits$} {}", UNITS[unit]).into()
+}
+
+/// When the app came, and when it last changed.
+fn installed(details: &Details) -> Option<SharedString> {
+    let installed = day(details.installed_ms)?;
+    match day(details.updated_ms) {
+        Some(updated) if updated != installed => {
+            Some(format!("Installed {installed}, updated {updated}").into())
+        }
+        _ => Some(format!("Installed {installed}").into()),
+    }
+}
+
+/// The day of `ms` since the epoch, in UTC.
+fn day(ms: i64) -> Option<String> {
+    if ms <= 0 {
+        return None;
+    }
+    // Howard Hinnant's days-to-civil.
+    let days = ms.div_euclid(86_400_000) + 719_468;
+    let era = days.div_euclid(146_097);
+    let of_era = days - era * 146_097;
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    Some(format!("{year}-{month:02}-{day:02}"))
+}
+
+/// What an action did, when the page shows nothing of it.
+fn said(action: Action) -> Option<SharedString> {
+    match action {
+        Action::Stop => Some("Stopped".into()),
+        Action::ClearData => Some("Its data is cleared".into()),
+        _ => None,
+    }
+}
+
 /// What a setting says until the app's details arrive.
 fn waiting(details: &Option<Result<Details, SharedString>>) -> SharedString {
     match details {
@@ -864,9 +1462,12 @@ fn waiting(details: &Option<Result<Details, SharedString>>) -> SharedString {
 
 impl Render for Droidloom {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.screen {
-            Screen::Home => self.home(cx),
-            Screen::App(page) => self.page(page, cx),
+        let (content, dialog) = match &self.screen {
+            Screen::Home => (self.home(cx), None),
+            Screen::App(page) => (
+                self.page(page, cx),
+                page.confirm.map(|action| self.dialog(page, action, cx)),
+            ),
         };
         div()
             .size_full()
@@ -879,5 +1480,41 @@ impl Render for Droidloom {
             .text_color(solid(self.look.palette.foreground))
             .child(content)
             .child(self.top_group(cx))
+            .children(dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_read_in_utc() {
+        assert_eq!(day(0), None);
+        assert_eq!(day(1), Some("1970-01-01".to_owned()));
+        assert_eq!(day(951_782_400_000), Some("2000-02-29".to_owned()));
+        assert_eq!(day(1_797_811_200_000), Some("2026-12-21".to_owned()));
+    }
+
+    #[test]
+    fn bytes_read_as_android_counts_them() {
+        assert_eq!(bytes(999), "999 B");
+        assert_eq!(bytes(1_500), "1.5 kB");
+        assert_eq!(bytes(340_000_000), "340 MB");
+        assert_eq!(bytes(2_345_000_000), "2.3 GB");
+    }
+
+    #[test]
+    fn figures_make_one_line() {
+        assert_eq!(say_figures(Figures::default()), None);
+        let line = say_figures(Figures {
+            up: Some(Duration::from_secs(3_900)),
+            memory: Some(2_100_000_000),
+            app_processes: Some(1),
+        });
+        assert_eq!(
+            line.as_deref(),
+            Some("Up 1 h 5 min · 2.1 GB memory · 1 app running")
+        );
     }
 }

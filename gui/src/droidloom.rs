@@ -32,6 +32,26 @@ pub enum State {
     Ready(Option<String>),
 }
 
+/// Figures about a running Android, for the status line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Figures {
+    /// Since Android started.
+    pub up: Option<Duration>,
+    /// Memory charged to Android, without the file cache.
+    pub memory: Option<u64>,
+    /// The processes Android runs for apps.
+    pub app_processes: Option<u64>,
+}
+
+/// The OpenGL driver Android games start with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GamesDriver {
+    /// ANGLE, over the Vulkan driver.
+    Angle,
+    /// Mesa's own OpenGL driver.
+    Mesa,
+}
+
 /// One app in Android's launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
@@ -54,6 +74,13 @@ pub struct Details {
     /// Its task keeps running while its window is hidden; None when this
     /// Droidloom is too old to say.
     pub keep_running: Option<bool>,
+    /// Milliseconds since the epoch.
+    pub installed_ms: i64,
+    pub updated_ms: i64,
+    /// Bytes of code, of data without the cache, and of cache.
+    pub app_bytes: u64,
+    pub data_bytes: u64,
+    pub cache_bytes: u64,
 }
 
 /// A package action droidloomd takes.
@@ -63,6 +90,14 @@ pub enum Action {
     RestrictBackground,
     KeepRunning,
     StopWhenHidden,
+    /// Stops all of its processes, as Android's Force stop.
+    Stop,
+    ClearCache,
+    /// Deletes all of its data, as if newly installed.
+    ClearData,
+    Uninstall,
+    /// Opens Android's own App info for it in a window.
+    Settings,
 }
 
 impl Action {
@@ -72,6 +107,11 @@ impl Action {
             Action::RestrictBackground => "restrict_background",
             Action::KeepRunning => "keep_running",
             Action::StopWhenHidden => "stop_when_hidden",
+            Action::Stop => "stop",
+            Action::ClearCache => "clear_cache",
+            Action::ClearData => "clear_data",
+            Action::Uninstall => "uninstall",
+            Action::Settings => "settings",
         }
     }
 }
@@ -100,11 +140,21 @@ fn ask(request: &Value) -> Result<Value, String> {
     }
 }
 
-/// Whether Android runs. Cheap: droidloomd only reads files for it.
-pub fn state() -> State {
+/// Whether Android runs, and how. Cheap: droidloomd only reads files for
+/// it.
+pub fn state() -> (State, Figures) {
     match ask(&json!({"command": "stats"})) {
-        Err(_) => State::Off,
-        Ok(answer) => state_of(&answer),
+        Err(_) => (State::Off, Figures::default()),
+        Ok(answer) => (state_of(&answer), figures_of(&answer)),
+    }
+}
+
+fn figures_of(answer: &Value) -> Figures {
+    let stats = &answer["stats"];
+    Figures {
+        up: stats["uptime_ms"].as_u64().map(Duration::from_millis),
+        memory: stats["memory_bytes"].as_u64(),
+        app_processes: stats["app_processes"].as_u64(),
     }
 }
 
@@ -164,7 +214,32 @@ fn details_of(app: &Value) -> Details {
         background: app["background"].as_bool(),
         background_fixed: app["background_fixed"] == true,
         keep_running: app["keep_running"].as_bool(),
+        installed_ms: app["installed_ms"].as_i64().unwrap_or(0),
+        updated_ms: app["updated_ms"].as_i64().unwrap_or(0),
+        app_bytes: app["app_bytes"].as_u64().unwrap_or(0),
+        data_bytes: app["data_bytes"].as_u64().unwrap_or(0),
+        cache_bytes: app["cache_bytes"].as_u64().unwrap_or(0),
     }
+}
+
+/// The OpenGL driver games start with; Android must run.
+pub fn games_driver() -> Result<GamesDriver, String> {
+    let answer = ask(&json!({"command": "games_driver"}))?;
+    match answer["games_driver"].as_str() {
+        Some("angle") => Ok(GamesDriver::Angle),
+        Some("mesa") => Ok(GamesDriver::Mesa),
+        _ => Err("Droidloom did not say the driver".to_owned()),
+    }
+}
+
+/// Starts games on `driver` from now on; open games keep theirs until they
+/// start again.
+pub fn set_games_driver(driver: GamesDriver) -> Result<(), String> {
+    let driver = match driver {
+        GamesDriver::Angle => "angle",
+        GamesDriver::Mesa => "mesa",
+    };
+    ask(&json!({"command": "set_games_driver", "driver": driver})).map(drop)
 }
 
 /// Takes `action` on `package`.
@@ -196,6 +271,12 @@ pub fn start() -> Result<(), String> {
     droidloomctl(&["start", "--no-wait"])
 }
 
+/// Starts Android afresh, as `droidloomctl restart`: its apps close, and
+/// open again on a tap.
+pub fn restart() -> Result<(), String> {
+    droidloomctl(&["restart", "--no-wait"])
+}
+
 /// Stops the whole runtime, as `droidloomctl stop`.
 pub fn stop() -> Result<(), String> {
     droidloomctl(&["stop"])
@@ -215,6 +296,45 @@ fn droidloomctl(args: &[&str]) -> Result<(), String> {
     Err(line
         .map(|line| line.trim_start_matches("droidloomctl: ").to_owned())
         .unwrap_or_else(|| format!("droidloomctl ended with {}", output.status)))
+}
+
+/// Droidloom's own settings file for the presenter:
+/// `$XDG_CONFIG_HOME/droidloom/density-v1.json`. It watches it, so open
+/// apps follow a change at once.
+fn densities_file() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .map(|config| config.join("droidloom/density-v1.json"))
+}
+
+/// The density the presenter lays every screen's apps out at, in dots per
+/// inch per unit of the screen's scale; None while nothing is chosen.
+pub fn app_density() -> Option<f64> {
+    let file = std::fs::read(densities_file()?).ok()?;
+    serde_json::from_slice::<Value>(&file).ok()?["dpiPerScale"].as_f64()
+}
+
+/// Lays every screen's apps out at `per_scale`, keeping what the file says
+/// for single screens.
+pub fn set_app_density(per_scale: f64) -> Result<(), String> {
+    let file = densities_file().ok_or("No home folder")?;
+    let mut densities = std::fs::read(&file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    densities["dpiPerScale"] = json!(per_scale);
+    let written = (|| {
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let temporary = file.with_extension("json.tmp");
+        std::fs::write(&temporary, serde_json::to_vec_pretty(&densities)?)?;
+        std::fs::rename(&temporary, &file)
+    })();
+    written.map_err(|error| error.to_string())
 }
 
 /// The icon Droidloom's catalog put on the host for `component`:
@@ -296,5 +416,20 @@ mod tests {
         let details = details_of(&json!({"keep_running": true, "background_fixed": true}));
         assert_eq!(details.keep_running, Some(true));
         assert!(details.background_fixed);
+    }
+
+    #[test]
+    fn figures_come_only_while_running() {
+        assert_eq!(
+            figures_of(&json!({"ok": true, "message": "cell is stopped"})),
+            Figures::default()
+        );
+        let figures = figures_of(&json!({"ok": true, "stats": {
+            "ready": true, "uptime_ms": 90_000, "memory_bytes": 2_500_000_000_u64,
+            "app_processes": 12
+        }}));
+        assert_eq!(figures.up, Some(Duration::from_secs(90)));
+        assert_eq!(figures.memory, Some(2_500_000_000));
+        assert_eq!(figures.app_processes, Some(12));
     }
 }
