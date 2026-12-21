@@ -54,6 +54,22 @@ pub enum GamesDriver {
     Mesa,
 }
 
+/// How Android apps draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renderer {
+    /// Vulkan where the GPU meets its requirements, else OpenGL.
+    Automatic,
+    Opengl,
+    Vulkan,
+}
+
+/// The renderer chosen, and whether apps starting now draw with Vulkan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RendererState {
+    pub choice: Renderer,
+    pub vulkan: bool,
+}
+
 /// One app in Android's launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
@@ -243,6 +259,37 @@ pub fn set_games_driver(driver: GamesDriver) -> Result<(), String> {
         GamesDriver::Mesa => "mesa",
     };
     ask(&json!({"command": "set_games_driver", "driver": driver})).map(drop)
+}
+
+/// How apps draw; Android must run.
+pub fn renderer() -> Result<RendererState, String> {
+    renderer_of(&ask(&json!({"command": "renderer"}))?)
+}
+
+/// Apps draw with `choice` from their next start.
+pub fn set_renderer(choice: Renderer) -> Result<RendererState, String> {
+    let renderer = match choice {
+        Renderer::Automatic => "automatic",
+        Renderer::Opengl => "opengl",
+        Renderer::Vulkan => "vulkan",
+    };
+    renderer_of(&ask(
+        &json!({"command": "set_renderer", "renderer": renderer}),
+    )?)
+}
+
+fn renderer_of(answer: &Value) -> Result<RendererState, String> {
+    let state = &answer["renderer"];
+    let choice = match state["choice"].as_str() {
+        Some("automatic") => Renderer::Automatic,
+        Some("opengl") => Renderer::Opengl,
+        Some("vulkan") => Renderer::Vulkan,
+        _ => return Err("Droidloom did not say the renderer".to_owned()),
+    };
+    Ok(RendererState {
+        choice,
+        vulkan: state["vulkan"].as_bool().unwrap_or(false),
+    })
 }
 
 /// Takes `action` on `package`.

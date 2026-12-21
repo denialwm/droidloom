@@ -73,6 +73,9 @@ mod cpu_floor;
 #[path = "games_driver.rs"]
 mod games_driver;
 
+#[path = "hwui_renderer.rs"]
+mod hwui_renderer;
+
 #[path = "keep_running.rs"]
 mod keep_running;
 
@@ -275,6 +278,13 @@ pub enum ControlRequest {
         /// The driver.
         driver: GlDriver,
     },
+    /// Read how apps draw.
+    Renderer,
+    /// Keep how apps draw; each takes it when it next starts.
+    SetRenderer {
+        /// The choice.
+        renderer: HwuiRenderer,
+    },
 }
 
 /// An OpenGL driver for Android apps.
@@ -285,6 +295,27 @@ pub enum GlDriver {
     Angle,
     /// Mesa's own OpenGL driver.
     Mesa,
+}
+
+/// How Android apps draw (HWUI).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HwuiRenderer {
+    /// Vulkan where the boot probe finds its requirements met, else OpenGL.
+    Automatic,
+    /// OpenGL.
+    Opengl,
+    /// Vulkan.
+    Vulkan,
+}
+
+/// How apps draw: the choice and what it gives apps starting now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RendererState {
+    /// The choice.
+    pub choice: HwuiRenderer,
+    /// Apps starting now draw with Vulkan, else with OpenGL.
+    pub vulkan: bool,
 }
 
 /// Coarse lifecycle state exposed to users and session integration.
@@ -498,6 +529,9 @@ pub struct ControlResponse {
     /// The OpenGL driver games start with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub games_driver: Option<GlDriver>,
+    /// How apps draw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<RendererState>,
 }
 
 impl ControlResponse {
@@ -522,6 +556,7 @@ impl ControlResponse {
             application: None,
             display: None,
             games_driver: None,
+            renderer: None,
         }
     }
 }
@@ -713,6 +748,8 @@ impl Daemon {
             ControlRequest::SetAccentColor { srgb } => self.set_accent_color(peer_uid, srgb),
             ControlRequest::GamesDriver => self.games_driver(peer_uid),
             ControlRequest::SetGamesDriver { driver } => self.set_games_driver(peer_uid, driver),
+            ControlRequest::Renderer => self.renderer(peer_uid),
+            ControlRequest::SetRenderer { renderer } => self.set_renderer(peer_uid, renderer),
             ControlRequest::Stats => self.stats(peer_uid),
             ControlRequest::CpuFloor {
                 package,
@@ -1012,6 +1049,7 @@ impl Daemon {
             application: None,
             display: None,
             games_driver: None,
+            renderer: None,
         })
     }
 
@@ -1049,6 +1087,7 @@ impl Daemon {
             application: None,
             display: None,
             games_driver: None,
+            renderer: None,
         })
     }
 
@@ -1125,6 +1164,7 @@ impl Daemon {
             application: None,
             display: None,
             games_driver: None,
+            renderer: None,
         })
     }
 
@@ -1474,6 +1514,7 @@ impl Daemon {
             application: None,
             display: None,
             games_driver: None,
+            renderer: None,
         })
     }
 
@@ -1521,6 +1562,29 @@ impl Daemon {
         games_driver::set(active.ready_init(&self.progress)?, driver)?;
         let mut response = self.success(format!("games start on {driver:?} from now on"));
         response.games_driver = Some(driver);
+        Ok(response)
+    }
+
+    fn renderer(&self, peer_uid: u32) -> Result<ControlResponse, ControlError> {
+        let active = self.require_active_cell(peer_uid, None)?;
+        let (choice, vulkan) = hwui_renderer::read(active.ready_init(&self.progress)?)?;
+        let mut response = self.success(renderer_message(choice, vulkan, "draw"));
+        response.renderer = Some(RendererState { choice, vulkan });
+        Ok(response)
+    }
+
+    fn set_renderer(
+        &self,
+        peer_uid: u32,
+        choice: HwuiRenderer,
+    ) -> Result<ControlResponse, ControlError> {
+        let active = self.require_active_cell(peer_uid, None)?;
+        let vulkan = hwui_renderer::set(active.ready_init(&self.progress)?, choice)?;
+        let mut response = self.success(format!(
+            "{}; running apps change when they next start",
+            renderer_message(choice, vulkan, "start")
+        ));
+        response.renderer = Some(RendererState { choice, vulkan });
         Ok(response)
     }
 
@@ -2426,6 +2490,15 @@ fn own_threads() -> u32 {
         .unwrap_or(0)
 }
 
+/// "apps draw with Vulkan (automatic)".
+fn renderer_message(choice: HwuiRenderer, vulkan: bool, verb: &str) -> String {
+    format!(
+        "apps {verb} with {} ({})",
+        if vulkan { "Vulkan" } else { "OpenGL" },
+        hwui_renderer::name(choice)
+    )
+}
+
 fn android_init_pid(spec: &CellSpec) -> Result<Option<u32>, ControlError> {
     for pid in android_namespace_pids(spec)? {
         let status = match fs::read_to_string(format!("/proc/{pid}/status")) {
@@ -2561,6 +2634,7 @@ mod tests {
                         application: None,
                         display: None,
                         games_driver: None,
+                        renderer: None,
                     },
                 )
                 .unwrap();

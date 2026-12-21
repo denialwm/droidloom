@@ -15,7 +15,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use droidloom_supervisor::boot_notice::{BootNotice, notify};
 use droidloom_supervisor::control::{
     ControlError, ControlRequest, ControlResponse, DEFAULT_CELL_SPEC, DEFAULT_CONTROL_SOCKET,
-    found_stopped, install_apk_with_progress, request, request_with_progress,
+    HwuiRenderer, found_stopped, install_apk_with_progress, request, request_with_progress,
 };
 use droidloom_window_policy::{
     LogicalSize, SessionMode, WindowPolicyPaths, WindowPolicyStore, WindowPreference,
@@ -180,6 +180,12 @@ enum Command {
         /// auto (NVIDIA when present), amd, intel, nvidia, qualcomm, mali or a PCI address.
         choice: Option<droidloom_supervisor::host_gpu::GpuChoice>,
     },
+    /// Show or choose how Android apps draw. Automatic picks Vulkan where
+    /// the GPU meets its requirements; apps take a choice when they next start.
+    Renderer {
+        /// automatic, opengl or vulkan.
+        choice: Option<Renderer>,
+    },
     /// Persist how size-less initial Wayland configures are resolved.
     WindowMode {
         /// Mobile work-area or fixed windowed policy.
@@ -194,6 +200,16 @@ enum Command {
         #[arg(long)]
         package: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum Renderer {
+    /// Vulkan where the GPU meets its requirements, else OpenGL.
+    Automatic,
+    /// OpenGL.
+    Opengl,
+    /// Vulkan.
+    Vulkan,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -357,6 +373,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
             Command::Applications { user } => ControlRequest::ListApplications { user },
             Command::Dpi { dpi, spec } => ControlRequest::SetDpi { spec, dpi },
+            Command::Renderer { choice: None } => ControlRequest::Renderer,
+            Command::Renderer {
+                choice: Some(choice),
+            } => ControlRequest::SetRenderer {
+                renderer: match choice {
+                    Renderer::Automatic => HwuiRenderer::Automatic,
+                    Renderer::Opengl => HwuiRenderer::Opengl,
+                    Renderer::Vulkan => HwuiRenderer::Vulkan,
+                },
+            },
             Command::WindowMode {
                 mode,
                 width,

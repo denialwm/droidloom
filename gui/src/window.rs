@@ -25,7 +25,9 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use crate::droidloom::{self, Action, Details, Figures, GamesDriver, State};
+use crate::droidloom::{
+    self, Action, Details, Figures, GamesDriver, Renderer, RendererState, State,
+};
 
 actions!(droidloom_gui, [Back]);
 
@@ -108,6 +110,8 @@ pub struct Droidloom {
     busy: Option<&'static str>,
     /// The driver games start with, once read; Android must run for it.
     driver: Option<GamesDriver>,
+    /// How apps draw, once read; Android must run for it.
+    renderer: Option<RendererState>,
     /// A setting was chosen and is being written.
     choosing: bool,
     /// The density per scale apps are laid out at.
@@ -161,6 +165,7 @@ impl Droidloom {
             figures: None,
             busy: None,
             driver: None,
+            renderer: None,
             choosing: false,
             density: DENSITY,
             note: None,
@@ -256,9 +261,11 @@ impl Droidloom {
         if ready && !was_ready {
             self.read_apps(cx);
             self.read_driver(cx);
+            self.read_renderer(cx);
         } else if !ready {
             self.apps = Apps::None;
             self.driver = None;
+            self.renderer = None;
             if let Screen::App(page) = &mut self.screen {
                 page.details = None;
                 page.confirm = None;
@@ -318,6 +325,42 @@ impl Droidloom {
                     view.driver = driver.ok();
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn read_renderer(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let renderer = cx.background_spawn(async { droidloom::renderer() }).await;
+            let _ = this.update(cx, |view, cx| {
+                if matches!(view.state, State::Ready(_)) {
+                    view.renderer = renderer.ok();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn choose_renderer(&mut self, choice: Renderer, cx: &mut Context<Self>) {
+        if self.choosing || self.renderer.map(|now| now.choice) == Some(choice) {
+            return;
+        }
+        self.choosing = true;
+        self.note = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async move { droidloom::set_renderer(choice) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.choosing = false;
+                match done {
+                    Ok(state) => view.renderer = Some(state),
+                    Err(why) => view.note = Some(why.into()),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -753,7 +796,8 @@ impl Droidloom {
             .child(div().flex().gap(px(6.)).children(pills))
     }
 
-    /// Droidloom's own settings: how big apps draw, and the games driver.
+    /// Droidloom's own settings: how big apps draw, how they draw, and the
+    /// games driver.
     fn settings_island(&self, cx: &mut Context<Self>) -> Div {
         let free = !self.choosing;
         let sizes: Vec<_> = SIZES
@@ -781,6 +825,32 @@ impl Droidloom {
         } else {
             "The OpenGL driver games start with, once Android runs"
         };
+        let chosen = self.renderer.map(|now| now.choice);
+        let renderers = [
+            (
+                "Automatic",
+                Renderer::Automatic,
+                chosen == Some(Renderer::Automatic),
+            ),
+            ("OpenGL", Renderer::Opengl, chosen == Some(Renderer::Opengl)),
+            ("Vulkan", Renderer::Vulkan, chosen == Some(Renderer::Vulkan)),
+        ];
+        let renderer_detail = match self.renderer {
+            _ if !ready => "How Android apps draw, once Android runs",
+            Some(RendererState {
+                choice: Renderer::Automatic,
+                vulkan: true,
+            }) => {
+                "How Android apps draw. Automatic draws with Vulkan here. Open apps keep theirs until they start again"
+            }
+            Some(RendererState {
+                choice: Renderer::Automatic,
+                vulkan: false,
+            }) => {
+                "How Android apps draw. Automatic draws with OpenGL here. Open apps keep theirs until they start again"
+            }
+            _ => "How Android apps draw. Open apps keep theirs until they start again",
+        };
         island(&self.look)
             .child(self.choice(
                 "size",
@@ -800,6 +870,15 @@ impl Droidloom {
                 &drivers,
                 free && ready && self.driver.is_some(),
                 Self::choose_driver,
+                cx,
+            ))
+            .child(self.separator())
+            .child(self.choice(
+                "renderer",
+                ("Renderer", renderer_detail),
+                &renderers,
+                free && ready && self.renderer.is_some(),
+                Self::choose_renderer,
                 cx,
             ))
     }

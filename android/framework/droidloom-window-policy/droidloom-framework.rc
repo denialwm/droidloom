@@ -41,6 +41,18 @@ on property:persist.vendor.droidloom.games_gl_driver=angle
 on property:persist.vendor.droidloom.games_gl_driver=mesa
     setprop debug.graphics.angle.force_enable_angle_for_games 0
 
+# How apps draw (HWUI). Without a choice, or with automatic, the boot probe
+# picks Vulkan where its requirements are met. A choice made in droidloomctl or
+# the Droidloom app stays across starts; each app takes it when it starts.
+on property:persist.vendor.droidloom.hwui_renderer=automatic
+    setprop debug.hwui.renderer ""
+
+on property:persist.vendor.droidloom.hwui_renderer=opengl
+    setprop debug.hwui.renderer skiagl
+
+on property:persist.vendor.droidloom.hwui_renderer=vulkan
+    setprop debug.hwui.renderer skiavk
+
 on property:init.svc.zygote=stopped
     setprop sys.droidloom.framework_ready 0
     setprop sys.droidloom.credential locked

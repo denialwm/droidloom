@@ -7,8 +7,9 @@ look, for the desktop and the phones:
 
 - whether Android runs, how long it took to boot and what it uses, with
   Start, Stop and Restart;
-- Droidloom's settings: the size Android apps draw at, and the OpenGL
-  driver games start with;
+- Droidloom's settings: the size Android apps draw at, the OpenGL driver
+  games start with, and the renderer apps draw with (Automatic, OpenGL or
+  Vulkan);
 - Android's apps, each with Open;
 - a page per app, with Open, its storage and actions, and two switches:
   **Run in the background** (Android's own "Allow background usage") and

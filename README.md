@@ -200,6 +200,7 @@ droidloomctl install ~/Downloads/app.apk
 droidloomctl launch com.android.settings
 droidloomctl window-mode windowed --width 900 --height 1200 --package org.mozilla.firefox
 droidloomctl dpi 160
+droidloomctl renderer opengl            # automatic, opengl or vulkan
 droidloomctl logs com.whatsapp -n 500
 droidloomctl crashes
 droidloomctl backup ~/android-backup.tar.zst
@@ -207,7 +208,9 @@ droidloomctl stop
 ```
 
 `install` updates an app that is already installed and keeps its data.
-`backup` writes all of Android's storage to one file, and `sudo droidloomctl
+`renderer` chooses how apps draw. Automatic uses Vulkan where the GPU meets its
+requirements; OpenGL helps an app that draws wrong under Vulkan. Apps take it
+when they next start. `backup` writes all of Android's storage to one file, and `sudo droidloomctl
 restore FILE` puts it back ([details](docs/INSTALL.md#back-up-and-restore-android)). See
 [desktop integration](docs/desktop-integration.md) for windows, clipboard,
 notifications and diagnostics.

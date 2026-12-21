@@ -98,6 +98,10 @@ The same probe sets `ro.hwui.use_vulkan=true` when HWUI's Vulkan pipeline can
 run: the first physical device (the one HWUI takes) has Vulkan 1.1 with that
 interop and two queues in its first graphics family. Apps read it when they
 start; `debug.hwui.renderer` still overrides it and a product value is kept.
+`droidloomctl renderer` (and the Droidloom app) keeps a choice in
+`persist.vendor.droidloom.hwui_renderer`, which `droidloom-framework.rc` copies
+to `debug.hwui.renderer` at every start: `skiagl`, `skiavk`, or empty for the
+probe's choice.
 
 Run the driver-independent native fixtures and Java failure-boundary checks with
 `cargo test --locked -j 1 -p droidloom-update --test vulkan_capabilities -- --ignored`.
