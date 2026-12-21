@@ -493,6 +493,9 @@ fn x86_64_product_uses_native_amd_and_intel_dmabufs_and_drivers() {
     assert!(product.contains("vulkan.intel"));
     // The cell's `forwarding` graphics pairing selects it over radeon.
     assert!(product.contains("vulkan.droidloom"));
+    // Hardware video decoding through Vulkan Video on the native driver.
+    assert!(product.contains("android.hardware.media.c2-service.droidloom-vulkan"));
+    assert!(product.contains("droidloom_x86_64/media_codecs_c2.xml"));
 }
 
 #[test]

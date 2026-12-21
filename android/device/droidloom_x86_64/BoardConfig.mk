@@ -53,4 +53,7 @@ BOARD_MESA3D_BUILD_LIBGBM := true
 # Android, where Linux gets 1.4, and hides extensions outside Android's list.
 # Turnip on the phones has no such cap. Unreal games that need more than 1.1
 # then refuse Vulkan and stop ("device does not support Vulkan").
-BOARD_MESA3D_MESON_ARGS := -Damd-use-llvm=false -Dandroid-strict=false
+# Mesa's default video codecs leave out H.264 and H.265; the Codec2 service
+# decodes those four on RADV's video queue.
+BOARD_MESA3D_MESON_ARGS := -Damd-use-llvm=false -Dandroid-strict=false \
+    -Dvideo-codecs=h264dec,h265dec,vp9dec,av1dec

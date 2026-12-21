@@ -1,0 +1,9 @@
+# Hardware video decoders on the GPU's Vulkan video decode queue (RADV). The
+# store lists only the codecs the GPU decodes into gralloc buffers; under the
+# NVIDIA forwarding driver it lists none and apps keep the software decoders.
+service vendor.media-c2-droidloom-vulkan /vendor/bin/hw/android.hardware.media.c2-service.droidloom-vulkan
+    class hal
+    user mediacodec
+    group camera mediadrm drmrpc graphics
+    interface aidl android.hardware.media.c2.IComponentStore/default
+    stdio_to_kmsg

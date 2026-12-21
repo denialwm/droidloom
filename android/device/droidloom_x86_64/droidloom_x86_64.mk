@@ -64,9 +64,11 @@ PRODUCT_PACKAGES += \
     libGLESv2_mesa \
     vulkan.radeon \
     vulkan.intel \
-    vulkan.droidloom
+    vulkan.droidloom \
+    android.hardware.media.c2-service.droidloom-vulkan
 
 PRODUCT_COPY_FILES += \
+    vendor/droidloom/android/device/droidloom_x86_64/media_codecs_c2.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_c2.xml \
     vendor/droidloom/android/device/droidloom_arm64/android.hardware.droidloom_input.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.droidloom_input.xml \
     vendor/droidloom/android/device/droidloom_arm64/android.software.activities_on_secondary_displays.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.software.activities_on_secondary_displays.xml \
     vendor/droidloom/android/device/droidloom_arm64/android.software.app_widgets.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.software.app_widgets.xml \

@@ -709,6 +709,28 @@ cc_binary {
     ],
 }
 
+// Hardware video Codec2 AIDL V2 service on the GPU's Vulkan video decode queue
+// (x86_64 cells): pictures decode straight into gralloc buffers.
+cc_binary {
+    name: "android.hardware.media.c2-service.droidloom-vulkan",
+    defaults: ["droidloom-c2-defaults"],
+    init_rc: ["android/device/droidloom_x86_64/droidloom-vulkan-c2.rc"],
+    vintf_fragments: ["android/device/droidloom_x86_64/droidloom-vulkan-c2.xml"],
+    srcs: [
+        "android/media/droidloom-vulkan-c2/H264.cpp",
+        "android/media/droidloom-vulkan-c2/H265.cpp",
+        "android/media/droidloom-vulkan-c2/Service.cpp",
+        "android/media/droidloom-vulkan-c2/VulkanContext.cpp",
+        "android/media/droidloom-vulkan-c2/VulkanDecoder.cpp",
+        "android/media/droidloom-vulkan-c2/Vp9.cpp",
+    ],
+    header_libs: ["vulkan_headers"],
+    shared_libs: [
+        "libui",
+        "libvulkan",
+    ],
+}
+
 // Installed only by explicit clipboard validation, never by runtime packaging.
 android_app {
     name: "DroidloomClipboardProbe",
