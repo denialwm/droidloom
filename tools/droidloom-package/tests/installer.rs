@@ -34,6 +34,11 @@ fn installer_is_repeatable_rejects_conflicts_and_propagates_pacman_failure() {
         &bin.join("pacman"),
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FIXTURE/transactions\"\nexit \"${PACMAN_RESULT:-0}\"\n",
     );
+    // The repository is signed: the installer adds its key and signs it locally.
+    executable(
+        &bin.join("pacman-key"),
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$FIXTURE/keys\"\n",
+    );
     let invoke = |code: &str| {
         Command::new("sh")
             .arg(root.join("install.sh"))
@@ -45,13 +50,32 @@ fn installer_is_repeatable_rejects_conflicts_and_propagates_pacman_failure() {
     };
     assert!(invoke("0").status.success());
     let first = fs::read(&config).unwrap();
+    let signed = fs::read_to_string(&include).unwrap();
+    assert!(signed.contains("SigLevel = Required\n"));
+    assert_eq!(
+        fs::read_to_string(root.join("keys")).unwrap(),
+        "--add\n--lsign-key\n"
+    );
     assert!(invoke("0").status.success());
     assert_eq!(fs::read(&config).unwrap(), first);
+    assert_eq!(fs::read_to_string(&include).unwrap(), signed);
     assert_eq!(
         fs::read_to_string(root.join("transactions")).unwrap(),
         "-Syu --needed droidloom-runtime droidloom-image\n".repeat(2)
     );
     assert!(!invoke("42").status.success());
+    // What earlier installers wrote, before the repository was signed, is replaced.
+    fs::write(
+        &include,
+        signed.replace(
+            "SigLevel = Required\n",
+            "# Droidloom currently publishes unsigned packages over HTTPS.\nSigLevel = Never\n",
+        ),
+    )
+    .unwrap();
+    assert!(invoke("0").status.success());
+    assert_eq!(fs::read_to_string(&include).unwrap(), signed);
+    assert_eq!(fs::read(&config).unwrap(), first);
     fs::write(&include, "[droidloom]\nServer = https://custom.invalid\n").unwrap();
     let before = fs::read(root.join("transactions")).unwrap();
     let result = invoke("0");
