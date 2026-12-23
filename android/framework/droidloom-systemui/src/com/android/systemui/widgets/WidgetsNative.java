@@ -1,6 +1,8 @@
 /* Copyright 2026 Droidloom. SPDX-License-Identifier: GPL-3.0-or-later */
 package com.android.systemui.widgets;
 
+import android.app.ActivityThread;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 import java.io.FileDescriptor;
@@ -13,7 +15,12 @@ final class WidgetsNative {
 
     static {
         try {
-            System.loadLibrary("droidloom_widgets_jni");
+            // By its path inside this APK, not by name: Android decides whether a
+            // system app has native libraries only on its first start and when
+            // its version changes. Data from before SystemUI had this library
+            // says it has none, and a lookup by name then never finds it.
+            System.load(ActivityThread.currentApplication().getApplicationInfo().sourceDir
+                    + "!/lib/" + Build.SUPPORTED_64_BIT_ABIS[0] + "/libdroidloom_widgets_jni.so");
             loaded = true;
         } catch (UnsatisfiedLinkError error) {
             Log.e(TAG, "Failed to load libdroidloom_widgets_jni.so", error);

@@ -141,6 +141,9 @@ public final class WidgetDoorbell {
     }
 
     public void start() {
+        // Nothing can be read from the host without it: connecting would only
+        // repeat for as long as Android runs.
+        if (!WidgetsNative.isLoaded()) return;
         controlThread = new HandlerThread("DroidloomWidgetControl");
         controlThread.start();
         controlHandler = new Handler(controlThread.getLooper());
@@ -221,13 +224,13 @@ public final class WidgetDoorbell {
             try {
                 channel = HostChannel.open(HostChannel.WIDGETS);
                 activeChannel = channel;
-                backoffMs = 500L;
                 controlHandler.post(this::onHostConnected);
 
                 while (!closed) {
                     WidgetsNative.Packet packet = WidgetsNative.recvPacket(
                             channel.getFileDescriptor(), buffer);
                     if (packet == null) break;
+                    backoffMs = 500L; // The host talks: a later close is a new start.
                     String json = new String(packet.payload, 0, packet.length, StandardCharsets.UTF_8);
                     ParcelFileDescriptor fd = packet.fd;
                     controlHandler.post(() -> handleIncomingPacket(json, fd));
