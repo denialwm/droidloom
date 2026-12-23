@@ -6,9 +6,13 @@
      you may not use this file except in compliance with the License.
 -->
 <MediaCodecs>
+    <!-- One list serves every device, so the smallest size is the largest
+         minimum among mainline V4L2 decoders: Qualcomm Venus v6 and Iris on
+         SM8250 and SC7280 take 128x128 and up, newer Iris 96x96, MediaTek
+         64x64. Smaller video goes to Android's software decoders. -->
     <Decoders>
         <MediaCodec name="c2.droidloom.avc.decoder" type="video/avc" rank="256">
-            <Limit name="size" min="64x64" max="4096x4096" />
+            <Limit name="size" min="128x128" max="4096x4096" />
             <Limit name="alignment" value="2x2" />
             <Limit name="block-size" value="16x16" />
             <Limit name="blocks-per-second" min="1" max="1958400" />
@@ -19,7 +23,7 @@
             <Attribute name="hardware-accelerated" />
         </MediaCodec>
         <MediaCodec name="c2.droidloom.hevc.decoder" type="video/hevc" rank="256">
-            <Limit name="size" min="64x64" max="4096x4096" />
+            <Limit name="size" min="128x128" max="4096x4096" />
             <Limit name="alignment" value="2x2" />
             <Limit name="block-size" value="16x16" />
             <Limit name="blocks-per-second" min="1" max="1958400" />
@@ -30,7 +34,7 @@
             <Attribute name="hardware-accelerated" />
         </MediaCodec>
         <MediaCodec name="c2.droidloom.vp9.decoder" type="video/x-vnd.on2.vp9" rank="256">
-            <Limit name="size" min="64x64" max="4096x4096" />
+            <Limit name="size" min="128x128" max="4096x4096" />
             <Limit name="alignment" value="2x2" />
             <Limit name="block-size" value="16x16" />
             <Limit name="blocks-per-second" min="1" max="1958400" />
@@ -41,7 +45,7 @@
             <Attribute name="hardware-accelerated" />
         </MediaCodec>
         <MediaCodec name="c2.droidloom.av1.decoder" type="video/av01" rank="256">
-            <Limit name="size" min="64x64" max="4096x4096" />
+            <Limit name="size" min="128x128" max="4096x4096" />
             <Limit name="alignment" value="2x2" />
             <Limit name="block-size" value="16x16" />
             <Limit name="blocks-per-second" min="1" max="1958400" />
