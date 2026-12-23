@@ -347,7 +347,7 @@ pub fn execute(action: Action) -> Result<()> {
             fs::write(
                 site.join("index.html"),
                 format!(
-                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux, Ubuntu, Debian, Fedora and NixOS on x86_64, Arch Linux ARM on aarch64.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n{}<p>The pacman, APT and DNF repositories are signed; the installer adds the key for the Droidloom repository only.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/tag/packages\">Packages and source</a></p></html>\n",
+                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux, Ubuntu, Debian, Fedora, openSUSE and NixOS on x86_64, Arch Linux ARM on aarch64.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n{}<p>The pacman, APT and DNF repositories are signed; the installer adds the key for the Droidloom repository only.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/tag/packages\">Packages and source</a></p></html>\n",
                     version.directory(),
                     gapps
                 ),

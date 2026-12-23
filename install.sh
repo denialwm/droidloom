@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install or update Droidloom on Arch Linux (x86_64), Arch Linux ARM (aarch64),
-# Ubuntu, Debian and Fedora (x86_64), Bazzite and other image-based Fedoras included.
+# Ubuntu, Debian, openSUSE and Fedora (x86_64), Bazzite and other
+# image-based Fedoras included.
 set -eu
 
 packages='droidloom-runtime droidloom-image'
@@ -143,6 +144,28 @@ REPO
   fi
 }
 
+zypper_install() {
+  # The signed index carries each package's checksum. zypper finds the packages
+  # through the mirror list.
+  cat > "$repository" <<REPO
+[droidloom]
+name=Droidloom
+mirrorlist=https://denialwm.github.io/droidloom/rpm/x86_64/mirrorlist
+enabled=1
+autorefresh=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+REPO
+  other_install
+  write_key /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+  as_root rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+  as_root install -m 644 "$repository" /etc/zypp/repos.d/droidloom.repo
+  as_root zypper refresh droidloom
+  # shellcheck disable=SC2086 # package names, split on purpose
+  as_root zypper install $packages
+}
+
 next=Run
 if command -v pacman >/dev/null; then
   pacman_install
@@ -154,10 +177,12 @@ elif [ "$machine" != x86_64 ]; then
   exit 1
 elif command -v apt-get >/dev/null; then
   apt_install
+elif grep -qs '^ID_LIKE=.*suse' /etc/os-release; then
+  zypper_install
 elif command -v dnf >/dev/null; then
   dnf_install
 else
-  echo 'Droidloom has packages for Arch Linux, Ubuntu, Debian, Fedora and NixOS.' >&2
+  echo 'Droidloom has packages for Arch Linux, Ubuntu, Debian, Fedora, openSUSE and NixOS.' >&2
   exit 1
 fi
 printf '\nDroidloom is installed. %s droidloomctl start as your ordinary desktop user.\n' "$next"

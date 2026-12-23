@@ -19,8 +19,8 @@ seconds on mobile**.
   All three are ARM64 builds, translated by Teto.</em>
 </p>
 
-Available as an **early preview** for Arch Linux, Ubuntu, Debian, Fedora and NixOS
-on x86_64, and Arch Linux ARM on aarch64. **[Install it](#install-the-preview)** ·
+Available as an **early preview** for Arch Linux, Ubuntu, Debian, Fedora, openSUSE
+and NixOS on x86_64, and Arch Linux ARM on aarch64. **[Install it](#install-the-preview)** ·
 **[Latest release](https://github.com/denialwm/droidloom/releases/latest)**
 
 ## Yes, NVIDIA too.
@@ -164,7 +164,7 @@ Their contracts are in [docs/contracts](docs/contracts).
 Follow the **[step-by-step installation guide](docs/INSTALL.md)**, including
 first-time setup and **[installing APKs](docs/INSTALL.md#5-install-an-apk)**.
 
-On Arch Linux, Ubuntu, Debian, Fedora or Arch Linux ARM ([NixOS has a
+On Arch Linux, Ubuntu, Debian, Fedora, openSUSE or Arch Linux ARM ([NixOS has a
 flake](docs/INSTALL.md#nixos)):
 
 ```console
@@ -178,8 +178,8 @@ droidloomctl start
    and installs Droidloom with Google apps: Play Store, Play services and Google
    Services Framework. Leave out `--gapps` for Droidloom alone. It asks for
    administrator access and keeps your package manager's confirmation; on Arch
-   that is a full system upgrade. The repositories for Arch, Ubuntu, Debian and
-   Fedora are signed with the same key. Updates, Google apps included, arrive
+   that is a full system upgrade. The repositories for Arch, Ubuntu, Debian,
+   Fedora and openSUSE are signed with the same key. Updates, Google apps included, arrive
    with your normal system updates.
 2. Already installed without Google apps? Install the `droidloom-gapps` package.
    They turn on by themselves if Android has never started yet; otherwise

@@ -27,12 +27,17 @@ const DEBIAN_DEPENDS: &str = "libc6 (>= 2.39), libgcc-s1, libgbm1, libdrm2, libw
 libxkbcommon0, libpipewire-0.3-0t64, libvulkan1, pipewire, systemd, polkitd, pkexec, util-linux, \
 e2fsprogs, iproute2, nftables, iptables, adb, kmod, tar, zstd";
 const DEBIAN_RECOMMENDS: &str = "wireplumber, mesa-vulkan-drivers";
-/// libgcc by the library it holds: Fedora's package is `libgcc`, openSUSE's
-/// `libgcc_s1`, and both provide it.
-const FEDORA_REQUIRES: &str = "glibc >= 2.39, libgcc_s.so.1()(64bit), mesa-libgbm, libdrm, \
-libwayland-client, libxkbcommon, pipewire-libs, pipewire, vulkan-loader, systemd, polkit, \
-util-linux, e2fsprogs, iproute, nftables, iptables-nft, android-tools, kmod, tar, zstd";
-const FEDORA_RECOMMENDS: &str = "wireplumber, mesa-vulkan-drivers";
+/// Libraries by their sonames: Fedora and openSUSE name the packages
+/// differently, and rpm provides the sonames on both. pkexec by its path: it is
+/// in Fedora's polkit and a package of its own on openSUSE. Leap 16 has no
+/// iptables-nft; suggested, Fedora still takes it over iptables-legacy.
+const RPM_REQUIRES: &str = "glibc >= 2.39, libgcc_s.so.1()(64bit), libgbm.so.1()(64bit), \
+libdrm.so.2()(64bit), libwayland-client.so.0()(64bit), libxkbcommon.so.0()(64bit), \
+libpipewire-0.3.so.0()(64bit), libvulkan.so.1()(64bit), pipewire, systemd, polkit, \
+/usr/bin/pkexec, util-linux, e2fsprogs, iproute, nftables, (iptables-nft or iptables), \
+android-tools, kmod, tar, zstd";
+const RPM_RECOMMENDS: &str = "wireplumber, mesa-vulkan-drivers";
+const RPM_SUGGESTS: &str = "iptables-nft";
 
 /// What a pacman package says about itself.
 struct Package {
@@ -181,7 +186,7 @@ impl Package {
         let mut scripts = format!("%pre\n{stop}\n");
         if self.runtime() {
             requires.push_str(&format!(
-                "Requires: {FEDORA_REQUIRES}\nRecommends: {FEDORA_RECOMMENDS}\n"
+                "Requires: {RPM_REQUIRES}\nRecommends: {RPM_RECOMMENDS}\nSuggests: {RPM_SUGGESTS}\n"
             ));
             // Files under /usr/share/selinux load only through semodule.
             scripts.push_str(&format!(
@@ -395,7 +400,14 @@ fn index(output: &Path) -> Result<()> {
             "--outputdir",
         ])
         .arg(&fedora)
-        .arg(output))
+        .arg(output))?;
+    // zypper ignores the packages' own address in the index and looks for them
+    // beside it. With this list it goes on to where they are.
+    fs::write(
+        fedora.join("mirrorlist"),
+        format!("https://denialwm.github.io/droidloom/rpm/x86_64/\n{DOWNLOADS}/\n"),
+    )?;
+    Ok(())
 }
 
 /// In the builder: converts every pacman package in `packages`, then writes the
@@ -574,6 +586,20 @@ mod tests {
                 .spec(Path::new("/packages/runtime"))
                 .contains("droidloom-gui")
         );
+    }
+
+    #[test]
+    fn rpm_libraries_are_named_as_fedora_and_opensuse_both_provide_them() {
+        for requirement in RPM_REQUIRES.split(", ") {
+            assert!(
+                !requirement.starts_with("lib") || requirement.ends_with("()(64bit)"),
+                "{requirement} is a package name"
+            );
+        }
+        let runtime =
+            Package::parse(&INFO.replace("droidloom-image", "droidloom-runtime")).unwrap();
+        let spec = runtime.spec(Path::new("/packages/runtime"));
+        assert!(spec.contains("libwayland-client.so.0()(64bit), "));
     }
 
     #[test]

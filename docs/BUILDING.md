@@ -87,7 +87,7 @@ the same name and version with empty images. When they differ, or no record is
 published, the build packs `droidloom-base` with the release's own version. A
 build records its decision in `base.json` beside the packages.
 
-### Ubuntu, Debian, Fedora and NixOS
+### Ubuntu, Debian, Fedora, openSUSE and NixOS
 
 `droidloom-package -- ship distros` turns the finished x86_64 pacman packages into
 `.deb` and `.rpm` packages in `dist/distros/<version>`, with the APT and DNF indexes

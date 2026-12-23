@@ -1,7 +1,7 @@
 # Install Droidloom
 
-This guide covers the preview packages for Arch Linux, Ubuntu, Debian, Fedora and
-NixOS on x86_64, and for Arch Linux ARM on aarch64. They are all in the
+This guide covers the preview packages for Arch Linux, Ubuntu, Debian, Fedora,
+openSUSE and NixOS on x86_64, and for Arch Linux ARM on aarch64. They are all in the
 [packages release](https://github.com/denialwm/droidloom/releases/tag/packages). To
 produce the packages yourself, follow [BUILDING.md](BUILDING.md), then return
 here.
@@ -9,7 +9,7 @@ here.
 ## 1. Check prerequisites
 
 - An x86_64 machine running Arch Linux, Ubuntu 24.04, Debian 13, Fedora 44 or
-  NixOS 26.05 (or newer), or an aarch64 machine running Arch Linux ARM.
+  NixOS 26.05 (or newer) or openSUSE Tumbleweed, or an aarch64 machine running Arch Linux ARM.
 - A Wayland desktop. Ubuntu picks an X11 session on some NVIDIA machines: choose
   the Wayland one from the gear on the login screen.
 - An AMD, Intel or NVIDIA GPU, or on aarch64 a Qualcomm Adreno through the
@@ -71,13 +71,13 @@ Server = https://denialwm.github.io/droidloom/$arch
 CacheServer = https://github.com/denialwm/droidloom/releases/download/packages
 ```
 
-### Ubuntu, Debian and Fedora
+### Ubuntu, Debian, Fedora and openSUSE
 
 The script adds a signed repository and installs `droidloom-runtime` and
-`droidloom-image` from it with APT or DNF. Updates come with `sudo apt upgrade` or
-`sudo dnf upgrade`. Everything below works as on Arch; where a command names
-pacman, use `apt install`, `apt remove`, `dnf install` or `dnf remove` with the same
-package names.
+`droidloom-image` from it with APT, DNF or zypper. Updates come with
+`sudo apt upgrade`, `sudo dnf upgrade` or `sudo zypper dup`. Everything below works
+as on Arch; where a command names pacman, use `install` or `remove` of `apt`, `dnf`
+or `zypper` with the same package names.
 
 To add the repository by hand instead, first check that the key's fingerprint is
 `AE41 08FA 5E91 E26B E0EE 331E 0F5B 3AD1 6E02 3091`:
@@ -116,6 +116,24 @@ repo_gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
 END
 sudo dnf install droidloom-runtime droidloom-image
+```
+
+On openSUSE, where zypper finds the packages through the mirror list:
+
+```console
+sudo install -D -m 644 denial-repo-key.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+sudo rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+sudo tee /etc/zypp/repos.d/droidloom.repo <<'END'
+[droidloom]
+name=Droidloom
+mirrorlist=https://denialwm.github.io/droidloom/rpm/x86_64/mirrorlist
+enabled=1
+autorefresh=1
+gpgcheck=0
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-droidloom
+END
+sudo zypper install droidloom-runtime droidloom-image
 ```
 
 Add `droidloom-gapps` to the last command for Google apps.
