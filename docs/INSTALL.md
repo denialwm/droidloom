@@ -195,6 +195,18 @@ taking its space until you delete it.
 
 `droidloom-base` comes with them as a dependency.
 
+When the Play Store says the device is not certified, register this Android
+with Google:
+
+```console
+droidloomctl google-id
+```
+
+It prints the ID Google asks for, the page to register it on and what to do
+after. Google assigns the ID once Play services has reached it: if there is none
+yet, the command says so. Droidloom has to be running. The ID belongs to your
+Android, so leave it out of screenshots and bug reports.
+
 For locally built packages, put one matching set in a directory and run:
 
 ```console

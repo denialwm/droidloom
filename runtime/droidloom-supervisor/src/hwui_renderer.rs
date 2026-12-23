@@ -69,7 +69,7 @@ fn vulkan(renderer: &str, probed: &str) -> bool {
     }
 }
 
-fn in_cell(pid: u32, command: &[&str]) -> Result<String, ControlError> {
+pub(super) fn in_cell(pid: u32, command: &[&str]) -> Result<String, ControlError> {
     let mut nsenter = droidloom_cpu_placement::command("timeout");
     nsenter
         .args(["--kill-after=1s", "10s", "nsenter", "--target"])

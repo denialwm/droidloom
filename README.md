@@ -207,6 +207,7 @@ droidloomctl dpi 160
 droidloomctl renderer opengl            # automatic, opengl or vulkan
 droidloomctl logs com.whatsapp -n 500
 droidloomctl crashes
+droidloomctl google-id                  # when the Play Store says "not certified"
 droidloomctl backup ~/android-backup.tar.zst
 droidloomctl stop
 ```

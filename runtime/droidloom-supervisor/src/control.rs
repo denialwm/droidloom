@@ -73,6 +73,8 @@ mod cpu_floor;
 #[path = "games_driver.rs"]
 mod games_driver;
 
+#[path = "google_registration.rs"]
+mod google_registration;
 #[path = "hwui_renderer.rs"]
 mod hwui_renderer;
 
@@ -285,6 +287,8 @@ pub enum ControlRequest {
         /// The choice.
         renderer: HwuiRenderer,
     },
+    /// Read the ID Google registers this Android by.
+    GoogleId,
 }
 
 /// An OpenGL driver for Android apps.
@@ -532,6 +536,9 @@ pub struct ControlResponse {
     /// How apps draw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<RendererState>,
+    /// The ID Google registers this Android by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google_id: Option<String>,
 }
 
 impl ControlResponse {
@@ -557,6 +564,7 @@ impl ControlResponse {
             display: None,
             games_driver: None,
             renderer: None,
+            google_id: None,
         }
     }
 }
@@ -750,6 +758,7 @@ impl Daemon {
             ControlRequest::SetGamesDriver { driver } => self.set_games_driver(peer_uid, driver),
             ControlRequest::Renderer => self.renderer(peer_uid),
             ControlRequest::SetRenderer { renderer } => self.set_renderer(peer_uid, renderer),
+            ControlRequest::GoogleId => self.google_id(peer_uid),
             ControlRequest::Stats => self.stats(peer_uid),
             ControlRequest::CpuFloor {
                 package,
@@ -1050,6 +1059,7 @@ impl Daemon {
             display: None,
             games_driver: None,
             renderer: None,
+            google_id: None,
         })
     }
 
@@ -1088,6 +1098,7 @@ impl Daemon {
             display: None,
             games_driver: None,
             renderer: None,
+            google_id: None,
         })
     }
 
@@ -1165,6 +1176,7 @@ impl Daemon {
             display: None,
             games_driver: None,
             renderer: None,
+            google_id: None,
         })
     }
 
@@ -1515,6 +1527,7 @@ impl Daemon {
             display: None,
             games_driver: None,
             renderer: None,
+            google_id: None,
         })
     }
 
@@ -1570,6 +1583,14 @@ impl Daemon {
         let (choice, vulkan) = hwui_renderer::read(active.ready_init(&self.progress)?)?;
         let mut response = self.success(renderer_message(choice, vulkan, "draw"));
         response.renderer = Some(RendererState { choice, vulkan });
+        Ok(response)
+    }
+
+    fn google_id(&self, peer_uid: u32) -> Result<ControlResponse, ControlError> {
+        let active = self.require_active_cell(peer_uid, None)?;
+        let id = google_registration::id(active.ready_init(&self.progress)?)?;
+        let mut response = self.success(format!("Google registration ID: {id}"));
+        response.google_id = Some(id);
         Ok(response)
     }
 
@@ -2635,6 +2656,7 @@ mod tests {
                         display: None,
                         games_driver: None,
                         renderer: None,
+                        google_id: None,
                     },
                 )
                 .unwrap();

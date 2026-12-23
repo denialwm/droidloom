@@ -186,6 +186,9 @@ enum Command {
         /// automatic, opengl or vulkan.
         choice: Option<Renderer>,
     },
+    /// Print the ID to register this Android with Google by, when the Play
+    /// Store says the device is not certified, and how to do it.
+    GoogleId,
     /// Persist how size-less initial Wayland configures are resolved.
     WindowMode {
         /// Mobile work-area or fixed windowed policy.
@@ -219,6 +222,17 @@ enum WindowMode {
     /// Use an explicit logical size, constrained by XDG bounds.
     Windowed,
 }
+
+/// The steps that worked for people whose Play Store refused the device.
+const GOOGLE_REGISTRATION: &str = "
+If the Play Store says the device is not certified:
+1. Register the ID at https://www.google.com/android/uncertified
+   Google can take from a few minutes to a few hours to accept it.
+2. In Android's Settings, under Apps, clear the storage of Google Play Store and
+   Google Play services.
+3. Run droidloomctl restart and open the Play Store.
+4. If it still refuses, run this command again. If the ID changed, register the
+   new one.";
 
 fn main() {
     if let Err(error) = run() {
@@ -373,6 +387,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
             Command::Applications { user } => ControlRequest::ListApplications { user },
             Command::Dpi { dpi, spec } => ControlRequest::SetDpi { spec, dpi },
+            Command::GoogleId => ControlRequest::GoogleId,
             Command::Renderer { choice: None } => ControlRequest::Renderer,
             Command::Renderer {
                 choice: Some(choice),
@@ -476,6 +491,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         } else {
             println!("{}", response.message);
+        }
+        if response.google_id.is_some() {
+            println!("{GOOGLE_REGISTRATION}");
         }
         if let Some(launch) = &response.launch
             && !launch.is_empty()
