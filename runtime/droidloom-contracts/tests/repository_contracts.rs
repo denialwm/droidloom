@@ -530,6 +530,22 @@ fn android_task_displays_are_permanently_own_content_displays() {
 }
 
 #[test]
+fn the_default_webview_is_the_one_the_image_carries() {
+    let providers = fs::read_to_string(repository_root().join(
+        "android/device/droidloom_arm64/framework-display-overlay/res/xml/config_webview_packages.xml",
+    ))
+    .expect("read Droidloom WebView providers");
+    // Android takes the first available provider as its only default and never
+    // falls back to the next, so it must be a package every image has.
+    let default = providers
+        .split("<webviewprovider ")
+        .skip(1)
+        .find(|provider| provider.contains("availableByDefault=\"true\""))
+        .expect("a WebView provider available by default");
+    assert!(default.contains("packageName=\"com.android.webview\""));
+}
+
+#[test]
 fn private_host_protocol_has_the_v1_contract() {
     let specification =
         fs::read_to_string(repository_root().join("protocol/droidloom-host-v1.md")).unwrap();
