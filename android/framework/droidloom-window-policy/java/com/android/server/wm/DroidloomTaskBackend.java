@@ -17,15 +17,21 @@ import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Binder;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.SystemProperties;
 import android.os.SystemClock;
+import android.util.AtomicFile;
 import android.util.Slog;
 import android.view.SurfaceControl;
 import android.view.WindowInsets;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
@@ -54,6 +60,10 @@ final class DroidloomTaskBackend {
     // The density the host last gave a window, which the next one most
     // likely gets too; 0 is the display's own.
     private int mNewTaskDensity;
+    // The size the host last gave a window, for tasks Android has no size for;
+    // null until the first one ever. Kept across restarts.
+    private Rect mNewTaskBounds = readNewTaskBounds();
+    private final Runnable mWriteNewTaskBounds = this::writeNewTaskBounds;
     // Tasks with a shown FLAG_KEEP_SCREEN_ON window, as of the last surface placement.
     private final IdentityHashMap<Task, Boolean> mKeepScreenOn = new IdentityHashMap<>();
     private final IdentityHashMap<Task, Boolean> mPlacedKeepScreenOn = new IdentityHashMap<>();
@@ -196,21 +206,75 @@ final class DroidloomTaskBackend {
      * as when its app is opened while it runs, and would give it the bounds
      * the app's manifest asks for. The host's window does not follow, so a
      * task the host has sized keeps those bounds.
+     *
+     * An app opened for the first time has none yet. It starts at the size the
+     * host last gave a window: many games choose what they draw at from the
+     * size they start with and keep it, so one that starts at Android's small
+     * default is stretched once its window's size arrives. The size a launch
+     * asks for and the one Android saved for the app go first.
      */
     private int hostBounds(Task task, ActivityInfo.WindowLayout layout, ActivityRecord activity,
             ActivityRecord source, ActivityOptions options, ActivityStarter.Request request,
             int phase, LaunchParamsController.LaunchParams current,
             LaunchParamsController.LaunchParams out) {
-        final Rect bounds = task == null
-                || phase != LaunchParamsController.LaunchParamsModifier.PHASE_BOUNDS
-                ? null : mHostBounds.get(task);
-        if (bounds == null) return LaunchParamsController.LaunchParamsModifier.RESULT_SKIP;
+        if (phase != LaunchParamsController.LaunchParamsModifier.PHASE_BOUNDS) {
+            return LaunchParamsController.LaunchParamsModifier.RESULT_SKIP;
+        }
+        final Rect bounds = task == null ? null : mHostBounds.get(task);
+        if (bounds == null) {
+            final boolean application = task != null ? task.isActivityTypeStandardOrUndefined()
+                    : activity != null && activity.isActivityTypeStandardOrUndefined();
+            if (mNewTaskBounds == null || !application || !current.mBounds.isEmpty()) {
+                return LaunchParamsController.LaunchParamsModifier.RESULT_SKIP;
+            }
+            out.set(current);
+            out.mBounds.set(mNewTaskBounds);
+            // Android fits a size without its display inside that display's margins.
+            if (out.mPreferredTaskDisplayArea == null) {
+                out.mPreferredTaskDisplayArea =
+                        mService.mRootWindowContainer.getDefaultTaskDisplayArea();
+            }
+            return LaunchParamsController.LaunchParamsModifier.RESULT_CONTINUE;
+        }
         out.set(current);
         out.mBounds.set(bounds);
         out.mBoundsSet = true;
         out.mWindowingMode = task.getWindowingMode();
         out.mPreferredTaskDisplayArea = task.getDisplayArea();
         return LaunchParamsController.LaunchParamsModifier.RESULT_DONE;
+    }
+
+    private static AtomicFile newTaskBoundsFile() {
+        return new AtomicFile(new File(Environment.getDataSystemDirectory(),
+                "droidloom-window-size"));
+    }
+
+    private static Rect readNewTaskBounds() {
+        try {
+            final String[] size = new String(newTaskBoundsFile().readFully(),
+                    StandardCharsets.US_ASCII).trim().split("x");
+            final Rect bounds = new Rect(0, 0, Integer.parseInt(size[0]),
+                    Integer.parseInt(size[1]));
+            return bounds.isEmpty() || bounds.right > 16384 || bounds.bottom > 16384
+                    ? null : bounds;
+        } catch (IOException | RuntimeException error) {
+            return null; // none written yet, or not one of ours
+        }
+    }
+
+    private void writeNewTaskBounds() {
+        final Rect bounds;
+        synchronized (mService.mGlobalLock) { bounds = mNewTaskBounds; }
+        final AtomicFile file = newTaskBoundsFile();
+        FileOutputStream out = null;
+        try {
+            out = file.startWrite();
+            out.write((bounds.width() + "x" + bounds.height()).getBytes(StandardCharsets.US_ASCII));
+            file.finishWrite(out);
+        } catch (IOException error) {
+            file.failWrite(out);
+            Slog.w(TAG, "Could not keep the host's window size", error);
+        }
     }
 
     // Notification hooks may run under WMS locks: only enqueue/coalesce here.
@@ -388,6 +452,12 @@ final class DroidloomTaskBackend {
                             || command[6] <= 0 || command[6] > 16384) return;
                     final Rect bounds = new Rect(0, 0, (int) command[5], (int) command[6]);
                     final Rect asked = mHostBounds.put(task, bounds);
+                    if (!bounds.equals(mNewTaskBounds)) {
+                        mNewTaskBounds = bounds;
+                        // Once a window being resized has settled.
+                        mWorker.removeCallbacks(mWriteNewTaskBounds);
+                        mWorker.postDelayed(mWriteNewTaskBounds, 2000);
+                    }
                     // A resize waits for running transitions. A task that still
                     // has these bounds may leave them for the size asked before.
                     if (task.getBounds().equals(bounds)
