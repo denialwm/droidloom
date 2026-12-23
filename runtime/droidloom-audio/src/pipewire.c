@@ -160,12 +160,15 @@ int dl_pw_open(uint32_t direction, uint32_t rate, uint32_t channels, uint32_t by
     p->state = PW_STREAM_STATE_UNCONNECTED;
     p->loop = pw_thread_loop_new("droidloom-audio", NULL);
     if (!p->loop) { dl_pw_destroy(p); return -ENOMEM; }
+    // Some phones cannot refill their speaker every 256 frames: the sound breaks
+    // up. The graph still runs shorter where another stream or the host asks.
+    // Capture asks the same, as the shortest request sets the pace for both.
     struct pw_properties *props = pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, direction == 1 ? "Playback" : "Capture",
         PW_KEY_MEDIA_ROLE, "Music", PW_KEY_NODE_NAME, name,
         PW_KEY_NODE_DESCRIPTION, "Droidloom Android audio",
         "adapter.auto-port-config", "{ mode = dsp }",
-        PW_KEY_NODE_LATENCY, "256/48000", PW_KEY_NODE_PAUSE_ON_IDLE, "true", NULL);
+        PW_KEY_NODE_LATENCY, "512/48000", PW_KEY_NODE_PAUSE_ON_IDLE, "true", NULL);
     // Playback must keep its clock when the host has no output device. Let
     // PipeWire schedule it on the dummy driver until a real sink is linked;
     // dl_pw_control() releases that clock while Android pauses or stands by.

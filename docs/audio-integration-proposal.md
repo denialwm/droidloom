@@ -81,7 +81,8 @@ does not expand those bursts back to its default 20 ms mixer period. Capture
 retains its 1024-frame bursts and 20 ms hint. Playback allocations have capacity
 for 8192 frames to accommodate coarser host graph periods; capacity does not
 set the valid sample count or bypass playback backpressure. No global host
-quantum is changed.
+quantum is changed. Both streams ask PipeWire for 512 frames (10.7 ms): some
+phones, such as the OnePlus 6T, cannot refill their speaker every 256.
 
 `android/audio/0001-host-buffered-playback.patch` updates AudioSystem's minimum
 playback-buffer calculation in `libaudiobase.so`. On `ro.hardware=droidloom`,
