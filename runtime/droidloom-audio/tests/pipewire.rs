@@ -704,6 +704,90 @@ fn tagged_pcm_round_trip(pipewire: PipeWire, burst: u32) {
     assert!(capture_worker.join().unwrap().is_err());
 }
 
+/// Plays silence, then returns how many written frames the position leaves
+/// unheard: the smallest of the last readings, as they swing by a graph period.
+fn unheard_after_playing(playback: &mut Client, written: &mut u64, bursts: u32) -> u64 {
+    let mut unheard = u64::MAX;
+    for burst in 0..bursts {
+        let region = playback.acquire(256).unwrap();
+        // SAFETY: the playback credit exclusively owns these sample bytes.
+        unsafe {
+            std::slice::from_raw_parts_mut(region.pointer, region.frames as usize * 2).fill(0);
+        }
+        playback.submit(region.frames).unwrap();
+        *written += u64::from(region.frames);
+        let position = playback.position().unwrap();
+        assert!(position.frames <= *written);
+        if burst >= bursts / 2 {
+            unheard = unheard.min(*written - position.frames);
+        }
+    }
+    unheard
+}
+
+/// Android's mixer counts every frame it ever wrote, across standby. Frames
+/// thrown away must count as passed, or video falls behind the sound for good.
+#[test]
+fn thrown_away_frames_do_not_delay_the_position() {
+    for quantum in [256, 512] {
+        let pipewire = PipeWire::with_quantum(1, quantum);
+        let (mut playback, worker) = pipewire.connect_with_frames(
+            &pipewire.directory.path().join("standby.sock"),
+            Direction::Playback,
+            8192,
+        );
+        pipewire.link(&playback.node_name(), true);
+        let mut written = 0;
+        let mut unheard = Vec::new();
+        for _ in 0..6 {
+            playback.control(START).unwrap();
+            unheard.push(unheard_after_playing(&mut playback, &mut written, 60));
+            playback.control(PAUSE).unwrap();
+            playback.control(FLUSH).unwrap();
+            playback.control(STANDBY).unwrap();
+        }
+        eprintln!("quantum {quantum}: unheard {unheard:?}");
+        assert!(
+            unheard
+                .iter()
+                .all(|&frames| frames <= unheard[0] + u64::from(quantum)),
+            "the delay grows with every standby at {quantum}: {unheard:?}"
+        );
+        drop(playback);
+        let _ = worker.join().unwrap();
+    }
+}
+
+#[test]
+fn changing_the_graph_period_does_not_delay_the_position() {
+    let pipewire = PipeWire::new();
+    let (mut playback, worker) = pipewire.connect_with_frames(
+        &pipewire.directory.path().join("period.sock"),
+        Direction::Playback,
+        8192,
+    );
+    pipewire.link(&playback.node_name(), true);
+    playback.control(START).unwrap();
+    let mut written = 0;
+    let mut unheard = Vec::new();
+    for quantum in ["256", "512", "256", "512", "256", "512", "256"] {
+        let result = pipewire
+            .command("pw-metadata")
+            .args(["-n", "settings", "0", "clock.force-quantum", quantum])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        unheard.push(unheard_after_playing(&mut playback, &mut written, 120));
+    }
+    eprintln!("unheard {unheard:?}, {:?}", playback.position().unwrap());
+    assert!(
+        unheard.iter().all(|&frames| frames <= unheard[0] + 3 * 512),
+        "the delay grows with every change: {unheard:?}"
+    );
+    drop(playback);
+    let _ = worker.join().unwrap();
+}
+
 #[test]
 fn capture_is_rejected_before_allocating_or_connecting_pipewire() {
     let directory = tempfile::tempdir().unwrap();
