@@ -78,6 +78,25 @@ final class DroidloomTaskBackend {
     private final Runnable mReconcile = this::reconcile;
     private final Runnable mHealth = this::checkConnection;
 
+    private static final IBinder[] NO_PANES = {};
+
+    /**
+     * Input tokens of the activities Android lays out beside the task's top one
+     * (activity embedding), such as a chat list beside its chat. Input for the
+     * task reaches whichever of them it lands on.
+     */
+    private static IBinder[] otherPanes(Task task, ActivityRecord top) {
+        if (!top.isEmbedded()) return NO_PANES;
+        final ArrayList<IBinder> panes = new ArrayList<>();
+        task.forAllLeafTaskFragments(fragment -> {
+            final ActivityRecord record = fragment.getTopNonFinishingActivity();
+            if (record != null && record != top && !record.isNoDisplay()) {
+                panes.add(record.getInputApplicationHandle(false).token);
+            }
+        }, true /* traverseTopToBottom */);
+        return panes.toArray(NO_PANES);
+    }
+
     private static final class Snapshot {
         final Task token;
         final int id, user, display, parent;
@@ -86,6 +105,7 @@ final class DroidloomTaskBackend {
         final boolean ready, focused, hostFocused, keepScreenOn, fullscreen;
         final Rect bounds;
         final IBinder inputToken;
+        final IBinder[] otherPanes;
         Snapshot(Task task, long incarnation, boolean hostFocused, boolean keepScreenOn,
                 Task createdOver, int lastParent, String lastOwner) {
             token = task; id = task.mTaskId; user = task.mUserId;
@@ -114,6 +134,7 @@ final class DroidloomTaskBackend {
             inputToken = top == null || top.isNoDisplay() || widgetSetupTop || owner == null
                     || bounds.isEmpty() ? null
                     : top.getInputApplicationHandle(false).token;
+            otherPanes = inputToken == null ? NO_PANES : otherPanes(task, top);
             ready = task.isVisibleRequested() && top != null && !top.isNoDisplay()
                     && !widgetSetupTop && owner != null;
             focused = task.isFocused();
@@ -143,11 +164,12 @@ final class DroidloomTaskBackend {
         }
         boolean sameInput(Snapshot other) {
             return other != null && incarnation == other.incarnation && display == other.display
-                    && inputToken == other.inputToken && bounds.equals(other.bounds);
+                    && inputToken == other.inputToken && bounds.equals(other.bounds)
+                    && Arrays.equals(otherPanes, other.otherPanes);
         }
         boolean publishInput() {
             return inputToken != null && DroidloomInputNative.publish(
-                    id, incarnation, display, bounds, inputToken);
+                    id, incarnation, display, bounds, inputToken, otherPanes);
         }
     }
 

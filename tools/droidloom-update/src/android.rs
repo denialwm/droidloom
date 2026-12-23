@@ -454,6 +454,10 @@ const PATCHES: &[(&str, &str)] = &[
     ),
     (
         "frameworks/native",
+        "android/inputflinger/0008-droidloom-side-by-side-activities.patch",
+    ),
+    (
+        "frameworks/native",
         "android/aosp-patches/0023-egl-multifile-cache-value-size.patch",
     ),
     (

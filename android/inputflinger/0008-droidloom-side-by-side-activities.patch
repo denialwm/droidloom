@@ -1,0 +1,354 @@
+diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
+--- a/services/inputflinger/InputManager.cpp
++++ b/services/inputflinger/InputManager.cpp
+@@ -303,7 +303,8 @@ status_t InputManager::onTransact(uint32_t code, const Parcel& data, Parcel* rep
+             dispatcher->injectInputEventToApplication(
+                     event.get(), std::nullopt, android::os::InputEventInjectionSync::NONE,
+                     std::chrono::milliseconds(30'000), POLICY_FLAG_DISABLE_KEY_REPEAT,
+-                    targetApplicationToken);
++                    std::make_shared<const inputdispatcher::ApplicationTarget>(
++                            inputdispatcher::ApplicationTarget{targetApplicationToken, {}}));
+     status = reply->writeNoException();
+     return status == OK
+             ? reply->writeBool(result == android::os::InputEventInjectionResult::SUCCEEDED)
+diff --git a/services/inputflinger/dispatcher/InjectionState.cpp b/services/inputflinger/dispatcher/InjectionState.cpp
+--- a/services/inputflinger/dispatcher/InjectionState.cpp
++++ b/services/inputflinger/dispatcher/InjectionState.cpp
+@@ -21,9 +21,10 @@
+ namespace android::inputdispatcher {
+ 
+ InjectionState::InjectionState(const std::optional<gui::Uid>& targetUid,
+-                               const sp<IBinder>& targetApplicationToken, bool isAsync)
++                               const std::shared_ptr<const ApplicationTarget>& targetApplication,
++                               bool isAsync)
+       : targetUid(targetUid),
+-        targetApplicationToken(targetApplicationToken),
++        targetApplication(targetApplication),
+         injectionIsAsync(isAsync),
+         injectionResult(android::os::InputEventInjectionResult::PENDING),
+         pendingForegroundDispatches(0) {}
+diff --git a/services/inputflinger/dispatcher/InjectionState.h b/services/inputflinger/dispatcher/InjectionState.h
+--- a/services/inputflinger/dispatcher/InjectionState.h
++++ b/services/inputflinger/dispatcher/InjectionState.h
+@@ -17,21 +17,42 @@
+ #pragma once
+ 
+ #include <stdint.h>
++
++#include <algorithm>
++#include <memory>
++#include <vector>
++
+ #include "InputDispatcherInterface.h"
+ 
+ namespace android {
+ 
+ namespace inputdispatcher {
+ 
++/**
++ * The Droidloom task an event is injected for. Android may show several of a
++ * task's activities side by side (activity embedding); each has its own token.
++ */
++struct ApplicationTarget {
++    const sp<IBinder> token;                   // the task's topmost activity
++    const std::vector<sp<IBinder>> otherPanes; // usually empty
++
++    bool contains(const sp<IBinder>& applicationToken) const {
++        return applicationToken == token ||
++                std::find(otherPanes.begin(), otherPanes.end(), applicationToken) !=
++                otherPanes.end();
++    }
++};
++
+ struct InjectionState {
+     const std::optional<gui::Uid> targetUid;
+-    const sp<IBinder> targetApplicationToken;
++    const std::shared_ptr<const ApplicationTarget> targetApplication;
+     const bool injectionIsAsync; // set to true if injection is not waiting for the result
+     android::os::InputEventInjectionResult injectionResult; // initially PENDING
+     int32_t pendingForegroundDispatches; // the number of foreground dispatches in progress
+ 
+     explicit InjectionState(const std::optional<gui::Uid>& targetUid,
+-                            const sp<IBinder>& targetApplicationToken, bool isAsync);
++                            const std::shared_ptr<const ApplicationTarget>& targetApplication,
++                            bool isAsync);
+ };
+ 
+ } // namespace inputdispatcher
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -613,15 +613,15 @@ std::optional<std::string> verifyTargetedInjection(const sp<WindowInfoHandle>& w
+                                                    const EventEntry& entry) {
+     if (entry.injectionState == nullptr ||
+         (!entry.injectionState->targetUid &&
+-         entry.injectionState->targetApplicationToken == nullptr)) {
++         entry.injectionState->targetApplication == nullptr)) {
+         // The event was not injected, or the injected event does not target a window.
+         return {};
+     }
+     if (window == nullptr) {
+         return "No valid window target for targeted injection.";
+     }
+-    if (entry.injectionState->targetApplicationToken != nullptr &&
+-        window->getApplicationToken() != entry.injectionState->targetApplicationToken) {
++    if (entry.injectionState->targetApplication != nullptr &&
++        !entry.injectionState->targetApplication->contains(window->getApplicationToken())) {
+         return StringPrintf("Injected event targeted at an application token would be dispatched "
+                             "to window '%s' belonging to another application token.",
+                             window->getName().c_str());
+@@ -1522,15 +1522,15 @@ void InputDispatcher::addRecentEventLocked(std::shared_ptr<const EventEntry> ent
+ sp<WindowInfoHandle> InputDispatcher::DispatcherWindowInfo::findTouchedWindowAt(
+         ui::LogicalDisplayId displayId, float x, float y, bool isStylus,
+         const sp<android::gui::WindowInfoHandle> ignoreWindow,
+-        const sp<IBinder>& targetApplicationToken) const {
++        const std::shared_ptr<const ApplicationTarget>& targetApplication) const {
+     // Traverse windows from front to back to find touched window.
+     const auto& windowHandles = getWindowHandlesForDisplay(displayId);
+     for (const sp<WindowInfoHandle>& windowHandle : windowHandles) {
+         if (ignoreWindow && haveSameToken(windowHandle, ignoreWindow)) {
+             continue;
+         }
+-        if (targetApplicationToken != nullptr &&
+-            windowHandle->getApplicationToken() != targetApplicationToken) {
++        if (targetApplication != nullptr &&
++            !targetApplication->contains(windowHandle->getApplicationToken())) {
+             continue;
+         }
+ 
+@@ -1543,10 +1543,10 @@ sp<WindowInfoHandle> InputDispatcher::DispatcherWindowInfo::findTouchedWindowAt(
+ }
+ 
+ sp<WindowInfoHandle> InputDispatcher::DispatcherWindowInfo::findWindowByApplicationToken(
+-        ui::LogicalDisplayId displayId, const sp<IBinder>& targetApplicationToken) const {
++        ui::LogicalDisplayId displayId, const sp<IBinder>& applicationToken) const {
+     for (const sp<WindowInfoHandle>& windowHandle : getWindowHandlesForDisplay(displayId)) {
+         const WindowInfo& info = *windowHandle->getInfo();
+-        if (windowHandle->getApplicationToken() == targetApplicationToken && !info.isSpy() &&
++        if (windowHandle->getApplicationToken() == applicationToken && !info.isSpy() &&
+             !info.inputConfig.test(WindowInfo::InputConfig::NOT_VISIBLE) &&
+             !info.inputConfig.test(WindowInfo::InputConfig::NOT_FOCUSABLE) &&
+             !info.inputConfig.test(WindowInfo::InputConfig::NO_INPUT_CHANNEL)) {
+@@ -2469,28 +2469,43 @@ Result<sp<WindowInfoHandle>, InputEventInjectionResult>
+ InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventEntry& entry,
+                                                nsecs_t& nextWakeupTime) {
+     ui::LogicalDisplayId displayId = getTargetDisplayId(entry);
+-    sp<IBinder> targetApplicationToken = entry.injectionState != nullptr
+-            ? entry.injectionState->targetApplicationToken
++    std::shared_ptr<const ApplicationTarget> targetApplication = entry.injectionState != nullptr
++            ? entry.injectionState->targetApplication
+             : nullptr;
+     if (isHostControllerEventLocked(entry)) {
+-        if (mHostControllerToken == nullptr) {
++        if (mHostControllerTarget == nullptr) {
+             return injectionError(InputEventInjectionResult::FAILED); // No Android window has it.
+         }
+         mHostControllerDevices.insert(entry.type == EventEntry::Type::KEY
+                                               ? static_cast<const KeyEntry&>(entry).deviceId
+                                               : static_cast<const MotionEntry&>(entry).deviceId);
+-        targetApplicationToken = mHostControllerToken;
++        targetApplication = mHostControllerTarget;
+         displayId = mHostControllerDisplay;
+     }
+-    sp<WindowInfoHandle> focusedWindowHandle = targetApplicationToken != nullptr
+-            ? mWindowInfos.findWindowByApplicationToken(displayId, targetApplicationToken)
+-            : getFocusedWindowHandleLocked(displayId);
++    sp<WindowInfoHandle> focusedWindowHandle;
++    if (targetApplication == nullptr) {
++        focusedWindowHandle = getFocusedWindowHandleLocked(displayId);
++    } else {
++        // Of activities shown side by side, keys go to the one Android focuses,
++        // which a touch on it has moved the focus to.
++        if (!targetApplication->otherPanes.empty()) {
++            focusedWindowHandle = getFocusedWindowHandleLocked(displayId);
++            if (focusedWindowHandle != nullptr &&
++                !targetApplication->contains(focusedWindowHandle->getApplicationToken())) {
++                focusedWindowHandle = nullptr;
++            }
++        }
++        if (focusedWindowHandle == nullptr) {
++            focusedWindowHandle =
++                    mWindowInfos.findWindowByApplicationToken(displayId, targetApplication->token);
++        }
++    }
+     std::shared_ptr<InputApplicationHandle> focusedApplicationHandle =
+-            targetApplicationToken != nullptr
++            targetApplication != nullptr
+             ? nullptr
+             : getValueByKey(mFocusedApplicationHandlesByDisplay, displayId);
+ 
+-    if (targetApplicationToken != nullptr && focusedWindowHandle == nullptr) {
++    if (targetApplication != nullptr && focusedWindowHandle == nullptr) {
+         ALOGW("Dropping targeted %s event because its application has no input window on "
+               "display %s.",
+               entry.injectionState != nullptr ? "injected" : "host controller",
+@@ -2572,7 +2587,7 @@ InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventE
+     // often anticipate pending UI changes when typing on a keyboard.
+     // To obtain this behavior, we must serialize key events with respect to all
+     // prior input events.
+-    if (entry.type == EventEntry::Type::KEY && targetApplicationToken == nullptr) {
++    if (entry.type == EventEntry::Type::KEY && targetApplication == nullptr) {
+         if (shouldWaitToSendKeyLocked(currentTime, focusedWindowHandle->getName().c_str())) {
+             nextWakeupTime = std::min(nextWakeupTime, *mKeyIsWaitingForEventsTimeout);
+             return injectionError(InputEventInjectionResult::PENDING);
+@@ -2644,14 +2659,15 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+         // Outside targets should be added upon first dispatched DOWN event. That means, this should
+         // be a pointer that would generate ACTION_DOWN, *and* touch should not already be down.
+         const bool isStylus = isPointerFromStylus(entry, pointerIndex);
+-        const sp<IBinder> targetApplicationToken = entry.injectionState != nullptr
+-                ? entry.injectionState->targetApplicationToken
++        const std::shared_ptr<const ApplicationTarget> targetApplication =
++                entry.injectionState != nullptr
++                ? entry.injectionState->targetApplication
+                 : nullptr;
+         sp<WindowInfoHandle> newTouchedWindowHandle =
+                 mWindowInfos.findTouchedWindowAt(displayId, x, y, isStylus,
+-                                                 /*ignoreWindow=*/nullptr, targetApplicationToken);
++                                                 /*ignoreWindow=*/nullptr, targetApplication);
+ 
+-        if (isDown && targetApplicationToken == nullptr) {
++        if (isDown && targetApplication == nullptr) {
+             targets += findOutsideTargets(displayId, newTouchedWindowHandle, pointer.id, dump);
+         }
+         LOG_IF(INFO, newTouchedWindowHandle == nullptr)
+@@ -2683,7 +2699,7 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+         }
+ 
+         std::vector<sp<WindowInfoHandle>> newTouchedWindows;
+-        if (targetApplicationToken == nullptr) {
++        if (targetApplication == nullptr) {
+             newTouchedWindows = findTouchedSpyWindowsAt(displayId, x, y, isStylus, entry.deviceId,
+                                                         mWindowInfos);
+         }
+@@ -2738,7 +2754,7 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+                 // SCROLL because the wallpaper engine only supports touch events.  We would need to
+                 // add a mechanism similar to View.onGenericMotionEvent to enable wallpapers to
+                 // handle these events.
+-                if (targetApplicationToken == nullptr && isDownOrPointerDown &&
++                if (targetApplication == nullptr && isDownOrPointerDown &&
+                     targetFlags.test(InputTarget::Flags::FOREGROUND) &&
+                     windowHandle->getInfo()->inputConfig.test(
+                             gui::WindowInfo::InputConfig::DUPLICATE_TOUCH_TO_WALLPAPER)) {
+@@ -2812,13 +2828,14 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+             sp<WindowInfoHandle> oldTouchedWindowHandle =
+                     tempTouchState.getFirstForegroundWindowHandle(entry.deviceId);
+             LOG_ALWAYS_FATAL_IF(oldTouchedWindowHandle == nullptr);
+-            const sp<IBinder> targetApplicationToken = entry.injectionState != nullptr
+-                    ? entry.injectionState->targetApplicationToken
++            const std::shared_ptr<const ApplicationTarget> targetApplication =
++                    entry.injectionState != nullptr
++                    ? entry.injectionState->targetApplication
+                     : nullptr;
+             sp<WindowInfoHandle> newTouchedWindowHandle =
+                     mWindowInfos.findTouchedWindowAt(displayId, x, y, isStylus,
+                                                      /*ignoreWindow=*/nullptr,
+-                                                     targetApplicationToken);
++                                                     targetApplication);
+ 
+             // Verify targeted injection.
+             if (const auto err = verifyTargetedInjection(newTouchedWindowHandle, entry); err) {
+@@ -5020,7 +5037,7 @@ InputEventInjectionResult InputDispatcher::injectInputEvent(const InputEvent* ev
+ InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
+         const InputEvent* event, std::optional<gui::Uid> targetUid,
+         InputEventInjectionSync syncMode, std::chrono::milliseconds timeout, uint32_t policyFlags,
+-        const sp<IBinder>& targetApplicationToken) {
++        const std::shared_ptr<const ApplicationTarget>& targetApplication) {
+     Result<void> eventValidation = validateInputEvent(*event);
+     if (!eventValidation.ok()) {
+         LOG(INFO) << "Injection failed: invalid event: " << eventValidation.error();
+@@ -5048,20 +5065,20 @@ InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
+     // A Droidloom key names the host keyboard it was typed on. Apps read its
+     // characters from that device's selected layout; the virtual keyboard's
+     // would type US symbols on an AZERTY or QWERTZ host.
+-    if (targetApplicationToken != nullptr && event->getType() == InputEventType::KEY &&
++    if (targetApplication != nullptr && event->getType() == InputEventType::KEY &&
+         event->getDeviceId() >= 0) {
+         resolvedDeviceId = event->getDeviceId();
+     }
+     // A Droidloom pen names the host stylus: its hover and strokes are their
+     // own stream, beside the fingers' rather than inside it.
+-    if (targetApplicationToken != nullptr && event->getType() == InputEventType::MOTION &&
++    if (targetApplication != nullptr && event->getType() == InputEventType::MOTION &&
+         isFromSource(event->getSource(), AINPUT_SOURCE_STYLUS) && event->getDeviceId() >= 0) {
+         resolvedDeviceId = event->getDeviceId();
+     }
+ 
+     const bool isAsync = syncMode == InputEventInjectionSync::NONE;
+     auto injectionState =
+-            std::make_shared<InjectionState>(targetUid, targetApplicationToken, isAsync);
++            std::make_shared<InjectionState>(targetUid, targetApplication, isAsync);
+ 
+     std::queue<std::unique_ptr<EventEntry>> injectedEntries;
+     switch (event->getType()) {
+@@ -5688,7 +5705,7 @@ bool InputDispatcher::DispatcherTouchState::canWindowReceiveMotion(
+     // whichever Android task happens to be internally topmost.
+     const bool hasExternalApplicationTarget =
+             motionEntry.injectionState != nullptr &&
+-            motionEntry.injectionState->targetApplicationToken != nullptr;
++            motionEntry.injectionState->targetApplication != nullptr;
+     if (!hasExternalApplicationTarget) {
+         const auto [x, y] = resolveTouchedPosition(motionEntry);
+         DispatcherWindowInfo::TouchOcclusionInfo occlusionInfo =
+@@ -6027,11 +6044,11 @@ void InputDispatcher::setHostControllerTarget(ui::LogicalDisplayId displayId,
+     ScopedSyntheticEventTracer traceContext(mTracer);
+     // Buttons held in the application that loses the controllers come up as
+     // cancelled, as when Android's own focus leaves a window.
+-    if (mHostControllerToken != nullptr &&
+-        (mHostControllerToken != applicationToken || mHostControllerDisplay != displayId)) {
++    if (mHostControllerTarget != nullptr &&
++        (mHostControllerTarget->token != applicationToken || mHostControllerDisplay != displayId)) {
+         const sp<WindowInfoHandle> window =
+                 mWindowInfos.findWindowByApplicationToken(mHostControllerDisplay,
+-                                                          mHostControllerToken);
++                                                          mHostControllerTarget->token);
+         if (window != nullptr) {
+             for (const DeviceId deviceId : mHostControllerDevices) {
+                 CancellationOptions options(CancellationOptions::Mode::CANCEL_NON_POINTER_EVENTS,
+@@ -6042,7 +6059,9 @@ void InputDispatcher::setHostControllerTarget(ui::LogicalDisplayId displayId,
+         }
+     }
+     mHostControllerRouting = true;
+-    mHostControllerToken = applicationToken;
++    mHostControllerTarget = applicationToken == nullptr
++            ? nullptr
++            : std::make_shared<const ApplicationTarget>(ApplicationTarget{applicationToken, {}});
+     mHostControllerDisplay = displayId;
+ }
+ 
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
+--- a/services/inputflinger/dispatcher/InputDispatcher.h
++++ b/services/inputflinger/dispatcher/InputDispatcher.h
+@@ -119,7 +119,8 @@ public:
+     android::os::InputEventInjectionResult injectInputEventToApplication(
+             const InputEvent* event, std::optional<gui::Uid> targetUid,
+             android::os::InputEventInjectionSync syncMode, std::chrono::milliseconds timeout,
+-            uint32_t policyFlags, const sp<IBinder>& targetApplicationToken);
++            uint32_t policyFlags,
++            const std::shared_ptr<const ApplicationTarget>& targetApplication);
+ 
+     // Droidloom: game controllers follow the host's keyboard focus, which
+     // names an application token, never Android's own focus. A null token
+@@ -353,11 +354,12 @@ private:
+         sp<android::gui::WindowInfoHandle> findTouchedWindowAt(
+                 ui::LogicalDisplayId displayId, float x, float y, bool isStylus = false,
+                 const sp<android::gui::WindowInfoHandle> ignoreWindow = nullptr,
+-                const sp<IBinder>& targetApplicationToken = nullptr) const;
++                const std::shared_ptr<const ApplicationTarget>& targetApplication = nullptr)
++                const;
+ 
+         // Returns the frontmost input window belonging to the given application token.
+         sp<android::gui::WindowInfoHandle> findWindowByApplicationToken(
+-                ui::LogicalDisplayId displayId, const sp<IBinder>& targetApplicationToken) const;
++                ui::LogicalDisplayId displayId, const sp<IBinder>& applicationToken) const;
+ 
+         TouchOcclusionInfo computeTouchOcclusionInfo(
+                 const sp<android::gui::WindowInfoHandle>& windowHandle, float x, float y) const;
+@@ -717,7 +719,7 @@ private:
+ 
+     // Droidloom host controller routing; see setHostControllerTarget.
+     bool mHostControllerRouting GUARDED_BY(mLock) = false;
+-    sp<IBinder> mHostControllerToken GUARDED_BY(mLock);
++    std::shared_ptr<const ApplicationTarget> mHostControllerTarget GUARDED_BY(mLock);
+     ui::LogicalDisplayId mHostControllerDisplay GUARDED_BY(mLock) =
+             ui::LogicalDisplayId::INVALID;
+     // Devices whose input was routed that way, for cancellation on a switch.

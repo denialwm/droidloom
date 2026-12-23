@@ -56,6 +56,21 @@ handler applies the low-frequency PowerManager callback. System_server delegates
 authenticated connected descriptors to the existing IME/SystemUI adapters; their
 payloads travel directly to the host. No standalone input bridge remains.
 
+## Activities side by side
+
+An app may split its task between activities (activity embedding): a chat list
+beside the open chat. Each is a window with its own application token.
+`0008-droidloom-side-by-side-activities.patch` makes the target of an injected
+event the task: the token of its topmost activity and those of the panes beside
+it, which WMS publishes together. The normal touch hit test then runs among all
+of them, so Android's own order decides, including for a dialog of one pane that
+covers the whole task. A touch moves Android's focus to its pane as it does on
+any Android device, and keys go to the pane that has it. Game controllers stay
+with the topmost activity. The published target is shared with each queued
+event, so a cancel still reaches the pane its touch began in after the task's
+activities change. WindowState gives embedded activities no freeform resize
+margin, which would take touches from the edge of the pane beside them.
+
 ## Game controllers
 
 `0006-droidloom-host-controllers.patch` lets Android read the host's game

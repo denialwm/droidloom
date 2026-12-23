@@ -113,3 +113,15 @@
              return changedTypes;
          }
          return 0;
+@@ -2782,7 +2786,10 @@
+      * @param inOutRect The rectangle to update.
+      */
+     private void adjustRegionInFreeformWindowMode(Rect inOutRect) {
+-        if (!inFreeformWindowingMode()) {
++        // An activity beside another of its task (activity embedding) keeps to
++        // its own side: the host, not Android, resizes Droidloom's windows.
++        if (!inFreeformWindowingMode() || (mWmService.mAtmService.mDroidloomTasks != null
++                && mActivityRecord != null && mActivityRecord.isEmbedded())) {
+             return;
+         }
+ 
