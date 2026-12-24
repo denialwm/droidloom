@@ -8,45 +8,13 @@
 #include <selinux/android.h>
 #include <selinux/selinux.h>
 
-#include <fcntl.h>
 #include <stdbool.h>
-#include <stdlib.h>
 #include <string.h>
-#include <sys/syscall.h>
 #include <sys/types.h>
-#include <unistd.h>
 
 static const char kProcessContext[] = "u:r:droidloom_unconfined:s0";
 static const char kServiceContext[] = "u:r:droidloom_service:s0";
 static const char kFileContext[] = "u:object_r:system_file:s0";
-#if defined(__aarch64__)
-static const char kCellMarker[] = "DROIDLOOM_CELL";
-static const char kProcSelfFdPrefix[] = "/proc/self/fd/";
-static const char kSyntheticRootPrefix[] = "/newroot";
-
-/*
- * Aston's shared-kernel procfs exposes files opened below the cell root with
- * the synthetic /newroot prefix. Android's zygote deliberately validates and
- * later reopens inherited files by their canonical Android paths, so preserve
- * that security check by translating only this known namespace alias.
- *
- * Call readlinkat through the kernel rather than resolving the next readlink
- * symbol: this interposer is loaded before libc and must not recurse.
- */
-ssize_t readlink(const char *path, char *buffer, size_t buffer_size) {
-  ssize_t result = syscall(__NR_readlinkat, AT_FDCWD, path, buffer, buffer_size);
-  if (result <= 0 || getenv(kCellMarker) == NULL ||
-      strncmp(path, kProcSelfFdPrefix, sizeof(kProcSelfFdPrefix) - 1) != 0 ||
-      (size_t)result <= sizeof(kSyntheticRootPrefix) - 1 ||
-      memcmp(buffer, "/newroot/", sizeof(kSyntheticRootPrefix)) != 0) {
-    return result;
-  }
-
-  const size_t prefix_length = sizeof(kSyntheticRootPrefix) - 1;
-  memmove(buffer, buffer + prefix_length, (size_t)result - prefix_length);
-  return result - (ssize_t)prefix_length;
-}
-#endif
 
 static int copy_context(char **destination, const char *context,
                         bool return_length) {

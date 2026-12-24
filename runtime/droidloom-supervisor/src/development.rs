@@ -1115,11 +1115,7 @@ fn mount_synthetic_system_root(lower: &Path, target: &Path) -> Result<(), Develo
         }
     }
 
-    // Aston's host boot root is named /newroot, and procfs retains that name
-    // when rendering a self-bound executable. Resolve it wholly inside the
-    // cell instead of teaching Android about a host-specific runtime path.
-    symlink("/", target.join("newroot"))
-        .map_err(|source| io_error("create cell boot-root alias", source))
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
