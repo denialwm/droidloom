@@ -402,6 +402,10 @@ only by Droidloom's existing read-only task-window product marker. See
 [`navigation-insets.md`](../../docs/contracts/navigation-insets.md) for the API,
 explicit services build, packaging and validation contract.
 
+`0016-droidloom-keep-app-data.patch` keeps a damaged package list from costing
+the user every app and its data; `android/aosp-patches/0047` is its half in
+installd. See [`runtime-layout-v1.md`](../../docs/contracts/runtime-layout-v1.md).
+
 Android auto-power modes are enabled by the vendor framework overlay. The cell
 does not require a motion sensor to enter Doze: host display state drives Android
 interactivity, while Linux owns whole-host suspend and notification recovery

@@ -1,0 +1,481 @@
+From: Droidloom <droidloom@localhost>
+Subject: [PATCH] pm: never delete apps or their data over a damaged list
+
+Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+
+At boot Android deletes every app and every app's data that its package list
+does not name, as the rest of an unfinished uninstall. When neither
+packages.xml nor its reserve copy could be read, it deleted both files, went
+on with an empty list, and so deleted every installed app and its data.
+
+In Droidloom cells a copy that cannot be read is skipped and kept. Two older
+copies follow the reserve copy: the list before the last write, and the last
+one a boot read to its end. When none can be read, the boot ends before
+anything changed, and the host says so. Apps and data that a readable list
+does not name are moved to /data/droidloom-set-aside, never deleted. The first
+user's storage is not wiped when preparing it fails.
+diff --git a/services/core/java/com/android/server/pm/AppDataHelper.java b/services/core/java/com/android/server/pm/AppDataHelper.java
+index 8a2b0ada3..e098d199a 100644
+--- a/services/core/java/com/android/server/pm/AppDataHelper.java
++++ b/services/core/java/com/android/server/pm/AppDataHelper.java
+@@ -431,6 +431,9 @@ public class AppDataHelper {
+         final File ceDir = Environment.getDataUserCeDirectory(volumeUuid, userId);
+         final File deDir = Environment.getDataUserDeDirectory(volumeUuid, userId);
+ 
++        // Droidloom's installd keeps the data of apps the list does not name.
++        final int setAside =
++                DroidloomAppKeeper.DROIDLOOM ? DroidloomAppKeeper.FLAG_SET_ASIDE : 0;
+         final Computer snapshot = mPm.snapshotComputer();
+         // First look for stale data that doesn't belong, and check if things
+         // have changed since we did our last restorecon
+@@ -452,10 +455,11 @@ public class AppDataHelper {
+                 try {
+                     assertPackageStorageValid(snapshot, volumeUuid, packageName, userId);
+                 } catch (PackageManagerException e) {
+-                    logCriticalInfo(Log.WARN, "Destroying " + file + " due to: " + e);
++                    logCriticalInfo(Log.WARN, (setAside != 0 ? "Setting aside " : "Destroying ")
++                            + file + " due to: " + e);
+                     try {
+                         mInstaller.destroyAppData(volumeUuid, packageName, userId,
+-                                StorageManager.FLAG_STORAGE_CE, /* ceDataInode= */ 0,
++                                StorageManager.FLAG_STORAGE_CE | setAside, /* ceDataInode= */ 0,
+                                 /* pccCeDataInode= */ 0);
+                     } catch (Installer.InstallerException e2) {
+                         logCriticalInfo(Log.WARN, "Failed to destroy: " + e2);
+@@ -475,10 +479,11 @@ public class AppDataHelper {
+                 try {
+                     assertPackageStorageValid(snapshot, volumeUuid, packageName, userId);
+                 } catch (PackageManagerException e) {
+-                    logCriticalInfo(Log.WARN, "Destroying " + file + " due to: " + e);
++                    logCriticalInfo(Log.WARN, (setAside != 0 ? "Setting aside " : "Destroying ")
++                            + file + " due to: " + e);
+                     try {
+                         mInstaller.destroyAppData(volumeUuid, packageName, userId,
+-                                StorageManager.FLAG_STORAGE_DE, /* ceDataInode= */ 0,
++                                StorageManager.FLAG_STORAGE_DE | setAside, /* ceDataInode= */ 0,
+                                 /* pccCeDataInode= */ 0);
+                     } catch (Installer.InstallerException e2) {
+                         logCriticalInfo(Log.WARN, "Failed to destroy: " + e2);
+diff --git a/services/core/java/com/android/server/pm/DroidloomAppKeeper.java b/services/core/java/com/android/server/pm/DroidloomAppKeeper.java
+new file mode 100644
+index 000000000..8e63165c9
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/DroidloomAppKeeper.java
+@@ -0,0 +1,101 @@
++/*
++ * Droidloom: Android never deletes an app or its data because the package
++ * list was damaged.
++ *
++ * Android takes every app missing from its list for the rest of an unfinished
++ * uninstall, and deletes the app and its data at boot. A list that cannot be
++ * read names no app at all. Here such a list stops the boot before anything
++ * changes, and what a readable list does not name is set aside, not deleted.
++ */
++package com.android.server.pm;
++
++import android.annotation.NonNull;
++import android.os.FileUtils;
++import android.os.SystemProperties;
++import android.util.Log;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++
++final class DroidloomAppKeeper {
++    /** The read-only product marker of Droidloom cells. */
++    static final boolean DROIDLOOM = SystemProperties.getBoolean(
++            "ro.vendor.droidloom.surfaceflinger_tasks", false);
++
++    /**
++     * For {@code Installer.destroyAppData}: Droidloom's installd moves the
++     * data below {@link #SET_ASIDE} instead of deleting it.
++     */
++    static final int FLAG_SET_ASIDE = 1 << 30;
++
++    /** Read by the host; the same path is in droidloom-supervisor's app_list.rs. */
++    private static final String LOST = "droidloom-app-list-lost";
++    /** Below /data; droidloom-supervisor's app_list.rs names it too. */
++    private static final String SET_ASIDE = "droidloom-set-aside";
++
++    /** The list came from a copy older than the last change to it. */
++    private static volatile boolean sOlderList;
++
++    private DroidloomAppKeeper() {}
++
++    static void readOlderList() {
++        sOlderList = true;
++    }
++
++    /** An app updated after an older list was written is at another path than it says. */
++    static boolean acceptsMovedPackages() {
++        return DROIDLOOM && sOlderList;
++    }
++
++    /**
++     * No copy of the list could be read. That is a first boot, finished or cut
++     * short, only while no app is installed and no boot ever read the list.
++     * Otherwise the boot ends here, with the apps, their data and every
++     * damaged copy as they are.
++     */
++    static void requireFirstBoot(@NonNull File systemDir, @NonNull File appDir,
++            boolean wasReadBefore) {
++        if (!DROIDLOOM || (!wasReadBefore && FileUtils.listFilesOrEmpty(appDir).length == 0)) {
++            return;
++        }
++        final String reason = "Android's list of installed apps is damaged in every copy."
++                + " No app or data was changed";
++        try (FileOutputStream out = new FileOutputStream(new File(systemDir, LOST))) {
++            out.write(reason.getBytes(StandardCharsets.UTF_8));
++            FileUtils.sync(out);
++        } catch (IOException e) {
++            Log.e(PackageManagerService.TAG, "Could not tell the host", e);
++        }
++        PackageManagerService.reportSettingsProblem(Log.ERROR, reason);
++        throw new IllegalStateException(reason);
++    }
++
++    /** The list was read. */
++    static void listRead(@NonNull File systemDir) {
++        if (DROIDLOOM) {
++            new File(systemDir, LOST).delete();
++        }
++    }
++
++    /**
++     * Moves an app the list does not name out of the app folder. What cannot
++     * be moved stays: Android does not run it, and asks again at next boot.
++     */
++    static void setAsideCode(@NonNull File dataDir, @NonNull File code) {
++        final File folder = new File(new File(dataDir, SET_ASIDE), "app");
++        folder.mkdirs();
++        File target = new File(folder, code.getName());
++        for (int i = 1; target.exists(); i++) {
++            target = new File(folder, code.getName() + "." + i);
++        }
++        if (code.renameTo(target)) {
++            PackageManagerService.reportSettingsProblem(Log.WARN,
++                    "Kept " + code + " at " + target);
++        } else {
++            PackageManagerService.reportSettingsProblem(Log.ERROR,
++                    "Could not set aside " + code + "; left in place");
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/pm/InstallPackageHelper.java b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+index e7bb82646..c22062c7f 100644
+--- a/services/core/java/com/android/server/pm/InstallPackageHelper.java
++++ b/services/core/java/com/android/server/pm/InstallPackageHelper.java
+@@ -4113,6 +4113,12 @@ final class InstallPackageHelper {
+         // Delete invalid userdata apps
+         if ((scanParams.scanFlags & SCAN_AS_SYSTEM) == 0
+                 && errorCode != PackageManager.INSTALL_SUCCEEDED) {
++            if (DroidloomAppKeeper.DROIDLOOM) {
++                logCriticalInfo(Log.WARN,
++                        "Not starting package at " + result.scanFile + " (" + errorMsg + ")");
++                DroidloomAppKeeper.setAsideCode(Environment.getDataDirectory(), result.scanFile);
++                return;
++            }
+             logCriticalInfo(Log.WARN,
+                     "Deleting invalid package at " + result.scanFile + " (" + errorMsg + ")");
+             mRemovePackageHelper.removeCodePath(result.scanFile);
+@@ -5056,7 +5062,8 @@ final class InstallPackageHelper {
+                             Log.d(TAG, "Examining " + pkg.getPath()
+                                     + " and requiring known path " + known.getPathString());
+                         }
+-                        if (!pkg.getPath().equals(known.getPathString())) {
++                        if (!pkg.getPath().equals(known.getPathString())
++                                && !DroidloomAppKeeper.acceptsMovedPackages()) {
+                             throw new PackageManagerException(INSTALL_FAILED_PACKAGE_CHANGED,
+                                     "Application package " + pkg.getPackageName()
+                                             + " found at " + pkg.getPath()
+diff --git a/services/core/java/com/android/server/pm/ResilientAtomicFile.java b/services/core/java/com/android/server/pm/ResilientAtomicFile.java
+index 473ed6136..1d9e9494a 100644
+--- a/services/core/java/com/android/server/pm/ResilientAtomicFile.java
++++ b/services/core/java/com/android/server/pm/ResilientAtomicFile.java
+@@ -20,6 +20,7 @@ import android.annotation.NonNull;
+ import android.annotation.Nullable;
+ import android.os.FileUtils;
+ import android.os.ParcelFileDescriptor;
++import android.util.ArraySet;
+ import android.util.Log;
+ import android.util.Slog;
+ 
+@@ -33,6 +34,8 @@ import java.io.File;
+ import java.io.FileInputStream;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
++import java.util.Collections;
++import java.util.Set;
+ 
+ final class ResilientAtomicFile implements Closeable {
+     private static final String LOG_TAG = "ResilientAtomicFile";
+@@ -49,6 +52,14 @@ final class ResilientAtomicFile implements Closeable {
+ 
+     private final ReadEventLogger mReadEventLogger;
+ 
++    // Droidloom: copies that could not be read in this boot. They are skipped,
++    // not deleted, and set aside once a new file is about to replace them.
++    private static final Set<String> sDamaged = Collections.synchronizedSet(new ArraySet<>());
++
++    // Droidloom: the file before the last write, and the last one read in full.
++    private final File mPrevious;
++    private final File mLastGood;
++
+     // Write state.
+     private FileOutputStream mMainOutStream = null;
+     private FileInputStream mMainInStream = null;
+@@ -75,6 +86,64 @@ final class ResilientAtomicFile implements Closeable {
+         mFileMode = fileMode;
+         mDebugName = debugName;
+         mReadEventLogger = readEventLogger;
++        mPrevious = new File(file.getPath() + ".previous");
++        mLastGood = new File(file.getPath() + ".good");
++    }
++
++    private static boolean readable(File file) {
++        return file.exists() && !sDamaged.contains(file.getPath());
++    }
++
++    /** Whether an earlier boot read the file to its end. */
++    boolean wasReadBefore() {
++        return mLastGood.exists();
++    }
++
++    /** Older copies are for the files whose reader reports problems: the package lists. */
++    private boolean keepsOlderCopies() {
++        return DroidloomAppKeeper.DROIDLOOM && mReadEventLogger != null;
++    }
++
++    /** Whether the file being read may be older than the last change to the list. */
++    boolean readsOlderCopy() {
++        return mCurrentFile != null
++                && (mCurrentFile.equals(mTemporaryBackup) || mCurrentFile.equals(mPrevious)
++                        || mCurrentFile.equals(mLastGood));
++    }
++
++    /**
++     * The current file was read to its end: keeps it for a boot that finds the
++     * newer copies damaged. Call before {@link #close}.
++     */
++    void keepLastGood() {
++        if (!DroidloomAppKeeper.DROIDLOOM || mCurrentFile == null
++                || mCurrentFile.equals(mLastGood)) {
++            return;
++        }
++        final File partial = new File(mLastGood.getPath() + ".partial");
++        try (FileInputStream in = new FileInputStream(mCurrentFile);
++             FileOutputStream out = new FileOutputStream(partial)) {
++            FileUtils.copy(in, out);
++            finalizeOutStream(out);
++        } catch (IOException e) {
++            Slog.e(LOG_TAG, "Failed to keep " + mDebugName, e);
++            partial.delete();
++            return;
++        }
++        if (partial.renameTo(mLastGood)) {
++            sDamaged.remove(mLastGood.getPath());
++        } else {
++            Slog.e(LOG_TAG, "Failed to keep " + mDebugName);
++        }
++    }
++
++    private void setAsideDamaged() {
++        for (File file : new File[] {mFile, mTemporaryBackup, mReserveCopy, mPrevious, mLastGood}) {
++            if (sDamaged.remove(file.getPath()) && file.exists()
++                    && !file.renameTo(new File(file.getPath() + ".damaged"))) {
++                Slog.e(LOG_TAG, "Failed to set aside " + file);
++            }
++        }
+     }
+ 
+     public File getBaseFile() {
+@@ -87,6 +156,7 @@ final class ResilientAtomicFile implements Closeable {
+         }
+ 
+         new File(mFile.getParent()).mkdirs();
++        setAsideDamaged();
+ 
+         if (mFile.exists()) {
+             // Presence of backup settings file indicates that we failed
+@@ -137,7 +207,10 @@ final class ResilientAtomicFile implements Closeable {
+             finalizeOutStream(mainOutStream);
+         }
+         // New file successfully written, old one are no longer needed.
+-        mTemporaryBackup.delete();
++        if (!keepsOlderCopies() || !mTemporaryBackup.exists()
++                || !mTemporaryBackup.renameTo(mPrevious)) {
++            mTemporaryBackup.delete();
++        }
+ 
+         try (FileInputStream mainInStream = mMainInStream;
+              FileInputStream reserveInStream = mReserveInStream) {
+@@ -183,7 +256,7 @@ final class ResilientAtomicFile implements Closeable {
+     }
+ 
+     public FileInputStream openRead() throws IOException {
+-        if (mTemporaryBackup.exists()) {
++        if (readable(mTemporaryBackup)) {
+             try {
+                 mCurrentFile = mTemporaryBackup;
+                 mCurrentInStream = new FileInputStream(mCurrentFile);
+@@ -191,15 +264,18 @@ final class ResilientAtomicFile implements Closeable {
+                     mReadEventLogger.logEvent(Log.INFO,
+                             "Need to read from backup " + mDebugName + " file");
+                 }
+-                if (mFile.exists()) {
++                if (!DroidloomAppKeeper.DROIDLOOM && mFile.exists()) {
+                     // If both the backup and normal file exist, we
+                     // ignore the normal one since it might have been
+                     // corrupted.
+                     Slog.w(LOG_TAG, "Cleaning up " + mDebugName + " file " + mFile);
+                     mFile.delete();
+                 }
+-                // Ignore reserve copy as well.
+-                mReserveCopy.delete();
++                // Ignore reserve copy as well. Droidloom keeps both until this
++                // one was read; the next write replaces them.
++                if (!DroidloomAppKeeper.DROIDLOOM) {
++                    mReserveCopy.delete();
++                }
+             } catch (java.io.IOException e) {
+                 // We'll try for the normal settings file.
+             }
+@@ -209,16 +285,23 @@ final class ResilientAtomicFile implements Closeable {
+             return mCurrentInStream;
+         }
+ 
+-        if (mFile.exists()) {
++        if (readable(mFile)) {
+             mCurrentFile = mFile;
+             mCurrentInStream = new FileInputStream(mCurrentFile);
+-        } else if (mReserveCopy.exists()) {
++        } else if (readable(mReserveCopy)) {
+             mCurrentFile = mReserveCopy;
+             mCurrentInStream = new FileInputStream(mCurrentFile);
+             if (mReadEventLogger != null) {
+                 mReadEventLogger.logEvent(Log.INFO,
+                         "Need to read from reserve copy " + mDebugName + " file");
+             }
++        } else if (keepsOlderCopies() && (readable(mPrevious) || readable(mLastGood))) {
++            mCurrentFile = readable(mPrevious) ? mPrevious : mLastGood;
++            mCurrentInStream = new FileInputStream(mCurrentFile);
++            if (mReadEventLogger != null) {
++                mReadEventLogger.logEvent(Log.WARN,
++                        "Need to read from older copy " + mCurrentFile);
++            }
+         }
+ 
+         if (mCurrentInStream == null) {
+@@ -239,11 +322,15 @@ final class ResilientAtomicFile implements Closeable {
+ 
+         if (mReadEventLogger != null) {
+             mReadEventLogger.logEvent(Log.ERROR,
+-                    "Error reading " + mDebugName + ", removing " + mCurrentFile + '\n'
++                    "Error reading " + mDebugName
++                            + (DroidloomAppKeeper.DROIDLOOM ? ", skipping " : ", removing ")
++                            + mCurrentFile + '\n'
+                             + Log.getStackTraceString(e));
+         }
+ 
+-        if (!mCurrentFile.delete()) {
++        if (DroidloomAppKeeper.DROIDLOOM) {
++            sDamaged.add(mCurrentFile.getPath());
++        } else if (!mCurrentFile.delete()) {
+             throw new IllegalStateException("Failed to remove " + mCurrentFile);
+         }
+         mCurrentFile = null;
+@@ -253,6 +340,8 @@ final class ResilientAtomicFile implements Closeable {
+         mFile.delete();
+         mTemporaryBackup.delete();
+         mReserveCopy.delete();
++        mPrevious.delete();
++        mLastGood.delete();
+     }
+ 
+     @Override
+diff --git a/services/core/java/com/android/server/pm/Settings.java b/services/core/java/com/android/server/pm/Settings.java
+index f2b9969ac..0328d0f05 100644
+--- a/services/core/java/com/android/server/pm/Settings.java
++++ b/services/core/java/com/android/server/pm/Settings.java
+@@ -68,6 +68,7 @@ import android.net.Uri;
+ import android.os.Binder;
+ import android.os.Build;
+ import android.os.CreateAppDataArgs;
++import android.os.Environment;
+ import android.os.FileUtils;
+ import android.os.Handler;
+ import android.os.Message;
+@@ -3570,6 +3571,9 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+             try {
+                 str = atomicFile.openRead();
+                 if (str == null) {
++                    DroidloomAppKeeper.requireFirstBoot(mSystemDir,
++                            Environment.getDataAppDirectory(StorageManager.UUID_PRIVATE_INTERNAL),
++                            atomicFile.wasReadBefore());
+                     // Not necessary, but will avoid wtf-s in the "finally" section.
+                     findOrCreateVersion(StorageManager.UUID_PRIVATE_INTERNAL).forceCurrent();
+                     findOrCreateVersion(StorageManager.UUID_PRIMARY_PHYSICAL).forceCurrent();
+@@ -3589,6 +3593,10 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+                             "No start tag found in package manager settings");
+                     Slog.wtf(PackageManagerService.TAG,
+                             "No start tag found in package manager settings");
++                    if (DroidloomAppKeeper.DROIDLOOM) {
++                        // An empty list is a damaged one, not a first boot.
++                        throw new XmlPullParserException("No start tag found");
++                    }
+                     return false;
+                 }
+ 
+@@ -3691,6 +3699,11 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+                 }
+ 
+                 str.close();
++                if (atomicFile.readsOlderCopy()) {
++                    DroidloomAppKeeper.readOlderList();
++                }
++                atomicFile.keepLastGood();
++                DroidloomAppKeeper.listRead(mSystemDir);
+             } catch (IOException | XmlPullParserException | ArrayIndexOutOfBoundsException
+                      | IllegalArgumentException e) {
+                 // Remove corrupted file and retry.
+diff --git a/services/core/java/com/android/server/pm/StorageEventHelper.java b/services/core/java/com/android/server/pm/StorageEventHelper.java
+index 84e29faa1..bc095c6b4 100644
+--- a/services/core/java/com/android/server/pm/StorageEventHelper.java
++++ b/services/core/java/com/android/server/pm/StorageEventHelper.java
+@@ -345,6 +345,10 @@ public final class StorageEventHelper extends StorageEventListener {
+             final int fileToDeleteCount = filesToDelete.size();
+             for (int i = 0; i < fileToDeleteCount; i++) {
+                 File fileToDelete = filesToDelete.get(i);
++                if (DroidloomAppKeeper.DROIDLOOM) {
++                    DroidloomAppKeeper.setAsideCode(Environment.getDataDirectory(), fileToDelete);
++                    continue;
++                }
+                 logCriticalInfo(Log.WARN, "Destroying orphaned at " + fileToDelete);
+                 mRemovePackageHelper.removeCodePath(fileToDelete);
+             }
+diff --git a/services/core/java/com/android/server/pm/UserDataPreparer.java b/services/core/java/com/android/server/pm/UserDataPreparer.java
+index a621e8714..ab60a1b1f 100644
+--- a/services/core/java/com/android/server/pm/UserDataPreparer.java
++++ b/services/core/java/com/android/server/pm/UserDataPreparer.java
+@@ -132,7 +132,8 @@ class UserDataPreparer {
+             // might be effective at resolving some errors, such as stale directories from a reused
+             // user ID.  Don't auto-destroy data for existing users, since issues with existing
+             // users might be fixable via an OTA without having to wipe the user's data.
+-            if (isNewUser) {
++            if (isNewUser && !(DroidloomAppKeeper.DROIDLOOM
++                    && userId == UserHandle.USER_SYSTEM)) {
+                 logCriticalInfo(Log.ERROR, "Destroying user " + userId + " on volume " + volumeUuid
+                         + " because we failed to prepare: " + e);
+                 destroyUserDataLI(volumeUuid, userId, flags);
+@@ -149,7 +150,8 @@ class UserDataPreparer {
+                 // things are *really* broken, so we might as well reboot to recovery right away.
+                 try {
+                     Log.e(TAG, "prepareUserData failed for user " + userId, e);
+-                    if (isNewUser && userId == UserHandle.USER_SYSTEM && volumeUuid == null) {
++                    if (!DroidloomAppKeeper.DROIDLOOM && isNewUser
++                            && userId == UserHandle.USER_SYSTEM && volumeUuid == null) {
+                         RecoverySystem.rebootPromptAndWipeUserData(mContext,
+                                 "failed to prepare internal storage for system user");
+                     }

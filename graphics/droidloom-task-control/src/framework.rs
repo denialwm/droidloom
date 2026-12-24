@@ -32,6 +32,8 @@ pub const CREDENTIAL_ANSWER: u16 = 11;
 pub const CREDENTIAL_CHOSEN: u16 = 12;
 /// Sync the host's sRGB accent color into Android's Material You palette.
 pub const ACCENT_COLOR: u16 = 13;
+/// Write the package lists Android still holds back: the cell is about to stop.
+pub const WRITE_PENDING: u16 = 14;
 /// Error bit in a response opcode.
 pub const ERROR: u16 = 0x8000;
 

@@ -31,7 +31,10 @@ mod apk;
 #[path = "framework_control.rs"]
 mod framework_control;
 pub use framework_control::subscribe_applications;
-use framework_control::{framework_request, launch_in_cell, set_dpi_in_cell};
+use framework_control::{framework_request, launch_in_cell, set_dpi_in_cell, write_pending};
+
+#[path = "app_list.rs"]
+mod app_list;
 
 #[path = "control_progress.rs"]
 mod progress;
@@ -630,12 +633,36 @@ impl ActiveCell {
         self.ready_init.set(Some(pid));
         Ok(pid)
     }
+
+    /// Android's processes are killed, so what it still holds back is written
+    /// first, and the storage is on the disk before the stop is over: a host
+    /// that loses power right after finds it complete.
+    fn stop(&mut self) -> Result<(), ControlError> {
+        if let Some(init) = self.ready_init.get()
+            && let Err(error) = write_pending(init)
+        {
+            eprintln!("droidloomd: stopping Android without its last package changes: {error}");
+        }
+        self.cell.stop().map_err(development_error)?;
+        fs::File::open(&self.spec.data_dir)
+            .and_then(|storage| {
+                // SAFETY: the descriptor stays open for the call.
+                match unsafe { libc::syncfs(storage.as_raw_fd()) } {
+                    0 => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
+                }
+            })
+            .map_err(|source| io_error("write Android's storage to the disk", source))
+    }
 }
 
 struct Daemon {
     config: DaemonConfig,
     active: Option<ActiveCell>,
     last_exit: Option<String>,
+    /// Android stopped on a lost app list. It starts again only on other
+    /// storage, or after a restart of droidloomd.
+    app_list_lost: bool,
     progress: Reporter,
     /// CPU floors by package and Android user.
     floors: std::collections::HashMap<(String, u32), PackageFloors>,
@@ -665,6 +692,7 @@ impl Daemon {
             config,
             active: None,
             last_exit: None,
+            app_list_lost: false,
             progress: Reporter::default(),
             floors: std::collections::HashMap::new(),
         }
@@ -715,12 +743,14 @@ impl Daemon {
             ControlRequest::Restart { spec } => self.restart(peer_uid, &spec),
             ControlRequest::Status => self.status(peer_uid),
             ControlRequest::WaitReady => {
-                self.require_active_cell(peer_uid, None).and_then(|active| {
-                    // Explicit readiness requests recheck a possible system_server restart.
-                    active.ready_init.set(None);
-                    active.ready_init(&self.progress)?;
-                    Ok(self.success("Droidloom is running; Android is ready"))
-                })
+                self.require_active_cell(peer_uid, None)
+                    .and_then(|active| {
+                        // Explicit readiness requests recheck a possible system_server restart.
+                        active.ready_init.set(None);
+                        active.ready_init(&self.progress)?;
+                        Ok(self.success("Droidloom is running; Android is ready"))
+                    })
+                    .or_else(|error| self.stop_without_app_list(error))
             }
             ControlRequest::Diagnostics {
                 package,
@@ -799,7 +829,21 @@ impl Daemon {
             )));
         }
 
+        if self.app_list_lost
+            && let Some(reason) = app_list::lost(&spec.data_dir)
+        {
+            return Err(ControlError::Invalid(reason));
+        }
+        self.app_list_lost = false;
         recover_development_cell(&spec).map_err(development_error)?;
+        app_list::clear(&spec.data_dir)
+            .map_err(|source| io_error("clear the last start's app list report", source))?;
+        if let Some(folder) = app_list::set_aside(&spec.data_dir) {
+            eprintln!(
+                "droidloomd: apps or data Android did not recognize are kept in {}",
+                folder.display()
+            );
+        }
         let keymint_relay = keymint_relay::start(&spec);
         let cell = start_development_cell(spec_path, &spec, &self.config.supervisor)
             .map_err(development_error)?;
@@ -829,9 +873,27 @@ impl Daemon {
         };
         authorize_uid(peer_uid, active.spec.host_uid)?;
         let mut active = self.active.take().expect("active cell was just checked");
-        active.cell.stop().map_err(development_error)?;
+        active.stop()?;
         self.last_exit = None;
         Ok(self.success(format!("stopped cell {}", active.spec.id())))
+    }
+
+    /// Android's core process ends its boot again and again on a lost app
+    /// list, so the cell stops. Any other `error` stays as it is.
+    fn stop_without_app_list(
+        &mut self,
+        error: ControlError,
+    ) -> Result<ControlResponse, ControlError> {
+        let lost = self
+            .active
+            .as_ref()
+            .is_some_and(|active| app_list::lost(&active.spec.data_dir).is_some());
+        if lost && let Some(mut active) = self.active.take() {
+            self.app_list_lost = true;
+            self.last_exit = Some(error.to_string());
+            active.stop()?;
+        }
+        Err(error)
     }
 
     fn restart(
@@ -1682,7 +1744,7 @@ impl Daemon {
 
     fn shutdown(&mut self) -> Result<(), ControlError> {
         if let Some(mut active) = self.active.take() {
-            active.cell.stop().map_err(development_error)?;
+            active.stop()?;
         }
         Ok(())
     }
@@ -2257,6 +2319,9 @@ fn wait_for_android_init(
                 return Err(ControlError::Invalid(format!(
                     "Android stopped before it was ready.\n{LOG_HINT}"
                 )));
+            }
+            if let Some(reason) = app_list::lost(&spec.data_dir) {
+                return Err(ControlError::Invalid(reason));
             }
             let (pid, phase) = android_boot_snapshot(spec)?;
             let given_up = phase.as_deref() == Some(USER_LOCKED)

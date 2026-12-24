@@ -96,7 +96,7 @@ impl Receiver {
             let Ok((opcode, request)) = wire::read(&mut stream, wire::MAX_REQUEST) else {
                 continue;
             };
-            if !(wire::LAUNCH..=wire::ACCENT_COLOR).contains(&opcode) {
+            if !(wire::LAUNCH..=wire::WRITE_PENDING).contains(&opcode) {
                 continue;
             }
             self.pending = Some((stream, opcode));

@@ -381,6 +381,18 @@ unlock or a fingerprint match stays with root:
 - At each start the supervisor writes a fresh 32-byte key agreement key at
   `/dev/droidloom-agreement-key` (nobody, 0400). KeyMint and the
   authentication service derive their shared HMAC key from it.
+- `packages.xml` in `/data/system` has two more copies than AOSP keeps:
+  `.previous`, the list before the last write, and `.good`, the last one a boot
+  read to its end. A copy that cannot be read is skipped and renamed to
+  `.damaged` at the next write, never deleted. When none can be read,
+  system_server ends the boot before its first scan and leaves
+  `/data/system/droidloom-app-list-lost`. The supervisor then stops the cell and
+  refuses to start it on the same storage until `droidloomd` restarts.
+- Apps and private app data the list does not name go to
+  `/data/droidloom-set-aside` (`app`, `user/ID`, `user_de/ID`), never deleted.
+- Before a stop the supervisor asks system_server to write its package lists
+  (`WRITE_PENDING`, framework op 14) for up to 3 seconds, and it writes the
+  storage to the disk (`syncfs`) before the stop is over.
 - Android's hidden credential is `credential` in the cell's data directory
   (root, 0600), outside Android's storage. The supervisor moves one an earlier
   release left at `data/system/droidloom/credential` there, without following

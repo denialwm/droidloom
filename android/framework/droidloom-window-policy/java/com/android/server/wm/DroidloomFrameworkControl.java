@@ -12,6 +12,7 @@ import android.content.om.OverlayIdentifier;
 import android.content.om.OverlayInfo;
 import android.content.om.OverlayManagerTransaction;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManagerInternal;
 import android.content.theming.ThemeStyle;
 import android.graphics.Rect;
 import android.os.PowerManager;
@@ -219,6 +220,12 @@ public final class DroidloomFrameworkControl {
                     throw new IllegalArgumentException("Invalid sRGB accent color");
                 }
                 return applyAccentColor(srgb);
+            }
+            case 14: {
+                // Android delays these writes by up to ten seconds, and the
+                // host is about to stop it.
+                LocalServices.getService(PackageManagerInternal.class).shutdown();
+                return "written";
             }
             default: throw new IllegalArgumentException("Unknown framework operation");
         }

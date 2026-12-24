@@ -63,6 +63,34 @@ pub(super) fn framework_request(
     }
     Ok(text)
 }
+/// How long a stop waits for Android to write what it holds back.
+const WRITE_PENDING_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Ask Android to write its package lists now. Unlike the other requests it
+/// also runs while the daemon shuts down, so it waits only a short time.
+pub(super) fn write_pending(init: u32) -> Result<(), ControlError> {
+    let mut stream = connect(init, "control")?;
+    stream
+        .set_read_timeout(Some(WRITE_PENDING_TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(WRITE_PENDING_TIMEOUT)))
+        .map_err(|e| io_error("set framework deadline", e))?;
+    let op = framework_wire::WRITE_PENDING;
+    framework_wire::write(
+        &mut stream,
+        op,
+        br#"{"user":0}"#,
+        framework_wire::MAX_REQUEST,
+    )
+    .map_err(|e| io_error("ask Android to write its lists", e))?;
+    match framework_wire::read(&mut stream, framework_wire::MAX_RESPONSE)
+        .map_err(|e| io_error("wait for Android's lists", e))?
+    {
+        (reply, _) if reply == op => Ok(()),
+        _ => Err(ControlError::Invalid(
+            "Android did not write its lists".into(),
+        )),
+    }
+}
 pub(super) fn launch_in_cell(
     init: u32,
     package: &str,

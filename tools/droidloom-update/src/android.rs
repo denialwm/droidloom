@@ -465,6 +465,10 @@ const PATCHES: &[(&str, &str)] = &[
         "android/aosp-patches/0040-installd-ignore-shared-folders.patch",
     ),
     (
+        "frameworks/native",
+        "android/aosp-patches/0047-installd-set-app-data-aside.patch",
+    ),
+    (
         "",
         "android/init-compat/0001-droidloom-cell-namespace.patch",
     ),
@@ -551,6 +555,10 @@ const PATCHES: &[(&str, &str)] = &[
     (
         "frameworks/base",
         "android/framework/0015-droidloom-host-credential-confirmation.patch",
+    ),
+    (
+        "frameworks/base",
+        "android/framework/0016-droidloom-keep-app-data.patch",
     ),
 ];
 #[derive(Serialize, Deserialize)]

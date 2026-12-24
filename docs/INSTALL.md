@@ -552,6 +552,15 @@ the current storage stays as it was. Restore on the Droidloom release that
 wrote the backup: Android's keys can fail to unlock on a different release,
 and `restore` warns when the releases differ.
 
+Android deletes every app, and its data, that its list of installed apps does
+not name. Droidloom never lets it do that over a damaged list. It keeps older
+copies of the list and reads the newest good one. When no copy can be read,
+Droidloom stops before any app or its data is changed and says so: put a backup
+back with `restore`, or restart `droidloomd` and start Droidloom again to have
+Android read the list once more. Apps and data that a readable list does not
+name are moved to `DATA_DIR/data/droidloom-set-aside`, never deleted. That
+folder keeps taking its space until you delete it.
+
 For launch failures, collect diagnostics before restarting:
 
 ```console
