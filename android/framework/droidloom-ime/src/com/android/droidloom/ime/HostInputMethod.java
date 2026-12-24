@@ -39,6 +39,14 @@ public final class HostInputMethod extends InputMethodService {
     // The layout this process last switched Android to, as "language/type".
     private String followedLayout;
     private boolean attached;
+    // doStartInput calls onFinishInput and onStartInput synchronously when
+    // focus moves between fields. Deferring finish lets a replacement editor in
+    // the same task keep the panel open without publishing an inactive gap.
+    private final Runnable finishInput = () -> {
+        visibility.finish();
+        hasSelection = false;
+        publish(false);
+    };
 
     @Override public void onCreate() {
         super.onCreate();
@@ -51,8 +59,12 @@ public final class HostInputMethod extends InputMethodService {
     @Override public boolean onShowInputRequested(int flags, boolean configChange) {
         android.util.Log.i("DroidloomIME", "show request configChange=" + configChange);
         showRequest++;
-        visibility.show(getCurrentInputEditorInfo() != null
-                && getCurrentInputEditorInfo().inputType != InputType.TYPE_NULL);
+        EditorInfo editor = getCurrentInputEditorInfo();
+        boolean editable = getCurrentInputConnection() != null
+                && editor != null
+                && editor.inputType != InputType.TYPE_NULL;
+        if (editable) main.removeCallbacks(finishInput);
+        visibility.show(editable);
         publish(visibility.isVisible());
         if (visibility.isVisible() && task.get() == 0) {
             // Android now takes the keyboard for shown, and the host cannot
@@ -66,6 +78,7 @@ public final class HostInputMethod extends InputMethodService {
         // onWindowHidden is conditional on an Android window having been
         // visible. Our headless method has none, but receives hideWindow for
         // the framework's hideSoftInput request just like a graphical IME.
+        main.removeCallbacks(finishInput);
         visibility.hide();
         publish(false);
         android.util.Log.i("DroidloomIME", "hide input panel");
@@ -76,6 +89,7 @@ public final class HostInputMethod extends InputMethodService {
         android.util.Log.i("DroidloomIME", "start input restarting=" + restarting
                 + " editable=" + (editor.inputType != InputType.TYPE_NULL));
         super.onStartInput(editor, restarting);
+        main.removeCallbacks(finishInput);
         attached = true;
         followHostLayout();
         session++;
@@ -83,9 +97,11 @@ public final class HostInputMethod extends InputMethodService {
         hasSelection = editor.initialSelStart >= 0
                 && editor.initialSelEnd >= 0
                 && editor.initialSelStart != editor.initialSelEnd;
+        int previousTask = task.get();
         task.start(editor.extras == null ? 0
                 : editor.extras.getInt("com.android.droidloom.ime.task", 0), restarting);
-        visibility.start(editor.inputType != InputType.TYPE_NULL, restarting);
+        boolean taskChanged = task.get() != previousTask;
+        visibility.start(editor.inputType != InputType.TYPE_NULL, restarting, taskChanged);
         publish(visibility.isVisible());
     }
 
@@ -103,10 +119,9 @@ public final class HostInputMethod extends InputMethodService {
 
     @Override public void onFinishInput() {
         android.util.Log.i("DroidloomIME", "finish input");
-        visibility.finish();
-        hasSelection = false;
-        publish(false);
         composing = false;
+        main.removeCallbacks(finishInput);
+        main.post(finishInput);
         super.onFinishInput();
     }
 
@@ -342,6 +357,7 @@ public final class HostInputMethod extends InputMethodService {
 
     @Override public void onDestroy() {
         stopped = true;
+        main.removeCallbacks(finishInput);
         close(socket);
         reader.interrupt();
         writes.shutdownNow();

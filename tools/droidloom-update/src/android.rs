@@ -560,6 +560,10 @@ const PATCHES: &[(&str, &str)] = &[
         "frameworks/base",
         "android/framework/0016-droidloom-keep-app-data.patch",
     ),
+    (
+        "frameworks/base",
+        "android/framework/0017-droidloom-client-windowing-mode.patch",
+    ),
 ];
 #[derive(Serialize, Deserialize)]
 struct Original {

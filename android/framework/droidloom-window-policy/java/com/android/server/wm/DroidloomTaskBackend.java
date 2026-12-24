@@ -3,11 +3,14 @@ package com.android.server.wm;
 
 import static android.view.WindowManager.TRANSIT_TO_BACK;
 import static android.view.WindowManager.TRANSIT_TO_FRONT;
+import static android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
 import static android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+import static android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
 
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.WaitResult;
+import android.app.WindowConfiguration;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -26,8 +29,11 @@ import android.os.SystemProperties;
 import android.os.SystemClock;
 import android.util.AtomicFile;
 import android.util.Slog;
+import android.view.Display;
 import android.view.SurfaceControl;
 import android.view.WindowInsets;
+import com.android.internal.inputmethod.SoftInputShowHideReason;
+import com.android.server.inputmethod.InputMethodManagerInternal;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -67,6 +73,9 @@ final class DroidloomTaskBackend {
     // Tasks with a shown FLAG_KEEP_SCREEN_ON window, as of the last surface placement.
     private final IdentityHashMap<Task, Boolean> mKeepScreenOn = new IdentityHashMap<>();
     private final IdentityHashMap<Task, Boolean> mPlacedKeepScreenOn = new IdentityHashMap<>();
+    // The focused FLAG_ALT_FOCUSABLE_IM overlay window we already hid the IME for,
+    // under mService.mGlobalLock.
+    private WindowState mHiddenImeForOverlay;
     // Pixels of each task the host's on-screen keyboard covers, under mService.mGlobalLock.
     private final IdentityHashMap<Task, Integer> mKeyboardInsets = new IdentityHashMap<>();
     // Pixels of each task's top and bottom edges the host's status bar and home
@@ -305,6 +314,64 @@ final class DroidloomTaskBackend {
             schedule();
         }
         mPlacedKeepScreenOn.clear();
+        hideImeBehindFocusedOverlay();
+    }
+
+    /**
+     * Droidloom uses Android's freeform windowing mode inside system_server so
+     * each task can match its host window's bounds and stay resumed beside
+     * others, while apps present as ordinary windows on the host rather than
+     * Android split-screen panes. Reporting FREEFORM to apps makes
+     * Activity.isInMultiWindowMode() true everywhere, causing apps like
+     * Telegram to skip hiding the keyboard for in-app panels and disable
+     * normal layouts. Translate FREEFORM to FULLSCREEN on client-facing copies
+     * while preserving MULTI_WINDOW (embedded panes) and PINNED (PiP).
+     */
+    static Configuration clientConfiguration(Configuration config) {
+        if (!ENABLED || config == null
+                || config.windowConfiguration.getWindowingMode()
+                        != WindowConfiguration.WINDOWING_MODE_FREEFORM) {
+            return config;
+        }
+        final Configuration copy = new Configuration(config);
+        copy.windowConfiguration.setWindowingMode(WindowConfiguration.WINDOWING_MODE_FULLSCREEN);
+        return copy;
+    }
+
+    /**
+     * On stock Android, a focusable window with FLAG_ALT_FOCUSABLE_IM (such as
+     * Telegram's attachment sheet or a modal popup menu) renders above the IME
+     * window while leaving the underlying window's IME open behind it. In
+     * Droidloom the whole task composites under the host's on-screen keyboard,
+     * so leaving that IME open covers the overlay and steals touches from it.
+     * Hide the IME through IMMS so the app, IMMS, headless IME, and host
+     * keyboard stay synchronized.
+     */
+    private void hideImeBehindFocusedOverlay() {
+        final DisplayContent display = mService.mRootWindowContainer.getDefaultDisplay();
+        if (display == null) {
+            mHiddenImeForOverlay = null;
+            return;
+        }
+        final WindowState focus = display.mCurrentFocus;
+        final InputTarget imeTarget = display.getImeInputTarget();
+        final WindowState imeWindow = imeTarget == null ? null : imeTarget.getWindowState();
+        final boolean overlayOverIme = focus != null
+                && focus.getTask() != null
+                && (focus.mAttrs.flags & FLAG_ALT_FOCUSABLE_IM) != 0
+                && (focus.mAttrs.flags & FLAG_NOT_FOCUSABLE) == 0
+                && imeWindow != null
+                && imeWindow.isRequestedVisible(WindowInsets.Type.ime());
+        if (!overlayOverIme) {
+            mHiddenImeForOverlay = null;
+            return;
+        }
+        if (focus == mHiddenImeForOverlay) {
+            return;
+        }
+        mHiddenImeForOverlay = focus;
+        InputMethodManagerInternal.get().hideInputMethod(
+                SoftInputShowHideReason.HIDE_UNSPECIFIED_WINDOW, Display.DEFAULT_DISPLAY);
     }
 
     void launchCompleted(WaitResult result, ActivityRecord record) {

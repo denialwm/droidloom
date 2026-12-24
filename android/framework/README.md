@@ -406,6 +406,15 @@ explicit services build, packaging and validation contract.
 the user every app and its data; `android/aosp-patches/0047` is its half in
 installd. See [`runtime-layout-v1.md`](../../docs/contracts/runtime-layout-v1.md).
 
+`0017-droidloom-client-windowing-mode.patch` translates Droidloom's internal
+`WINDOWING_MODE_FREEFORM` to `WINDOWING_MODE_FULLSCREEN` on client-facing
+`Configuration` copies (preserving `WINDOWING_MODE_MULTI_WINDOW` embedded panes
+and `WINDOWING_MODE_PINNED`), so apps do not report `isInMultiWindowMode()`
+true merely because `system_server` sizes tasks freely. `DroidloomTaskBackend`
+also hides the IME when a focused `FLAG_ALT_FOCUSABLE_IM` overlay window opens
+above an IME target, preventing the host on-screen keyboard from covering modal
+sheets and popups that stock Android Z-orders above its IME window.
+
 Android auto-power modes are enabled by the vendor framework overlay. The cell
 does not require a motion sensor to enter Doze: host display state drives Android
 interactivity, while Linux owns whole-host suspend and notification recovery

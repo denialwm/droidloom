@@ -10,12 +10,17 @@ the packaged APK when its hash changes, enables/selects the method, and enables
 IME requests with a hardware keyboard once after boot. No per-frame settings
 reads or editor polling are used.
 
-Panel dismissal is separate from an editable input connection. The headless
-method handles `hideWindow` directly: Android does not call `onWindowHidden`
-when no Android keyboard window was visible. A subsequent `restartInput` must
-preserve dismissal even if `EditorInfo.inputType` remains editable. An explicit
-show request or a genuinely new editor can re-enable it. `EditorVisibilityTest`
-covers hide-then-restart behavior on the host JVM.
+Panel visibility is separate from an editable input connection. Starting input
+on a focused editor (`onStartInput`) does not open the host keyboard until
+Android explicitly requests it (`onShowInputRequested`), matching stock Android
+when a screen focuses a text field without asking for the soft keyboard. Once
+shown, moving focus synchronously to another editable field in the same task
+keeps the panel open without an inactive gap, while switching tasks or finishing
+input clears visibility. The headless method handles `hideWindow` directly:
+Android does not call `onWindowHidden` when no Android keyboard window was
+visible. A subsequent `restartInput` preserves hidden state even if
+`EditorInfo.inputType` remains editable. `EditorVisibilityTest` covers these
+lifecycle transitions on the host JVM.
 
 IMMS annotates EditorInfo with the task ID of its validated editor window;
 WMS checks that window's owner UID and resolves the exact task without enumeration.

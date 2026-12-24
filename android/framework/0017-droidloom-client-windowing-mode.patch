@@ -1,0 +1,135 @@
+From: Droidloom <droidloom@localhost>
+Subject: [PATCH] wm: report freeform Droidloom tasks as fullscreen to apps
+
+Droidloom runs tasks in Android's freeform windowing mode inside system_server
+so each task can take its host window's bounds and stay resumed beside others.
+Exposing WINDOWING_MODE_FREEFORM to app processes makes
+Activity.isInMultiWindowMode() true everywhere, so apps such as Telegram skip
+hiding the soft keyboard for in-app panels and disable standard layouts.
+
+Translate WINDOWING_MODE_FREEFORM to WINDOWING_MODE_FULLSCREEN on client-facing
+Configuration copies while keeping system_server's own state and embedded
+MULTI_WINDOW or PINNED modes untouched. Gated by DroidloomTaskBackend.ENABLED.
+
+Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+
+diff --git a/services/core/java/com/android/server/wm/ActivityRecord.java b/services/core/java/com/android/server/wm/ActivityRecord.java
+index bd5c72a6e..76b799f5c 100644
+--- a/services/core/java/com/android/server/wm/ActivityRecord.java
++++ b/services/core/java/com/android/server/wm/ActivityRecord.java
+@@ -1392,7 +1392,8 @@ final class ActivityRecord extends WindowToken {
+                 config);
+ 
+         final MoveToDisplayItem item =
+-                new MoveToDisplayItem(token, displayId, config, activityWindowInfo);
++                new MoveToDisplayItem(token, displayId,
++                        DroidloomTaskBackend.clientConfiguration(config), activityWindowInfo);
+         mAtmService.getLifecycleManager().scheduleTransactionItem(app.getThread(), item);
+     }
+ 
+@@ -1407,7 +1408,8 @@ final class ActivityRecord extends WindowToken {
+                 + "config: %s", this, config);
+ 
+         final ActivityConfigurationChangeItem item = new ActivityConfigurationChangeItem(token,
+-                config, activityWindowInfo, getDisplayId());
++                DroidloomTaskBackend.clientConfiguration(config), activityWindowInfo,
++                getDisplayId());
+         mAtmService.getLifecycleManager().scheduleTransactionItem(app.getThread(), item);
+     }
+ 
+@@ -8968,8 +8970,9 @@ final class ActivityRecord extends WindowToken {
+                 (andResume ? "RESUMED" : "PAUSED"), this, Debug.getCallers(6));
+         final ClientTransactionItem callbackItem = new ActivityRelaunchItem(token,
+                 pendingResults, pendingNewIntents, configChangeFlags,
+-                new MergedConfiguration(getProcessGlobalConfiguration(),
+-                        getMergedOverrideConfiguration()),
++                new MergedConfiguration(
++                        DroidloomTaskBackend.clientConfiguration(getProcessGlobalConfiguration()),
++                        DroidloomTaskBackend.clientConfiguration(getMergedOverrideConfiguration())),
+                 preserveWindow, getActivityWindowInfo(), getDisplayId());
+         final ActivityLifecycleItem lifecycleItem;
+         if (andResume) {
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+index 81f96768b..458c53e88 100644
+--- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+@@ -7655,7 +7655,8 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+                         wpc.mName, wpc.getConfiguration());
+                 // The "info" can be the target of instrumentation.
+                 return new PreBindInfo(compatibilityInfoForPackageLocked(info),
+-                        new Configuration(wpc.getConfiguration()));
++                        DroidloomTaskBackend.clientConfiguration(
++                                new Configuration(wpc.getConfiguration())));
+             }
+         }
+ 
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
+index 5556bad5a..d6c93739f 100644
+--- a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
+@@ -1051,7 +1051,8 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
+                         : mService.mPackageUpdateManager.getPersistentStateForTask(task);
+         final LaunchActivityItem launchActivityItem = new LaunchActivityItem(r.token,
+                 r.intent, System.identityHashCode(r), r.info,
+-                procConfig, overrideConfig, deviceId,
++                DroidloomTaskBackend.clientConfiguration(procConfig),
++                DroidloomTaskBackend.clientConfiguration(overrideConfig), deviceId,
+                 r.getFilteredReferrer(r.launchedFromPackage), task.voiceInteractor,
+                 proc.getReportedProcState(), r.getSavedState(), persistentState,
+                 results, newIntents, r.takeSceneTransitionInfo(), isTransitionForward,
+diff --git a/services/core/java/com/android/server/wm/WindowContextListenerController.java b/services/core/java/com/android/server/wm/WindowContextListenerController.java
+index eb090ffe5..2d81b2e2b 100644
+--- a/services/core/java/com/android/server/wm/WindowContextListenerController.java
++++ b/services/core/java/com/android/server/wm/WindowContextListenerController.java
+@@ -390,7 +390,8 @@ class WindowContextListenerController {
+             mLastReportedDisplay = displayId;
+ 
+             mWpc.scheduleClientTransactionItem(
+-                    new WindowContextInfoChangeItem(mClientToken, config, displayId));
++                    new WindowContextInfoChangeItem(mClientToken,
++                            DroidloomTaskBackend.clientConfiguration(config), displayId));
+             mHasPendingConfiguration = false;
+         }
+ 
+diff --git a/services/core/java/com/android/server/wm/WindowProcessController.java b/services/core/java/com/android/server/wm/WindowProcessController.java
+index 845d861d6..efdffd325 100644
+--- a/services/core/java/com/android/server/wm/WindowProcessController.java
++++ b/services/core/java/com/android/server/wm/WindowProcessController.java
+@@ -492,7 +492,8 @@ public class WindowProcessController extends ConfigurationContainer<Configuratio
+             synchronized (mLastReportedConfiguration) {
+                 onConfigurationChangePreScheduled(mLastReportedConfiguration);
+                 configurationChangeItem = new ConfigurationChangeItem(
+-                        mLastReportedConfiguration, mLastTopActivityDeviceId);
++                        DroidloomTaskBackend.clientConfiguration(mLastReportedConfiguration),
++                        mLastTopActivityDeviceId);
+             }
+             // Schedule immediately to make sure the app component (e.g. receiver, service) can get
+             // the latest configuration in their lifecycle callbacks (e.g. onReceive, onCreate).
+@@ -1974,7 +1975,9 @@ public class WindowProcessController extends ConfigurationContainer<Configuratio
+ 
+         onConfigurationChangePreScheduled(config);
+         scheduleClientTransactionItem(
+-                thread, new ConfigurationChangeItem(config, mLastTopActivityDeviceId));
++                thread, new ConfigurationChangeItem(
++                        DroidloomTaskBackend.clientConfiguration(config),
++                        mLastTopActivityDeviceId));
+     }
+ 
+     private void onConfigurationChangePreScheduled(@NonNull Configuration config) {
+diff --git a/services/core/java/com/android/server/wm/WindowState.java b/services/core/java/com/android/server/wm/WindowState.java
+index c48530eff..b6318b992 100644
+--- a/services/core/java/com/android/server/wm/WindowState.java
++++ b/services/core/java/com/android/server/wm/WindowState.java
+@@ -3833,8 +3833,10 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+         // activity restart. We instead hand back the last reported {@link MergedConfiguration}.
+         if (useLatestConfig || (relayoutVisible && (mActivityRecord == null
+                 || mActivityRecord.isVisibleRequested()))) {
+-            final Configuration globalConfig = getProcessGlobalConfiguration();
+-            final Configuration overrideConfig = getMergedOverrideConfiguration();
++            final Configuration globalConfig =
++                    DroidloomTaskBackend.clientConfiguration(getProcessGlobalConfiguration());
++            final Configuration overrideConfig =
++                    DroidloomTaskBackend.clientConfiguration(getMergedOverrideConfiguration());
+             outMergedConfiguration.setConfiguration(globalConfig, overrideConfig);
+             if (outMergedConfiguration != mLastReportedConfiguration) {
+                 mLastReportedConfiguration.setTo(outMergedConfiguration);

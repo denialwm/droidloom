@@ -8,31 +8,51 @@ public final class EditorVisibilityTest {
 
     public static void main(String[] args) {
         EditorVisibility state = new EditorVisibility();
-        state.start(true, false);
+        // Starting input on a newly focused editor does not open the keyboard
+        // without an explicit show request from Android.
+        state.start(true, false, true);
+        check(!state.isVisible());
+        // Tapping the field requests the soft keyboard.
+        state.show(true);
         check(state.isVisible());
         state.hide();
         check(!state.isVisible());
         // Phone hides its keyboard, then restarts a still-editable connection.
-        state.start(true, true);
+        state.start(true, true, false);
         check(!state.isVisible());
-        state.start(true, true);
+        state.start(true, true, false);
         check(!state.isVisible());
         // Explicitly refocusing/showing the same editor is allowed.
         state.show(true);
         check(state.isVisible());
-        state.start(true, true);
+        state.start(true, true, false);
+        check(state.isVisible());
+        // Moving focus to another editable field in the same task keeps an open
+        // keyboard up (e.g. pressing Next on the OSK).
+        state.start(true, false, false);
+        check(state.isVisible());
+        // Switching to a different task does not carry the previous task's
+        // keyboard across without a show request for the new task.
+        state.start(true, false, true);
+        check(!state.isVisible());
+        state.show(true);
         check(state.isVisible());
         state.hide();
         state.finish();
         check(!state.isVisible());
-        // A genuinely new editor has a new visibility lifecycle.
-        state.start(true, false);
+        // A genuinely new editor still waits for a show request.
+        state.start(true, false, false);
+        check(!state.isVisible());
+        state.show(true);
         check(state.isVisible());
-        state.start(false, true);
+        state.start(false, true, false);
         check(!state.isVisible());
         state.show(false);
         check(!state.isVisible());
-        state.start(true, false);
+        state.start(true, false, false);
+        check(!state.isVisible());
+        state.show(true);
+        check(state.isVisible());
         state.finish();
         check(!state.isVisible());
         state.show(true);
@@ -41,13 +61,13 @@ public final class EditorVisibilityTest {
         check(state.dismissFromHost(5, 5));
         check(!state.isVisible());
         check(!state.dismissFromHost(5, 5));
-        state.start(true, true);
+        state.start(true, true, false);
         check(!state.isVisible());
         // A second tap on the same focused editor asks to show again.
         state.show(true);
         check(state.isVisible());
         check(!state.dismissFromHost(5, 6));
         check(state.isVisible());
-        System.out.println("EditorVisibility: 20 lifecycle assertions passed");
+        System.out.println("EditorVisibility: 27 lifecycle assertions passed");
     }
 }

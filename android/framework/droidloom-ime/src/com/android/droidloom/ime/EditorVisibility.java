@@ -1,32 +1,38 @@
 package com.android.droidloom.ime;
 
-/** An editable InputConnection may remain alive while its keyboard is hidden. */
+/**
+ * An editable InputConnection may remain alive while its keyboard is hidden,
+ * and starting input on a focused editor does not open the keyboard until
+ * Android requests it.
+ */
 final class EditorVisibility {
-    private boolean dismissed;
-    private boolean visible;
+    private boolean showRequested;
+    private boolean editable;
 
-    void start(boolean editable, boolean restarting) {
-        if (!restarting) dismissed = false;
-        visible = editable && !dismissed;
+    void start(boolean editable, boolean restarting, boolean taskChanged) {
+        this.editable = editable;
+        if (!editable || (!restarting && taskChanged)) showRequested = false;
     }
 
     void show(boolean editable) {
-        dismissed = false;
-        visible = editable;
+        this.editable = editable;
+        showRequested = editable;
     }
 
     void hide() {
-        dismissed = true;
-        visible = false;
+        showRequested = false;
     }
 
-    void finish() { visible = false; }
+    void finish() {
+        editable = false;
+        showRequested = false;
+    }
 
     boolean dismissFromHost(long requestedShow, long currentShow) {
-        if (!visible || requestedShow != currentShow) return false;
+        if (!isVisible() || requestedShow != currentShow) return false;
         hide();
         return true;
     }
 
-    boolean isVisible() { return visible; }
+    boolean isVisible() { return showRequested && editable; }
 }
