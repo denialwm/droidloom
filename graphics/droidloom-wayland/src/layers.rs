@@ -443,6 +443,30 @@ struct MergedLaneFrame {
     fence: Option<OwnedFd>,
 }
 
+/// Buffer ID whose layout a frame lane on `layer` should inherit: from the
+/// waiting scene while an async commit is parked (SurfaceFlinger sends
+/// `BindLane` right after its commit, before the next grant commits it),
+/// otherwise from the last shown scene.
+fn lane_layout_buffer<T>(
+    waiting: bool,
+    staged: &wire::Staging<T>,
+    last_layers: &[Layer],
+    layer: u64,
+) -> Option<u64> {
+    if waiting {
+        if let Some(l) = staged.sent().find(|l| l.id == layer) {
+            return (l.buffer != 0).then_some(l.buffer);
+        }
+        if !staged.kept_ids().any(|id| id == layer) {
+            return None;
+        }
+    }
+    last_layers
+        .iter()
+        .find(|l| l.id == layer && l.buffer != 0)
+        .map(|l| l.buffer)
+}
+
 /// The newest due, imported frame of each kept layer's lane; due frames
 /// older than it go back unshown, as SurfaceFlinger drops them.
 fn due_kept_lane_frames(
@@ -1140,6 +1164,18 @@ impl Stream {
         }
     }
 
+    /// Allocation layout `SurfaceFlinger` registered for `layer`, including
+    /// when its first or updated scene is still parked in `waiting`.
+    fn lane_layout(&self, layer: u64) -> Option<Buffer> {
+        let buffer = lane_layout_buffer(
+            self.waiting.is_some(),
+            &self.staged,
+            &self.last_layers,
+            layer,
+        )?;
+        self.buffers.get(&buffer).map(|b| b.metadata.clone())
+    }
+
     /// End one lane here, say why, and tell `SurfaceFlinger`, which revokes
     /// it.
     fn end_lane(&mut self, layer: u64, why: &str) -> Result<(), PresenterError> {
@@ -1650,13 +1686,9 @@ impl App {
                 let releases = SeqPacket::from_owned_fd(fds.next().unwrap())?;
                 socket.set_nonblocking(true)?;
                 releases.set_nonblocking(true)?;
-                // Lane allocations match what SurfaceFlinger sent for the layer.
-                let layout = stream
-                    .last_layers
-                    .iter()
-                    .find(|l| l.id == layer && l.buffer != 0)
-                    .and_then(|l| stream.buffers.get(&l.buffer))
-                    .map(|b| b.metadata.clone());
+                // Lane allocations match what SurfaceFlinger sent for the layer,
+                // including a newly added or updated layer in a parked scene.
+                let layout = stream.lane_layout(layer);
                 let full =
                     stream.lanes.len() >= wire::MAX_LAYERS && !stream.lanes.contains_key(&layer);
                 let lane = FrameLane {
@@ -1681,6 +1713,14 @@ impl App {
                     shown: None,
                 };
                 if layout.is_none() || full {
+                    let why = if full {
+                        "too many lanes"
+                    } else {
+                        "layer has no buffer"
+                    };
+                    eprintln!(
+                        "Droidloom frame lane {generation} for layer {layer} ended here: {why}"
+                    );
                     lane.end();
                     stream
                         .events
@@ -3010,7 +3050,7 @@ mod update_tests;
 mod tests {
     use super::{
         BTreeMap, Buffer, Cadence, FrameLane, Geometry, LANE_BIT, Layer, Rc, SeqPacket, VecDeque,
-        carrier_size, covered_by_opaque_layer, lane, lane_frame_due,
+        carrier_size, covered_by_opaque_layer, lane, lane_frame_due, lane_layout_buffer, wire,
     };
 
     #[test]
@@ -3358,5 +3398,66 @@ mod tests {
         }
         assert!(carrier_size(0, 1356).is_err());
         assert!(carrier_size(610, 0).is_err());
+    }
+
+    #[test]
+    fn lane_layout_uses_parked_scene_when_commit_is_waiting() {
+        let mut kept_prev = fixture();
+        kept_prev.id = 1;
+        kept_prev.buffer = 10;
+
+        let mut updated_prev = fixture();
+        updated_prev.id = 2;
+        updated_prev.buffer = 20;
+
+        let mut solid_prev = fixture();
+        solid_prev.id = 3;
+        solid_prev.buffer = 30;
+
+        let mut removed_prev = fixture();
+        removed_prev.id = 4;
+        removed_prev.buffer = 40;
+
+        let last_layers = vec![kept_prev, updated_prev, solid_prev, removed_prev];
+
+        let mut staged = wire::Staging::<()>::default();
+        let mut kept = fixture();
+        kept.id = 1;
+        kept.buffer = 0;
+        kept.ticket = 0;
+        kept.keep = true;
+        assert!(staged.push(kept, None));
+
+        let mut updated = fixture();
+        updated.id = 2;
+        updated.buffer = 21;
+        assert!(staged.push(updated, None));
+
+        let mut solid = fixture();
+        solid.id = 3;
+        solid.buffer = 0;
+        assert!(staged.push(solid, None));
+
+        let mut added = fixture();
+        added.id = 5;
+        added.buffer = 50;
+        assert!(staged.push(added, None));
+
+        // Matches submit_layer_scene: fill_kept runs before the scene parks.
+        assert!(staged.fill_kept(|id| (id == 1).then_some((10, 1))));
+
+        // While parked, BindLane sees newly added and updated layers from the
+        // parked scene, kept layers from last_layers, and rejects solid/removed.
+        assert_eq!(lane_layout_buffer(true, &staged, &last_layers, 5), Some(50));
+        assert_eq!(lane_layout_buffer(true, &staged, &last_layers, 2), Some(21));
+        assert_eq!(lane_layout_buffer(true, &staged, &last_layers, 1), Some(10));
+        assert_eq!(lane_layout_buffer(true, &staged, &last_layers, 3), None);
+        assert_eq!(lane_layout_buffer(true, &staged, &last_layers, 4), None);
+
+        // Without a waiting commit, staged is ignored and last_layers decides.
+        assert_eq!(lane_layout_buffer(false, &staged, &last_layers, 5), None);
+        assert_eq!(lane_layout_buffer(false, &staged, &last_layers, 2), Some(20));
+        assert_eq!(lane_layout_buffer(false, &staged, &last_layers, 3), Some(30));
+        assert_eq!(lane_layout_buffer(false, &staged, &last_layers, 4), Some(40));
     }
 }
