@@ -1,6 +1,41 @@
+diff --git a/services/core/java/com/android/server/wm/ActivityStarter.java b/services/core/java/com/android/server/wm/ActivityStarter.java
+index 749c41962..dd4137d11 100644
+--- a/services/core/java/com/android/server/wm/ActivityStarter.java
++++ b/services/core/java/com/android/server/wm/ActivityStarter.java
+@@ -2104,6 +2104,12 @@ class ActivityStarter {
+             }
+         }
+ 
++        if (mService.mDroidloomTasks != null && targetTask != null
++                && mDoResume && !avoidMoveToFront() && !mLaunchTaskBehind
++                && (mSourceRecord == null || mSourceRecord.getTask() != targetTask)) {
++            mService.mDroidloomTasks.beforeStartIntoTask(targetTask);
++        }
++
+         final ActivityRecord targetTaskTop = newTask
+                 ? null : targetTask.getTopNonFinishingActivity();
+         if (targetTaskTop != null) {
+@@ -2134,6 +2140,15 @@ class ActivityStarter {
+         if (topRootTask != null) {
+             startResult = deliverToCurrentTopIfNeeded(topRootTask, intentGrants);
+             if (startResult != START_SUCCESS) {
++                if (startResult == START_DELIVERED_TO_TOP && mService.mDroidloomTasks != null
++                        && mDoResume && !avoidMoveToFront() && !mLaunchTaskBehind
++                        && mLastStartActivityRecord != null) {
++                    final Task deliveredTask = mLastStartActivityRecord.getTask();
++                    if (deliveredTask != null && deliveredTask != targetTask
++                            && (mSourceRecord == null || mSourceRecord.getTask() != deliveredTask)) {
++                        mService.mDroidloomTasks.beforeStartIntoTask(deliveredTask);
++                    }
++                }
+                 return startResult;
+             }
+         }
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+index 3d9932226..81f96768b 100644
 --- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
 +++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
-@@ -894,6 +894,16 @@
+@@ -894,6 +894,16 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
          mBackNavigationController = new BackNavigationController();
      }
  
@@ -17,7 +52,7 @@
      public void onSystemReady() {
          synchronized (mGlobalLock) {
              final PackageManager pm = mContext.getPackageManager();
-@@ -909,6 +919,7 @@
+@@ -909,6 +919,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
                      GrammaticalInflectionManagerInternal.class);
              mPackageUpdateManager.onSystemReady();
          }
@@ -25,20 +60,11 @@
      }
  
      public void onInitPowerManagement() {
---- a/services/core/java/com/android/server/wm/TaskChangeNotificationController.java
-+++ b/services/core/java/com/android/server/wm/TaskChangeNotificationController.java
-@@ -311,6 +311,8 @@
-     }
- 
-     private void forAllLocalListeners(TaskStackConsumer callback, Message message) {
-+        DroidloomTaskBackend backend = mTaskSupervisor.mService.mDroidloomTasks;
-+        if (backend != null) backend.schedule();
-         synchronized (mLocalTaskStackListeners) {
-             for (int i = mLocalTaskStackListeners.size() - 1; i >= 0; i--) {
-                 try {
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
+index 3a483eeb6..5556bad5a 100644
 --- a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
 +++ b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
-@@ -665,6 +665,7 @@
+@@ -665,6 +665,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
              final WaitResult w = info.mResult;
              w.timeout = timeout;
              w.who = r.mActivityComponent;
@@ -46,7 +72,7 @@
              w.totalTime = totalTime;
              w.launchState = launchState;
              mWaitingActivityLaunched.remove(i);
-@@ -697,6 +698,7 @@
+@@ -697,6 +698,7 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
                  // Unlike START_TASK_TO_FRONT, When an intent is delivered to top, there
                  // will be no followup launch signals. Assign the result and launched component.
                  w.who = r.mActivityComponent;
@@ -54,9 +80,11 @@
                  mWaitingActivityLaunched.remove(i);
                  changed = true;
              }
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index c55085d3e..d856efcf3 100644
 --- a/services/core/java/com/android/server/wm/DisplayContent.java
 +++ b/services/core/java/com/android/server/wm/DisplayContent.java
-@@ -831,6 +831,9 @@
+@@ -831,6 +831,9 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
       */
      private WindowState mTmpHoldScreenWindow;
  
@@ -66,7 +94,7 @@
      /** Last window that obscures all windows below. */
      private WindowState mObscuringWindow;
  
-@@ -1137,6 +1140,7 @@
+@@ -1137,6 +1140,7 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
              // Take care of the window being ready to display.
              w.mWinAnimator.commitFinishDrawingLocked();
          }
@@ -74,7 +102,7 @@
  
          // Update effect.
          w.mObscured = mTmpApplySurfaceChangesTransactionState.obscured;
-@@ -1382,9 +1386,11 @@
+@@ -1382,9 +1386,11 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
      private void beginHoldScreenUpdate() {
          mTmpHoldScreenWindow = null;
          mObscuringWindow = null;
@@ -86,9 +114,11 @@
          final boolean hold = mTmpHoldScreenWindow != null;
          if (hold && mTmpHoldScreenWindow != mHoldScreenWindow) {
              mHoldScreenWakeLock.setWorkSource(new WorkSource(mTmpHoldScreenWindow.mSession.mUid,
+diff --git a/services/core/java/com/android/server/wm/Task.java b/services/core/java/com/android/server/wm/Task.java
+index ef60ace52..4c49aa395 100644
 --- a/services/core/java/com/android/server/wm/Task.java
 +++ b/services/core/java/com/android/server/wm/Task.java
-@@ -7298,6 +7298,11 @@
+@@ -7298,6 +7298,11 @@ class Task extends TaskFragment {
                  task.getRequestedOverrideConfiguration().windowConfiguration.setActivityType(
                          mActivityType);
              }
@@ -100,9 +130,24 @@
  
              if (mParent != null) {
                  if (mParent instanceof Task) {
+diff --git a/services/core/java/com/android/server/wm/TaskChangeNotificationController.java b/services/core/java/com/android/server/wm/TaskChangeNotificationController.java
+index 786ad8648..524ffaf97 100644
+--- a/services/core/java/com/android/server/wm/TaskChangeNotificationController.java
++++ b/services/core/java/com/android/server/wm/TaskChangeNotificationController.java
+@@ -311,6 +311,8 @@ class TaskChangeNotificationController {
+     }
+ 
+     private void forAllLocalListeners(TaskStackConsumer callback, Message message) {
++        DroidloomTaskBackend backend = mTaskSupervisor.mService.mDroidloomTasks;
++        if (backend != null) backend.schedule();
+         synchronized (mLocalTaskStackListeners) {
+             for (int i = mLocalTaskStackListeners.size() - 1; i >= 0; i--) {
+                 try {
+diff --git a/services/core/java/com/android/server/wm/WindowState.java b/services/core/java/com/android/server/wm/WindowState.java
+index 530d53c9e..c48530eff 100644
 --- a/services/core/java/com/android/server/wm/WindowState.java
 +++ b/services/core/java/com/android/server/wm/WindowState.java
-@@ -843,6 +843,10 @@
+@@ -843,6 +843,10 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
          if (mRequestedVisibleTypes != requestedVisibleTypes) {
              final int changedTypes = mRequestedVisibleTypes ^ requestedVisibleTypes;
              mRequestedVisibleTypes = requestedVisibleTypes;
@@ -113,7 +158,7 @@
              return changedTypes;
          }
          return 0;
-@@ -2782,7 +2786,10 @@
+@@ -2782,7 +2786,10 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
       * @param inOutRect The rectangle to update.
       */
      private void adjustRegionInFreeformWindowMode(Rect inOutRect) {

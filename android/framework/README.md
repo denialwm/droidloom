@@ -257,7 +257,11 @@ resize/transition and removal paths. Socket reads/acknowledgements never hold
 that lock. A window Denial minimizes (xdg `suspended`) hides its task with the
 task-organizer force-hidden flag, so the app pauses and stops as when leaving
 an app on a phone and stays stopped if Android reorders tasks. Show and host
-focus clear the flag; focus brings the task forward. This control path makes no task-list query or reflective call.
+focus clear the flag; focus brings the task forward. An external activity start
+that brings an existing task to the front (such as a notification tap, widget,
+link, or another app) clears the force-hidden flag in `ActivityStarter` before
+the task is moved and resumed, and requests host activation even when that task
+was already Android's focused task. This control path makes no task-list query or reflective call.
 
 The `DisplayContent` hunk of `0005-droidloom-authoritative-tasks.patch` reports
 every shown `FLAG_KEEP_SCREEN_ON` window of the default display to the backend

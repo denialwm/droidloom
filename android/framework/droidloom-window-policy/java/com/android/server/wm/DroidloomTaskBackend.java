@@ -63,6 +63,8 @@ final class DroidloomTaskBackend {
     // A new system_server in the same boot must not reuse earlier incarnations.
     private long mNextIncarnation = SystemClock.elapsedRealtimeNanos();
     private Task mHostFocused;
+    private Task mActivationTarget;
+    private long mActivationSerial;
     // The density the host last gave a window, which the next one most
     // likely gets too; 0 is the display's own.
     private int mNewTaskDensity;
@@ -94,6 +96,7 @@ final class DroidloomTaskBackend {
     private final IdentityHashMap<Task, Snapshot> mInputPublished = new IdentityHashMap<>();
     private long mEpoch;
     private Task mFocused;
+    private long mPublishedActivationSerial;
     private final Runnable mReconcile = this::reconcile;
     private final Runnable mHealth = this::checkConnection;
 
@@ -119,16 +122,17 @@ final class DroidloomTaskBackend {
     private static final class Snapshot {
         final Task token;
         final int id, user, display, parent;
-        final long incarnation;
+        final long incarnation, activationSerial;
         final String owner;
         final boolean ready, focused, hostFocused, keepScreenOn, fullscreen;
         final Rect bounds;
         final IBinder inputToken;
         final IBinder[] otherPanes;
-        Snapshot(Task task, long incarnation, boolean hostFocused, boolean keepScreenOn,
-                Task createdOver, int lastParent, String lastOwner) {
+        Snapshot(Task task, long incarnation, boolean hostFocused, long activationSerial,
+                boolean keepScreenOn, Task createdOver, int lastParent, String lastOwner) {
             token = task; id = task.mTaskId; user = task.mUserId;
             display = task.getDisplayId(); this.incarnation = incarnation;
+            this.activationSerial = activationSerial;
             ActivityRecord top = task.getTopNonFinishingActivity();
             boolean widgetSetupRoot = WIDGET_SETUP_ACTIVITY.equals(task.realActivity);
             boolean widgetSetupTop = top != null && WIDGET_SETUP_ACTIVITY.equals(top.mActivityComponent);
@@ -386,8 +390,10 @@ final class DroidloomTaskBackend {
             mIncarnations.put(task, incarnation);
         }
         Snapshot published = mPublished.get(task);
-        return new Snapshot(task, incarnation, task == mHostFocused, mKeepScreenOn.containsKey(task),
-                mCreatedOver.get(task), published == null ? 0 : published.parent,
+        return new Snapshot(task, incarnation, task == mHostFocused,
+                task == mActivationTarget ? mActivationSerial : 0,
+                mKeepScreenOn.containsKey(task), mCreatedOver.get(task),
+                published == null ? 0 : published.parent,
                 published == null ? null : published.owner);
     }
 
@@ -409,6 +415,9 @@ final class DroidloomTaskBackend {
             mSystemInsets.keySet().retainAll(live.keySet());
             mTransformHints.keySet().retainAll(live.keySet());
             mHostBounds.keySet().retainAll(live.keySet());
+            if (mActivationTarget != null && !live.containsKey(mActivationTarget)) {
+                mActivationTarget = null;
+            }
         }
         return tasks;
     }
@@ -449,9 +458,13 @@ final class DroidloomTaskBackend {
         }
         for (Snapshot task : tasks) {
             if (task.owner == null || (!task.ready && !mPublished.containsKey(task.token))) continue;
-            if (task.publish(task.focused && task.token != mFocused && !task.hostFocused) != null) {
+            final boolean requested = task.activationSerial > mPublishedActivationSerial;
+            final boolean activate = task.focused
+                    && (requested || (task.token != mFocused && !task.hostFocused));
+            if (task.publish(activate) != null) {
                 mPublished.put(task.token, task);
                 if (task.focused) mFocused = task.token;
+                if (activate && requested) mPublishedActivationSerial = task.activationSerial;
             }
             else { retry = true; break; }
         }
@@ -510,6 +523,7 @@ final class DroidloomTaskBackend {
                 case 1:
                     // Host focus implies the window is shown.
                     setHostHidden(task, false);
+                    mActivationTarget = null;
                     mHostFocused = task;
                     mService.setFocusedTask(task.mTaskId, null /* touchedActivity */);
                     if (!task.isFocused()) mHostFocused = null;
@@ -541,6 +555,7 @@ final class DroidloomTaskBackend {
                 case 5:
                     setHostHidden(task, command[4] == 4);
                     if (command[4] == 4) {
+                        if (mActivationTarget == task) mActivationTarget = null;
                         // Hiding a task moves Android's focus to the one below
                         // it, such as the app behind a dialog. That is the
                         // host's doing, not that app asking for the front.
@@ -736,6 +751,37 @@ final class DroidloomTaskBackend {
         mService.mChainTracker.end();
     }
 
+    /**
+     * An activity start from outside {@code task} (a notification tap, widget,
+     * link, or another app) is bringing {@code task} forward. Clear any
+     * host-hidden flag before ActivityStarter moves and resumes it, and request
+     * host activation even if {@code task} was already Android's focused task
+     * while another host window had focus. Under mService.mGlobalLock.
+     */
+    void beforeStartIntoTask(Task task) {
+        if (task == null || !task.isAttached() || task.mTaskId <= 0 || task.mUserId != 0
+                || task.getDisplayId() != 0 || !task.isLeafTask()
+                || !task.isActivityTypeStandard() || task.realActivity == null) {
+            return;
+        }
+        final int flag = TaskFragment.FLAG_FORCE_HIDDEN_FOR_TASK_ORG;
+        if ((task.mForceHiddenFlags & flag) != 0) {
+            final TransitionController transitions = mService.getTransitionController();
+            transitions.collect(task);
+            final ActivityRecord top = task.getTopNonFinishingActivity();
+            if (top != null) {
+                transitions.collect(top);
+            }
+            task.setForceHidden(flag, false);
+        }
+        if (mHostFocused == task) {
+            mHostFocused = null;
+        }
+        mActivationTarget = task;
+        mActivationSerial++;
+        schedule();
+    }
+
     /** Launch through the real ActivityStarter; retain the exact completed record. */
     String launch(String owner, ComponentName component, int user, Rect bounds) throws Exception {
         if (user != 0 || owner == null || !owner.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")
@@ -904,7 +950,13 @@ final class DroidloomTaskBackend {
             if (!task.publishInput()) return null;
             mInputPublished.put(task.token, task);
             long[] binding = task.publish(true);
-            if (binding != null) mPublished.put(task.token, task);
+            if (binding != null) {
+                mPublished.put(task.token, task);
+                if (task.focused) mFocused = task.token;
+                if (task.activationSerial > mPublishedActivationSerial) {
+                    mPublishedActivationSerial = task.activationSerial;
+                }
+            }
             schedule();
             return binding;
         });
