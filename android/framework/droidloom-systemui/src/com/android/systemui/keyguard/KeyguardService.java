@@ -29,6 +29,7 @@ public final class KeyguardService extends Service {
     private volatile int userId;
     private LockPatternUtils locks;
     private final ArrayList<IKeyguardStateCallback> callbacks = new ArrayList<>();
+    /** The state trust was last told to read; null once a new listener has joined. */
     private Boolean reported;
     private boolean credentialLocked() {
         return locks.isSecure(userId)
@@ -46,14 +47,21 @@ public final class KeyguardService extends Service {
         callback.onTrustedChanged(false);
         callback.onSimSecureStateChanged(false);
     }
+    /**
+     * The window manager takes the keyguard as showing until this tells it, and trust reads it
+     * there: whatever was announced before left trust with a locked device. announce() follows.
+     */
     private void monitor(IKeyguardStateCallback callback) throws RemoteException {
         if (callback == null) return;
-        synchronized (callbacks) { if (!callbacks.contains(callback)) callbacks.add(callback); }
+        synchronized (callbacks) {
+            if (!callbacks.contains(callback)) callbacks.add(callback);
+            reported = null;
+        }
         state(callback);
     }
     private final EmptyKeyguard binder = new EmptyKeyguard() {
         @Override public void addStateMonitorCallback(IKeyguardStateCallback callback)
-                throws RemoteException { monitor(callback); }
+                throws RemoteException { monitor(callback); announce(); }
         @Override public void verifyUnlock(IKeyguardExitCallback callback) throws RemoteException {
             if (callback != null) callback.onKeyguardExitResult(!locked());
         }
@@ -76,10 +84,11 @@ public final class KeyguardService extends Service {
                 boolean timeoutRequested, Bundle options) throws RemoteException {
             userId = restored.userId;
             monitor(callback);
+            if (drawn != null) drawn.onDrawn();
+            announce();
             // A timeout requested before SystemUI connected marks the keyguard showing right
             // after this call returns.
             if (timeoutRequested) MAIN.post(KeyguardService.this::announce);
-            if (drawn != null) drawn.onDrawn();
         }
     };
     @Override public void onCreate() {
@@ -87,7 +96,10 @@ public final class KeyguardService extends Service {
         locks = new LockPatternUtils(this);
         SystemProperties.addChangeCallback(this::announce);
     }
-    /** Resends the state when the credential is verified, or the window manager assumed a lock. */
+    /**
+     * Resends the state when the credential is verified, a listener joined, or the window manager
+     * assumed a lock.
+     */
     private void announce() {
         boolean locked;
         synchronized (callbacks) {
