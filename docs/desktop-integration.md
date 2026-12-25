@@ -32,7 +32,8 @@ The host prefers ext-data-control, supports wlr-data-control and falls back to
 core Wayland clipboard access. The core path needs keyboard focus and an input
 serial for selection writes; background synchronization depends on compositor
 capabilities. Transfers are bounded, generation tracked and kept out of logs.
-Primary selection is separate.
+Primary selection is separate. While Android is locked it hides its clips from the
+adapter, which then sends nothing: a hidden clip is not an empty one.
 
 ## Notifications
 

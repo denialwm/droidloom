@@ -1,6 +1,7 @@
 /* Copyright 2026 Droidloom. SPDX-License-Identifier: GPL-3.0-or-later */
 package com.android.systemui.clipboard;
 
+import android.app.KeyguardManager;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -27,6 +28,7 @@ public final class ClipboardBridge implements AutoCloseable {
     private static final String ORIGIN="com.android.droidloom.clipboard.origin";
     private final Context context;
     private final ClipboardManager clipboard;
+    private final KeyguardManager keyguard;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Object monitor=new Object();
     private final ArrayDeque<JSONObject> controls=new ArrayDeque<>();
@@ -46,6 +48,7 @@ public final class ClipboardBridge implements AutoCloseable {
     public ClipboardBridge(Context context){
         this.context=context;
         clipboard=context.getSystemService(ClipboardManager.class);
+        keyguard=context.getSystemService(KeyguardManager.class);
         directory=new File(context.getCacheDir(), "droidloom-clipboard");
     }
     public void start(){
@@ -57,12 +60,17 @@ public final class ClipboardBridge implements AutoCloseable {
     }
     private void changed(){
         ClipDescription description=clipboard.getPrimaryClipDescription();
-        if(description==null && "clear".equals(imported))return;
+        if(description==null && ("clear".equals(imported)||hidden()))return;
         if(description!=null && description.getExtras()!=null
                 && imported!=null && imported.equals(description.getExtras().getString(ORIGIN)))return;
         localChanges++;
         synchronized(monitor){changed=true;monitor.notifyAll();}
     }
+    /**
+     * While Android is locked it takes a new clip but reads every clip back as none, also the one
+     * just imported. That is not an empty clipboard, and exporting it would clear the desktop's.
+     */
+    private boolean hidden(){return keyguard.isDeviceLocked();}
     public void dump(PrintWriter out){
         out.println("DROIDLOOM_CLIPBOARD_ABI=1;");
         out.println("clipboardConnected="+(socket!=null)+" imports="+imports+" exports="+exports);
@@ -125,6 +133,11 @@ public final class ClipboardBridge implements AutoCloseable {
     private Stored snapshot() throws Exception {
         long expectedChanges=localChanges;
         ClipData clip=clipboard.getPrimaryClip();
+        if(clip==null){
+            if(hidden())return null;
+            // Android may have unlocked since that read.
+            clip=clipboard.getPrimaryClip();
+        }
         if(clip!=null&&clip.getDescription().getExtras()!=null){
             String origin=clip.getDescription().getExtras().getString(ORIGIN);
             if(origin!=null&&origin.equals(imported))return null;
