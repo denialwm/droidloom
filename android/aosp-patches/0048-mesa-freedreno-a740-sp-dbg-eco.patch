@@ -1,0 +1,19 @@
+freedreno: update SP_DBG_ECO_CNTL magic reg value on A740
+
+Upstream c534b8df8331 by Zan Dobersek, in Mesa 26.3.1 and later; this goes
+when the pinned Mesa moves there. On the A740 the register follows newer
+versions of the proprietary driver. With the changed bit unset, even trivial
+Vulkan content hangs the GPU at random (droidloom#195).
+
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -938,7 +938,7 @@ a740_raw_magic_regs = [
+         [A6XXRegs.REG_A7XX_UCHE_UNKNOWN_0E10, 0x00000000],
+         [A6XXRegs.REG_A7XX_UCHE_UNKNOWN_0E11, 0x00000000],
+         [A6XXRegs.REG_A7XX_SP_HLSQ_DBG_ECO_CNTL, 0x00000000],
+-        [A6XXRegs.REG_A6XX_SP_DBG_ECO_CNTL, 0x10000000],
++        [A6XXRegs.REG_A6XX_SP_DBG_ECO_CNTL, 0x10200000],
+         [A6XXRegs.REG_A6XX_PC_MODE_CNTL,    0x1f1f],
+         [A6XXRegs.REG_A6XX_PC_DBG_ECO_CNTL, 0x00100000],
+         [A6XXRegs.REG_A7XX_PC_UNKNOWN_9E24, 0x21585600],

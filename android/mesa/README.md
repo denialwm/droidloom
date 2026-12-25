@@ -72,6 +72,12 @@ Runtime patches under `android/aosp-patches/`:
 - `0042-mesa-panfrost-g78-g710.patch`: model entries for the Mali-G78 (Pixel 6)
   and Mali-G710 (Pixel 7). It stays out of the shader cache identity, which
   only Adreno drivers read.
+- `0048-mesa-freedreno-a740-sp-dbg-eco.patch`: the Adreno 740's
+  `SP_DBG_ECO_CNTL` from Mesa 26.3.1. With 26.3.0's value even simple Vulkan
+  content, such as an app's HWUI, hangs the GPU at random. Same change as the
+  phones' host Mesa (Phonewave recipe `mesa-denial`). No shader depends on it,
+  so it stays out of the shader cache identity too. Drop it when the pinned
+  Mesa moves to 26.3.1 or later.
 
 Validate a new host using real Android allocations, raw DMA-BUF and native
 Android EGL imports, GPU rendering/readback, native fences and synchronized CPU
