@@ -36,11 +36,22 @@ key/value/permission validation remains unchanged.
 The projection also supplies `libnetd_updatable.so` with the maintained
 `0009-netd-bpf-pid-namespace.patch`. Netd's identity map must contain the TGID
 used by `bpf_get_current_pid_tgid`, not a container-local `getpid()` value.
-Inside a marked Droidloom cell, a temporary, unattached BPF syscall program
-queries that identity using the existing CAP_BPF capability. It is run once
-and closed, and failures remain fatal. Android's root/TGID authorization
-checks and networking self-tests are unchanged. This path was verified on
-Motorola Linux 6.6.98, including the real `netd1shot` startup self-test.
+Inside a marked Droidloom cell, netd runs a BPF syscall program that
+`netbpfload` leaves beside netd's own for this, and failures remain fatal.
+Android's root/TGID authorization checks and networking self-tests are
+unchanged.
+
+Two things prepare a cell whose root is an ordinary user of the host. Such a
+root loads BPF programs only with a token from a bpffs the host made for it.
+`netbpfload` takes one from `/dev/droidloom/bpf` where the host mounts it there,
+and unmounts it once the network programs are loaded, so nothing in Android can
+load a program after that. Android's other loaders are for tracing the kernel,
+which is the host's, and do not run then. Its service file, `packaging/compat/netbpfload.rc`,
+adds the `CAP_BPF` this takes; the supervisor puts it in place for a cell with
+`isolated_root`. Android's `netd.o` and `netd@funcs.o` are
+projected with the same patch 0009: the kernel tells programs the host's user
+IDs, and these turn them back into Android's. A cell that shares the host's user
+IDs has no such mount and works as before.
 
 The wrapper then delegates all classpath generation to Android's own binary. It
 does not start virtualization services or emulate an APEX manager.

@@ -10,33 +10,56 @@
  
  #include <android-base/result.h>
  #include <android-base/unique_fd.h>
-@@ -483,6 +486,41 @@
+@@ -48,7 +51,6 @@ using bpf::isAtLeast26Q2;
+ using bpf::isKernel64Bit;
+ using bpf::isUser;
+ using bpf::isUserspace64bit;
+-using bpf::queryProgram;
+ using bpf::retrieveProgram;
+ 
+ constexpr int PER_UID_STATS_ENTRIES_LIMIT = 500;
+@@ -61,6 +63,17 @@ constexpr int TOTAL_UID_STATS_ENTRIES_LIMIT = STATS_MAP_SIZE * 0.9;
+ static_assert(STATS_MAP_SIZE - TOTAL_UID_STATS_ENTRIES_LIMIT > 100,
+               "The limit for stats map is to high, stats data may be lost due to overflow");
+ 
++static bool isDroidloomCell() {
++    return getenv("DROIDLOOM_CELL") != nullptr;
++}
++
++// Only root of the host may ask which programs a cgroup has. Where Android's
++// root is not, attachProgramToCgroup()'s result has to do.
++static int queryProgram(const unique_fd& cgroupFd, bpf_attach_type type) {
++    const int id = bpf::queryProgram(cgroupFd, type);
++    return id < 0 && errno == EPERM && isDroidloomCell() ? 1 : id;
++}
++
+ #define RETURN_IF_NOT_OK(expr) \
+     if (auto _res = (expr); !_res.ok()) return _res.error();
+ 
+@@ -330,7 +343,10 @@ Result<void> BpfHandler::init(const char* cg2_path) {
+         // make sure it isn't lowered in platform netd.rc...
+         if (setrlimit(RLIMIT_MEMLOCK, &limit))
+             return Error(errno) << "Failed to set 1GiB RLIMIT_MEMLOCK";
++    }
+ 
++    // In a Droidloom cell only netbpfload creates maps.
++    if (isAtLeast25Q2 && !isDroidloomCell()) {
+         // Make sure netd can create & write maps.  sepolicy is V+, but enough to enforce on 25Q2+
+         int key = 1;
+         int value = 123;
+@@ -483,6 +499,26 @@ static void mapLockTest(void) {
      unique_fd fd9(bpf::mapRetrieveWO(m1));          if (!fd9.ok()) abort();  // grabs exclusive lock
  }
  
 +// BPF helpers report TGIDs in the initial PID namespace. Android normally
-+// runs there, but a Droidloom cell's getpid() is namespace-local. Ask an
-+// unattached, three-instruction BPF program for the same identity used by
-+// netd.c's is_netd(); keep its root/TGID checks unchanged.
++// runs there, but a Droidloom cell's getpid() is namespace-local. Ask the
++// program netbpfload left for this, for the same identity used by netd.c's
++// is_netd(); keep its root/TGID checks unchanged.
 +static Result<uint32_t> netdBpfPid() {
-+    if (getenv("DROIDLOOM_CELL") == nullptr) return static_cast<uint32_t>(getpid());
++    if (!isDroidloomCell()) return static_cast<uint32_t>(getpid());
 +
-+    const bpf_insn insns[] = {
-+        {.code = BPF_JMP | BPF_CALL, .dst_reg = 0, .src_reg = 0, .off = 0,
-+         .imm = BPF_FUNC_get_current_pid_tgid},
-+        {.code = BPF_ALU64 | BPF_RSH | BPF_K, .dst_reg = BPF_REG_0, .src_reg = 0,
-+         .off = 0, .imm = 32},
-+        {.code = BPF_JMP | BPF_EXIT, .dst_reg = 0, .src_reg = 0, .off = 0, .imm = 0},
-+    };
-+    static constexpr char license[] = "Apache 2.0";
-+    union bpf_attr load = {};
-+    load.prog_type = BPF_PROG_TYPE_SYSCALL;
-+    load.prog_flags = BPF_F_SLEEPABLE;
-+    load.insn_cnt = sizeof(insns) / sizeof(insns[0]);
-+    load.insns = reinterpret_cast<uint64_t>(insns);
-+    load.license = reinterpret_cast<uint64_t>(license);
-+    unique_fd prog(syscall(__NR_bpf, BPF_PROG_LOAD, &load, sizeof(load)));
-+    if (!prog.ok()) return Error(errno) << "Loading netd BPF PID query";
++    unique_fd prog(retrieveProgram("/sys/fs/bpf/netd_shared/prog_droidloom_tgid"));
++    if (!prog.ok()) return Error(errno) << "Opening netd BPF PID query";
 +
 +    union bpf_attr run = {};
 +    run.test.prog_fd = prog.get();
@@ -48,11 +71,10 @@
 +    return run.test.retval;
 +}
 +
-+
  Result<void> BpfHandler::initMaps() {
      // bpfLock() requires bpfGetFdMapId which is only available on 4.14+ kernels.
      if (bpf::lockingEnabled && isAtLeastKernelVersion(4, 14)) mapLockTest();
-@@ -498,7 +536,9 @@
+@@ -498,7 +534,9 @@ Result<void> BpfHandler::initMaps() {
      RETURN_IF_NOT_OK(mCookieTagMap.init(COOKIE_TAG_MAP_PATH));
  
      const uint32_t zero = 0;
@@ -65,12 +87,65 @@
      return {};
 --- a/bpf/netd/Android.bp
 +++ b/bpf/netd/Android.bp
-@@ -53,7 +53,7 @@
+@@ -52,7 +52,7 @@ cc_library {
      sanitize: {
          cfi: true,
      },
 -    apex_available: ["com.android.tethering"],
 +    apex_available: ["//apex_available:platform", "com.android.tethering"],
      min_sdk_version: "apex_inherit",
+ }
+ 
+--- a/bpf/progs/netd.c
++++ b/bpf/progs/netd.c
+@@ -1145,8 +1145,22 @@ DEFINE_XTBPF_PROG(skfilter, denylist_xtbpf)
+     return XTBPF_NOMATCH;
+ }
+ 
+-function uint8_t get_app_permissions() {
++// The kernel tells programs the host's numbers for users and groups. Those of a
++// Droidloom cell with users of its own start here; no Android user is this high.
++static const uint32_t DROIDLOOM_FIRST_HOST_ID = 1900000000;
++
++// As bpf_get_current_uid_gid(), in Android's numbers.
++function uint64_t get_current_uid_gid() {
+     uint64_t gid_uid = bpf_get_current_uid_gid();
++    uint32_t uid = gid_uid;
++    uint32_t gid = gid_uid >> 32;
++    if (uid >= DROIDLOOM_FIRST_HOST_ID) uid -= DROIDLOOM_FIRST_HOST_ID;
++    if (gid >= DROIDLOOM_FIRST_HOST_ID) gid -= DROIDLOOM_FIRST_HOST_ID;
++    return ((uint64_t)gid << 32) | uid;
++}
++
++function uint8_t get_app_permissions() {
++    uint64_t gid_uid = get_current_uid_gid();
+     uint32_t uid = (gid_uid & 0xffffffff);
+     /*
+      * A given app is guaranteed to have the same app ID in all the profiles
+@@ -1161,7 +1175,7 @@ function uint8_t get_app_permissions() {
+ }
+ 
+ function int inet_socket_create(struct bpf_sock* sk, const struct kver_uint kver) {
+-    uint64_t gid_uid = bpf_get_current_uid_gid();
++    uint64_t gid_uid = get_current_uid_gid();
+ 
+     if (KVER_IS_AT_LEAST(kver, 5, 10)) {
+         SkStorageValue *sks = bpf_sk_storage_get(sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
+@@ -1234,7 +1248,7 @@ function bool block_bind_port(__u32 protocol, __be16 user_port) {
+ }
+ 
+ function bool is_netd() {
+-    uint32_t uid = bpf_get_current_uid_gid();  // low 32 bits is uid
++    uint32_t uid = get_current_uid_gid();  // low 32 bits is uid
+     if (uid) return false;  // netd runs as root
+ 
+     const uint32_t key = 0;
+@@ -1248,7 +1262,7 @@ function bool is_netd() {
+ }
+ 
+ function bool is_root_or_shell() {
+-    uint32_t uid = bpf_get_current_uid_gid();  // low 32 bits is uid
++    uint32_t uid = get_current_uid_gid();  // low 32 bits is uid
+     return (uid == AID_ROOT) || (uid == AID_SHELL);
  }
  

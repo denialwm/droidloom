@@ -1,10 +1,10 @@
 //! Two system calls the kernel grants only to the host's root, made for
-//! Android's core services.
+//! Android's core services in a cell with `isolated_root`.
 //!
 //! `system_server` gives sound and display threads of other Android users
 //! realtime priority (`sched_setscheduler`) and moves the memory of unused
 //! apps to swap (`process_madvise`). `filesystem_guard`'s filter hands these
-//! two, in a cell with `isolated_root`, to a small process that starts beside Android's init, in its PID
+//! two to a small process that starts beside Android's init, in its PID
 //! namespace: it reaches no process of the host, and it ends with Android. It
 //! makes the call where Android's root or system user asks with
 //! `CAP_SYS_NICE`. Every other call goes on to the kernel, which decides as

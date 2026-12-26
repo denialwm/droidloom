@@ -427,6 +427,8 @@ pub fn assemble_artifacts(
             "libservice-connectivity",
             "compat/classpath-compat/lib64/libservice-connectivity.so",
         ),
+        ("netd.o", "compat/classpath-compat/bpf/netd.o"),
+        ("netd@funcs.o", "compat/classpath-compat/bpf/netd@funcs.o"),
     ] {
         copy(
             &work
@@ -494,6 +496,10 @@ pub fn assemble_artifacts(
     for (src, dst) in [
         ("packaging/compat/lmkd.rc", "compat/lmkd-first-pixels.rc"),
         ("packaging/compat/netd.rc", "compat/netd-mainline-bpf.rc"),
+        (
+            "packaging/compat/netbpfload.rc",
+            "compat/classpath-compat/etc/netbpfload.rc",
+        ),
         (
             "android/vintf-compat/compatibility_matrix.device.xml",
             "compat/vintf/compatibility_matrix.device.xml",

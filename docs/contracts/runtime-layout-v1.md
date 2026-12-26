@@ -138,6 +138,8 @@ process of the host and ends with Android; it keeps `CAP_SETUID`,
 `CAP_SYS_NICE` and `CAP_SYS_PTRACE` and no files but the calls and the cell's
 `/proc`. On a kernel that cannot hand calls over, Android makes them itself.
 
+How Android loads its BPF programs is in `android/apex-compat/README.md`.
+
 Explicit shared-storage collections remain idmapped host directories.
 They map the host UID to MediaProvider's recorded app UID and the host
 GID to Android `media_rw`, and are mounted

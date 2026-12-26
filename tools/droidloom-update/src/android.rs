@@ -51,6 +51,8 @@ pub const TARGETS: &[&str] = &[
     "libandroid_net_connectivity_com_android_net_module_util_jni",
     "libservice-connectivity",
     "libnetd_updatable",
+    "netd.o",
+    "netd@funcs.o",
     "services",
     "vendorimage",
     "dex2oat",
@@ -89,6 +91,13 @@ pub fn apex_output(name: &str) -> Option<&'static str> {
         ),
         "libnetd_updatable" => Some(
             "soong/.intermediates/packages/modules/Connectivity/bpf/netd/libnetd_updatable/android_x86_64_shared_cfi/libnetd_updatable.so",
+        ),
+        // One of each for every processor; the kernel decides which is loaded.
+        "netd.o" => Some(
+            "soong/.intermediates/packages/modules/Connectivity/bpf/progs/netd.o/android_common/obj/packages/modules/Connectivity/bpf/progs/netd.o",
+        ),
+        "netd@funcs.o" => Some(
+            "soong/.intermediates/packages/modules/Connectivity/bpf/progs/netd@funcs.o/android_common/obj/packages/modules/Connectivity/bpf/progs/netd@funcs.o",
         ),
         _ => None,
     }
@@ -1481,6 +1490,11 @@ mod tests {
                 apex_output_for_product(target, "droidloom_x86_64").unwrap(),
                 PathBuf::from(apex_output(target).unwrap())
             );
+        }
+        for target in ["netd.o", "netd@funcs.o"] {
+            let path = apex_output_for_product(target, "droidloom_arm64");
+            assert!(arm.contains(&target) && path.is_some());
+            assert_eq!(path, apex_output_for_product(target, "droidloom_x86_64"));
         }
         assert!(apex_output_for_product("netbpfload", "unknown").is_none());
     }

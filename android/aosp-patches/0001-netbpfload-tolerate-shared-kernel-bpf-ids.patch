@@ -1,5 +1,5 @@
 diff --git a/bpf/loader/Android.bp b/bpf/loader/Android.bp
-index bee2681..13cad67 100644
+index bee2681..c74ddec 100644
 --- a/bpf/loader/Android.bp
 +++ b/bpf/loader/Android.bp
 @@ -49,6 +49,7 @@ cc_binary {
@@ -10,19 +10,28 @@ index bee2681..13cad67 100644
          "-Wformat",
          "-Wformat-signedness",
      ],
-@@ -72,6 +73,6 @@ cc_binary {
-         "com.android.tethering",
+@@ -74,7 +75,7 @@ cc_binary {
          "//apex_available:platform",
      ],
      min_sdk_version: "31",
 -    installable: false,
 +    installable: true,
  }
+ 
+ // Versioned netbpfload init rc: init system will process it only on api R/30 S/31 Sv2/32 devices
 diff --git a/bpf/loader/NetBpfLoad.cpp b/bpf/loader/NetBpfLoad.cpp
-index 7ba3247..80fb95b 100644
+index 7ba3247..fa3b39b 100644
 --- a/bpf/loader/NetBpfLoad.cpp
 +++ b/bpf/loader/NetBpfLoad.cpp
-@@ -117,6 +117,10 @@ static_assert(!minSupportedKernelVer, "NetBpfLoad must not assume min kver");
+@@ -38,6 +38,7 @@
+ #include <string.h>
+ #include <string>
+ #include <sys/mman.h>
++#include <sys/mount.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+@@ -117,6 +118,61 @@ static_assert(!minSupportedKernelVer, "NetBpfLoad must not assume min kver");
  
  static unsigned int page_size = static_cast<unsigned int>(getpagesize());
  
@@ -30,10 +39,61 @@ index 7ba3247..80fb95b 100644
 +    return getenv("DROIDLOOM_CELL") != nullptr;
 +}
 +
++// Android's root may load BPF programs only as root of the host. In a cell with
++// a root of its own the host mounts a bpffs here that lets the cell load network
++// programs. The right lies in the mount and goes with it, see dropHostBpffs().
++static constexpr const char hostBpffs[] = "/dev/droidloom/bpf";
++
++// From hostBpffs, for the objects that do not go through libbpf.
++static unique_fd bpfToken;
++
++static bool createBpfToken() {
++    unique_fd bpffs(open(hostBpffs, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
++    if (!bpffs.ok()) return errno == ENOENT;
++    bpfToken.reset(bpf(BPF_TOKEN_CREATE,
++                       {.token_create = {.bpffs_fd = static_cast<__u32>(bpffs.get())}}));
++    if (!bpfToken.ok()) ALOGE("BPF token: %s", strerror(errno));
++    return bpfToken.ok();
++}
++
++// From here on nothing in the cell can load a program.
++static bool dropHostBpffs() {
++    bpfToken.reset();
++    if (!umount2(hostBpffs, MNT_DETACH)) return true;
++    ALOGE("unmount %s: %s", hostBpffs, strerror(errno));
++    return false;
++}
++
++// BPF programs see the process IDs of the host. netd runs this one to learn
++// which of them is its own, for is_netd() in netd.c.
++static bool loadTgidProgram() {
++    static constexpr const char pin[] = "/sys/fs/bpf/netd_shared/prog_droidloom_tgid";
++    const bpf_insn insns[] = {
++        {.code = BPF_JMP | BPF_CALL, .imm = BPF_FUNC_get_current_pid_tgid},
++        {.code = BPF_ALU64 | BPF_RSH | BPF_K, .dst_reg = BPF_REG_0, .imm = 32},
++        {.code = BPF_JMP | BPF_EXIT},
++    };
++    union bpf_attr req = {
++        .prog_type = BPF_PROG_TYPE_SYSCALL,
++        .insn_cnt = sizeof(insns) / sizeof(insns[0]),
++        .insns = ptr_to_u64(insns),
++        .license = ptr_to_u64("Apache 2.0"),
++        .prog_flags = BPF_F_SLEEPABLE,
++    };
++    if (bpfToken.ok()) {
++        req.prog_flags |= BPF_F_TOKEN_FD;
++        req.prog_token_fd = bpfToken.get();
++    }
++    unique_fd prog(bpf(BPF_PROG_LOAD, req));
++    if (prog.ok() && !bpfFdPin(prog, pin) && !chmod(pin, 0440)) return true;
++    ALOGE("%s: %s", pin, strerror(errno));
++    return false;
++}
++
  typedef struct {
      const char* program_name;
      vector<char> data;
-@@ -160,7 +164,7 @@ class ElfObject {
+@@ -160,7 +216,7 @@ class ElfObject {
              return self_st.st_dev;
          }();
  
@@ -42,7 +102,73 @@ index 7ba3247..80fb95b 100644
              ALOGE("file %s is on device %llu, while we are on device %llu",
                    path, (unsigned long long)st.st_dev, (unsigned long long)self_dev);
              abort();
-@@ -1513,6 +1517,7 @@ static int doLoad(char** argv, char * const envp[]) {
+@@ -577,6 +633,23 @@ static int loadBtf(const ElfObject &elfObj, struct btf *btf) {
+         sanitizeBtf(btf);
+     }
+ 
++    if (bpfToken.ok()) {
++        __u32 size;
++        const void* data = btf__raw_data(btf, &size);
++        const int fd = bpf(BPF_BTF_LOAD, {
++                .btf = ptr_to_u64(data),
++                .btf_size = size,
++                .btf_flags = BPF_F_TOKEN_FD,
++                .btf_token_fd = bpfToken.get(),
++        });
++        if (fd < 0) {
++            ALOGE("BPF_BTF_LOAD failed, errno: %d", errno);
++            return -errno;
++        }
++        btf__set_fd(btf, fd);
++        return 0;
++    }
++
+     ret = btf__load_into_kernel(btf);
+     if (ret) {
+         if (errno != EINVAL) {
+@@ -864,6 +937,10 @@ static int createMaps(const ElfObject& elfObj, const span<const struct bpf_map_d
+                 req.btf_value_type_id = vTid;
+             }
+ 
++            if (bpfToken.ok()) {
++                req.map_flags |= BPF_F_TOKEN_FD;
++                req.map_token_fd = bpfToken.get();
++            }
+             fd.reset(bpf(BPF_MAP_CREATE, req));
+             saved_errno = errno;
+             if (fd.ok()) {
+@@ -1002,7 +1079,8 @@ static int validateProg(const borrowed_fd& fd, const char* const progPinLoc) {
+     }
+     if (!isUser) ALOGD("prog %s id %d len jit:%d xlat:%d", progPinLoc, progId, jitLen, xlatLen);
+ 
+-    if (!jitLen && api_level_full >= NETBPFLOAD_25Q2_VER) {
++    // A root the kernel shows no programs gets 0 for both lengths.
++    if (!jitLen && xlatLen && api_level_full >= NETBPFLOAD_25Q2_VER) {
+         ALOGE("Kernel eBPF JIT failure for %s", progPinLoc);
+         return -ENOTSUP;
+     }
+@@ -1058,6 +1136,11 @@ static int loadCodeSections(const ElfObject& elfObj, vector<codeSection>& cs,
+             if (isAtLeastKernelVersion(4, 15))
+                 strlcpy(req.prog_name, cs[i].prog_def->name(), sizeof(req.prog_name));
+ 
++            if (bpfToken.ok()) {
++                req.prog_flags |= BPF_F_TOKEN_FD;
++                req.prog_token_fd = bpfToken.get();
++            }
++
+             // use a copy, so that bpf() system call cannot scribble over our req,
+             // which we want to mutate (to enable logging) and reuse on failure
+             const union bpf_attr req_copy = req;
+@@ -1254,7 +1337,7 @@ static int loadProgByLibbpf(const char* const elfPath) {
+     int ret;
+ 
+     LIBBPF_OPTS(bpf_object_open_opts, opts,
+-        .bpf_token_path = "",
++        .bpf_token_path = bpfToken.ok() ? hostBpffs : "",
+     );
+     struct bpf_object* obj = bpf_object__open_file(elfPath, &opts);
+     if (!obj) return -1;
+@@ -1513,6 +1596,7 @@ static int doLoad(char** argv, char * const envp[]) {
      libbpf_set_print(libbpfPrint);
  
      const bool runningAsRoot = !getuid();  // true iff U QPR3 or V+
@@ -50,35 +176,68 @@ index 7ba3247..80fb95b 100644
  
      const int first_api_level = GetIntProperty("ro.board.first_api_level", api_level_full / 100);
  
-@@ -1779,7 +1784,7 @@ static int doLoad(char** argv, char * const envp[]) {
+@@ -1779,7 +1863,10 @@ static int doLoad(char** argv, char * const envp[]) {
          if (!createDir("/sys/fs/bpf/loader")) return 31;
      }
  
 -    if (runningAsRoot) {  // implies U QPR3+ and kernel 4.14+
-+    if (runningAsRoot && !droidloomCell) {  // implies U QPR3+ and kernel 4.14+
++    if (droidloomCell) {
++        // The kernel's programs and maps are the host's as well.
++        if (!createBpfToken()) return 43;
++    } else if (runningAsRoot) {  // implies U QPR3+ and kernel 4.14+
          // There should not be any programs or maps yet
          errno = 0;
          uint32_t progId = bpfGetNextProgId(0);  // expect 0 with errno == ENOENT
-@@ -1793,10 +1798,14 @@ static int doLoad(char** argv, char * const envp[]) {
-             ALOGE("bpfGetNextMapId(zero) returned %u (errno %d)", mapId, errno);
-             return 33;
-         }
--    } else if (isAtLeastKernelVersion(4, 14)) {  // implies S through U QPR2
-+    } else if (isAtLeastKernelVersion(4, 14)) {
-         // bpfGetNext{Prog,Map}Id require 4.14+
--        // furthermore since we're not running as root, we're not the initial
--        // platform bpfloader, so there may already be some maps & programs.
-+        // A non-root mainline loader is not the initial platform loader, and a
-+        // Droidloom cell shares the kernel BPF ID registry with its host. In
-+        // either case there may already be unrelated maps and programs.
-+        if (droidloomCell) {
-+            ALOGI("Droidloom cell: validating the shared kernel BPF ID registry");
-+        }
-         uint32_t mapId = 0;
-         while (true) {
-             errno = 0;
+@@ -1864,6 +1951,15 @@ static int doLoad(char** argv, char * const envp[]) {
+     // leave a flag that we're done
+     if (!createDir("/sys/fs/bpf/netd_shared/mainline_done")) return 41;
+ 
++    if (droidloomCell && !loadTgidProgram()) return 44;
++    if (bpfToken.ok()) {
++        // The other loaders' programs trace the kernel, which is the host's.
++        if (!dropHostBpffs()) return 44;
++        if (!SetProperty("bpf.progs_loaded", "1")) return 125;
++        ALOGI("done, network programs only.");
++        return 0;
++    }
++
+     // platform bpfloader will only succeed when run as root
+     if (!runningAsRoot) {
+         // unreachable on U QPR3+ which always runs netbpfload as root
+diff --git a/service/Android.bp b/service/Android.bp
+index 3bd1471..a61a5ce 100644
+--- a/service/Android.bp
++++ b/service/Android.bp
+@@ -141,6 +141,7 @@ cc_library_shared {
+     ],
+     header_libs: [
+         "bpf_connectivity_headers",
++        "jni_platform_headers",
+     ],
+     static_libs: [
+         "libclat",
+@@ -153,17 +154,18 @@ cc_library_shared {
+         "libserviceconnectivityjni",
+         "netd_aidl_interface-lateststable-ndk",
+         "libcommonconnectivityjni",
++        "libnativehelper_compat_libc++",
+     ],
+     shared_libs: [
+         "libbase",
+         "libcutils",
+         "libnetdutils",
+         "liblog",
+-        "libnativehelper",
+         "libnetworkstats",
+         "libstatssocket", // needed by libstatslog_connectivity_sdk30
+     ],
+     apex_available: [
++        "//apex_available:platform",
+         "com.android.tethering",
+     ],
+ }
 diff --git a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
-index 70991eb..7b2a1fc 100644
+index 70991eb..dfa5fe3 100644
 --- a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
 +++ b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
 @@ -26,6 +26,7 @@
@@ -124,38 +283,6 @@ index 70991eb..7b2a1fc 100644
  
      int fd = -1;
  
-diff --git a/service/Android.bp b/service/Android.bp
-index 3bd1471..a61a5ce 100644
---- a/service/Android.bp
-+++ b/service/Android.bp
-@@ -141,6 +141,7 @@ cc_library_shared {
-     ],
-     header_libs: [
-         "bpf_connectivity_headers",
-+        "jni_platform_headers",
-     ],
-     static_libs: [
-         "libclat",
-@@ -153,17 +154,18 @@ cc_library_shared {
-         "libserviceconnectivityjni",
-         "netd_aidl_interface-lateststable-ndk",
-         "libcommonconnectivityjni",
-+        "libnativehelper_compat_libc++",
-     ],
-     shared_libs: [
-         "libbase",
-         "libcutils",
-         "libnetdutils",
-         "liblog",
--        "libnativehelper",
-         "libnetworkstats",
-         "libstatssocket", // needed by libstatslog_connectivity_sdk30
-     ],
-     apex_available: [
-+        "//apex_available:platform",
-         "com.android.tethering",
-     ],
- }
 diff --git a/service/jni/com_android_server_connectivity_LocalNetEventListener.cpp b/service/jni/com_android_server_connectivity_LocalNetEventListener.cpp
 index 9e1c027..ddb3057 100644
 --- a/service/jni/com_android_server_connectivity_LocalNetEventListener.cpp

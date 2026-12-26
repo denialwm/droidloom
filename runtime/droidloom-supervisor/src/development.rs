@@ -898,6 +898,13 @@ pub fn enter_development_cell(spec: &CellSpec) -> Result<(), DevelopmentError> {
             .map_err(|source| io_error("create Android runtime directory target", source))?;
         bind_mount_read_only_executable(&directory.source, &target)?;
     }
+    if spec.isolated_root {
+        // init reads the modules' services before any of its own mounts.
+        bind_mount_read_only_executable(
+            &root.join("droidloom/classpath-compat/etc/netbpfload.rc"),
+            &root.join("apex/com.android.tethering/etc/netbpfload.35rc"),
+        )?;
+    }
 
     mount_host_storage(&spec.data_dir.join("data"), &root.join("data"))?;
     crate::gapps::prepare_data(spec, &root)
