@@ -34,6 +34,8 @@ scans are never lifecycle authority.
 | immutable partition file override | optional package-owned compatibility file at its original Android path | read-only, nosuid, nodev, executable mappings allowed |
 | `/vendor` | activated package artifact | read-only, nodev |
 | `/product` | activated package artifact | read-only, nodev |
+| `/apex` | private tmpfs, filled before Android starts | nosuid, nodev, noexec |
+| `/apex/<module>`, `/apex/<module>@<version>` | system module (APEX) of one of the partitions above | read-only, nodev, noatime; noexec when the module has no code |
 | `/data` | direct host `data_dir/data` directory | read-write, nodev, nosuid |
 | `/metadata` | direct host `data_dir/metadata` directory | read-write, nodev, nosuid |
 | `/data/media/0/<collection>` | explicitly configured host-user directory | read-write idmapped bind, nodev, nosuid, noexec |
@@ -41,10 +43,12 @@ scans are never lifecycle authority.
 | `/sys` | minimal read-only projection/synthetic tree | read-only, nosuid, nodev, noexec |
 | `/dev` | private tmpfs | nosuid, strict modes |
 | `/dev/input` | empty private tmpfs; host owns physical input | read-only, nosuid, nodev, noexec |
+| `/dev/block` | empty private tmpfs; Android mounts no block device | read-only, nosuid, nodev, noexec |
 | `/dev/pts` | private devpts | nosuid, noexec, newinstance |
 | `/dev/binderfs` | private binderfs | three named devices only |
 
 Host hotplug uevents can reach Android even with synthetic sysfs. The sealed
+`/dev/block` mount keeps the host's disks and loop devices out. The sealed
 `/dev/input` mount prevents ueventd from recreating physical keyboard/mouse nodes
 that would bypass Wayland focus and duplicate forwarded input. The synthetic
 Host Keyboard and targeted input protocol do not use evdev nodes. Game
@@ -111,12 +115,22 @@ shutdown/freeze/trim, quota operations, ext4 resize/tuning, ordinary superblock
 remounts and fsconfig reconfiguration. Bind remounts and per-file operations
 remain available. It covers native and compat ABIs and fails startup if it
 cannot be installed. The preview still retains capabilities needed by Android
-APEX/FUSE setup; this targeted guard is not a complete privileged-container
+FUSE setup; this targeted guard is not a complete privileged-container
 sandbox. Explicit shared-storage collections remain idmapped host directories.
 They map the host UID to MediaProvider's recorded app UID and the host
 GID to Android `media_rw`, and are mounted
 `nodev,nosuid,noexec`, and placed behind Android's ordinary emulated-storage
 service rather than exposed as Android system state.
+
+The supervisor mounts Android's system modules itself. It reads each
+`.apex` in the partitions, shows its payload as a read-only loop device of the
+host, and mounts that ext4 or EROFS filesystem in the cell. A module it cannot
+mount, a compressed one or a second one of the same name fails the start and is
+named in the error. The packaged init keeps this `/apex`, and the packaged
+`apexd` finds the mounts by name and version; it mounts nothing itself, so a
+module changes only with Droidloom's images. Android has no loop device, which
+also means that `StorageManager.mountObb` cannot mount an OBB container. Games
+that read their OBB files directly are not affected.
 
 The host kernel must provide FUSE. The packaged `vold` recursively binds its
 MediaProvider lower view so configured collection submounts remain visible;

@@ -16,6 +16,30 @@ are identical. Re-exec the guest-owned /system/bin/init path. Leave the host's
 global mmap ASLR sysctls untouched; production policy will validate or raise
 those values outside the cell instead of letting Android mutate the host.
 
+The host mounts the modules below /apex before Android starts, so init keeps
+that /apex and makes the mounts below it private with it.
+
+diff --git a/system/core/init/init.cpp b/system/core/init/init.cpp
+index aec2688..ee9482b 100644
+--- a/system/core/init/init.cpp
++++ b/system/core/init/init.cpp
+@@ -885,9 +885,11 @@ static void MountExtraFilesystems() {
+ #define CHECKCALL(x) \
+     if ((x) != 0) PLOG(FATAL) << #x " failed.";
+ 
+-    // /apex is used to mount APEXes
+-    CHECKCALL(mount("tmpfs", "/apex", "tmpfs", MS_NOEXEC | MS_NOSUID | MS_NODEV,
+-                    "mode=0755,uid=0,gid=0"));
++    // /apex is used to mount APEXes. A cell starts with the one its host filled.
++    if (getenv("DROIDLOOM_CELL") == nullptr) {
++        CHECKCALL(mount("tmpfs", "/apex", "tmpfs", MS_NOEXEC | MS_NOSUID | MS_NODEV,
++                        "mode=0755,uid=0,gid=0"));
++    }
+ 
+     if (NeedsTwoMountNamespaces()) {
+         // /bootstrap-apex is used to mount "bootstrap" APEXes.
+diff --git a/system/core/init/mount_namespace.cpp b/system/core/init/mount_namespace.cpp
+index 36c0fd7..b05f6e5 100644
 --- a/system/core/init/mount_namespace.cpp
 +++ b/system/core/init/mount_namespace.cpp
 @@ -15,6 +15,7 @@
@@ -42,7 +66,18 @@ those values outside the cell instead of letting Android mutate the host.
          // In microdroid, there's only one set of APEXes in built-in directories include block
          // devices.
          if (IsMicrodroid()) return false;
-@@ -223,6 +226,11 @@ Result<void> SwitchToMountNamespaceIfNeeded(MountNamespace target_mount_namespace) {
+@@ -113,7 +116,9 @@ bool SetupMountNamespaces() {
+     // /apex is a private mountpoint to give different sets of APEXes for
+     // the bootstrap and default mount namespaces. The processes running with
+     // the bootstrap namespace get APEXes from the read-only partition.
+-    if (!(ChangeMount("/apex", MS_PRIVATE))) return false;
++    // In a cell the APEXes are mounted there already, and are private too.
++    const unsigned long apex_mounts = getenv("DROIDLOOM_CELL") != nullptr ? MS_REC : 0;
++    if (!(ChangeMount("/apex", MS_PRIVATE | apex_mounts))) return false;
+ 
+     // /linkerconfig is a private mountpoint to give a different linker configuration
+     // based on the mount namespace. Subdirectory will be bind-mounted based on current mount
+@@ -223,6 +228,11 @@ Result<void> SwitchToMountNamespaceIfNeeded(MountNamespace target_mount_namespac
      }
  
      const std::string current_namespace_id = GetMountNamespaceId();
@@ -54,6 +89,8 @@ those values outside the cell instead of letting Android mutate the host.
      MountNamespace current_mount_namespace;
      if (current_namespace_id == bootstrap_ns_id) {
          current_mount_namespace = NS_BOOTSTRAP;
+diff --git a/system/core/init/security.cpp b/system/core/init/security.cpp
+index 39dede6..33de042 100644
 --- a/system/core/init/security.cpp
 +++ b/system/core/init/security.cpp
 @@ -16,6 +16,7 @@
@@ -75,6 +112,8 @@ those values outside the cell instead of letting Android mutate the host.
  // values are arch-dependent
  #if defined(USER_MODE_LINUX)
      // uml does not support mmap_rnd_bits
+diff --git a/system/core/init/subcontext.cpp b/system/core/init/subcontext.cpp
+index 37f9fad..c35ea16 100644
 --- a/system/core/init/subcontext.cpp
 +++ b/system/core/init/subcontext.cpp
 @@ -227,7 +227,9 @@ void Subcontext::Fork() {

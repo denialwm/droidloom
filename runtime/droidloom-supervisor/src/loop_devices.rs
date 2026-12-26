@@ -1,9 +1,9 @@
-//! Loop devices that Android leaves on the host.
+//! Loop devices that a cell leaves on the host.
 //!
-//! Android's APEX daemon and the cell's image mounts take loop devices from
-//! the kernel they share with the host. Their files go with the cell's mounts,
-//! but the empty devices stay in the host's `/sys/block`, where programs that
-//! read every block device pay for each.
+//! The mounts of the cell's images and Android's modules take loop devices.
+//! Their files go with the cell's mounts, but the empty devices stay in the
+//! host's `/sys/block`, where programs that read every block device pay for
+//! each.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};

@@ -693,6 +693,15 @@ fn private_filesystem_mounts(spec: &CellSpec) -> Vec<LinuxOperation> {
             true,
         ),
         mount(
+            MountKind::Tmpfs,
+            None,
+            Path::new("/dev/block"),
+            true,
+            true,
+            true,
+            true,
+        ),
+        mount(
             MountKind::DevPts,
             None,
             Path::new("/dev/pts"),
@@ -841,6 +850,7 @@ fn teardown_operations(spec: &CellSpec, step: LifecycleStep) -> Vec<LinuxOperati
             targets.extend(
                 [
                     "/dev/pts",
+                    "/dev/block",
                     "/dev/input",
                     "/dev",
                     "/sys",
@@ -974,17 +984,19 @@ mod tests {
         );
         assert!(!plan.invariants.drm_card_nodes);
         assert!(!plan.invariants.physical_input_nodes);
-        assert!(
-            plan.construction
-                .iter()
-                .flat_map(|step| &step.operations)
-                .any(|op| {
-                    matches!(op, LinuxOperation::Mount {
+        for sealed in ["/dev/input", "/dev/block"] {
+            assert!(
+                plan.construction
+                    .iter()
+                    .flat_map(|step| &step.operations)
+                    .any(|op| {
+                        matches!(op, LinuxOperation::Mount {
                 kind: MountKind::Tmpfs, source: None, target,
                 read_only: true, nodev: true, nosuid: true, noexec: true,
-            } if target == Path::new("/dev/input"))
-                })
-        );
+            } if target == Path::new(sealed))
+                    })
+            );
+        }
 
         let sources: Vec<_> = plan
             .construction

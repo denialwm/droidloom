@@ -48,8 +48,9 @@ ARM64 workflows remain in `tools/`.
 - `android/device/`: product configuration, overlays and image contents.
 
 The development supervisor constructs private device nodes from the host's
-actual device geometry. Loop-device minors account for `loop.max_part` rather
-than assuming consecutive whole-device minors. The selected DRM render node
+actual device geometry. No loop device is among them: the supervisor mounts
+Android's modules (see
+[runtime-layout-v1.md](contracts/runtime-layout-v1.md)). The selected DRM render node
 uses a private inode with Android-accessible permissions and the same device
 number; host node permissions remain unchanged, and no card/KMS node is exposed.
 

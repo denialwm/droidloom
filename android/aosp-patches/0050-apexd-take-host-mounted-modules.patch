@@ -1,0 +1,109 @@
+diff --git a/apexd/apex_database.cpp b/apexd/apex_database.cpp
+index d4066fb..b49a597 100644
+--- a/apexd/apex_database.cpp
++++ b/apexd/apex_database.cpp
+@@ -22,6 +22,7 @@
+ #include <android-base/result.h>
+ #include <android-base/strings.h>
+ #include <libdm/dm.h>
++#include <stdlib.h>
+ 
+ #include <filesystem>
+ #include <fstream>
+@@ -32,6 +33,7 @@
+ 
+ #include "apex_constants.h"
+ #include "apex_file.h"
++#include "apex_file_repository.h"
+ #include "apexd_utils.h"
+ #include "string_log.h"
+ 
+@@ -177,6 +179,21 @@ void NormalizeIfDeleted(MountedApexData* apex_data) {
+   apex_data->full_path = full_path;
+ }
+ 
++// The host mounts a Droidloom cell's modules from the cell's own partitions.
++// Its loop devices are not in the cell, so the file is found by the name.
++Result<MountedApexData> ResolveHostMount(const std::string& mount_point,
++                                         const std::string& package,
++                                         int version) {
++  auto apex = ApexFileRepository::GetInstance().GetPreInstalledApex(package);
++  if (!apex.has_value() || apex->get().GetManifest().version() != version) {
++    return Error() << "No partition has the module at " << mount_point;
++  }
++  MountedApexData result;
++  result.full_path = apex->get().GetPath();
++  result.mount_point = mount_point;
++  return result;
++}
++
+ std::string ReplaceSuffix(std::string_view str, std::string_view old_suffix,
+                           std::string_view new_suffix) {
+   if (str.size() >= old_suffix.size() &&
+@@ -304,6 +321,7 @@ void MountedApexDatabase::PopulateFromMounts()
+ 
+   std::ifstream mounts("/proc/mounts");
+   std::string line;
++  const bool cell = getenv("DROIDLOOM_CELL") != nullptr;
+   std::lock_guard lock(mounted_apexes_mutex_);
+   while (std::getline(mounts, line)) {
+     auto mount_info_opt = ParseMountInfo(line);
+@@ -321,13 +339,19 @@ void MountedApexDatabase::PopulateFromMounts()
+     if (IsTempMountPoint(mount_point)) {
+       continue;
+     }
+-    auto mount_data = ResolveMountInfo(mount_info);
++    auto [package, version] = ParseMountPoint(mount_point);
++    // A cell has one version of a module. A second mount at the same place is
++    // a projection that covers it.
++    if (cell && mounted_apexes_.contains(package)) {
++      continue;
++    }
++    auto mount_data = cell ? ResolveHostMount(mount_point, package, version)
++                           : ResolveMountInfo(mount_info);
+     if (!mount_data.ok()) {
+       LOG(WARNING) << "Can't resolve mount info " << mount_data.error();
+       continue;
+     }
+ 
+-    auto [package, version] = ParseMountPoint(mount_point);
+     mount_data->version = version;
+     LOG(INFO) << "Found " << mount_point << " backed by"
+               << (mount_data->deleted ? " deleted " : " ") << "file "
+diff --git a/apexd/apexd.cpp b/apexd/apexd.cpp
+index 42bac2d..94aff65 100644
+--- a/apexd/apexd.cpp
++++ b/apexd/apexd.cpp
+@@ -447,6 +447,10 @@ Result<MountedApexData> MountPackageImpl(const ApexFile& apex,
+                                          bool verify_image, bool reuse_device) {
+   auto tag = "MountPackageImpl: " + apex.GetManifest().name();
+   ATRACE_NAME(tag.c_str());
++  if (getenv("DROIDLOOM_CELL") != nullptr) {
++    return Error() << "Only the host mounts a cell's modules: "
++                   << apex.GetPath();
++  }
+   if (apex.IsCompressed()) {
+     return Error() << "Cannot directly mount compressed APEX "
+                    << apex.GetPath();
+@@ -2463,6 +2467,10 @@ int OnBootstrap() {
+     LOG(ERROR) << st.error();
+     return 1;
+   }
++  if (getenv("DROIDLOOM_CELL") != nullptr) {
++    // The host mounted the modules before Android started.
++    gMountedApexes.PopulateFromMounts();
++  }
+ 
+   ActivationContext ctx;
+   std::vector<ApexFileRef> activation_list;
+@@ -3123,6 +3131,10 @@ void BootCompletedCleanup() REQUIRES(!gInstallLock) {
+ }
+ 
+ int UnmountAll() {
++  if (getenv("DROIDLOOM_CELL") != nullptr) {
++    // The host's mounts go with the cell.
++    return 0;
++  }
+   // Use a separate DB instance to avoid interaction with other parts.
+   MountedApexDatabase database;
+   database.PopulateFromMounts();

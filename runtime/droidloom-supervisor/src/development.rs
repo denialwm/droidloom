@@ -33,7 +33,6 @@ const EROFS_MAGIC: [u8; 4] = 0xe0f5_e1e2_u32.to_le_bytes();
 const EXT4_MAGIC_OFFSET: u64 = 1024 + 56;
 const EXT4_MAGIC: [u8; 2] = 0xef53_u16.to_le_bytes();
 const ANDROID_SPARSE_MAGIC: [u8; 4] = 0xed26_ff3a_u32.to_le_bytes();
-const DEVELOPMENT_LOOP_DEVICES: u32 = 256;
 const ANDROID_SHARED_STORAGE_ROOT: &str = "data/media/0";
 const ANDROID_MEDIA_RW_ID: u32 = 1023;
 const MEDIA_PROVIDER_PACKAGE: &str = "com.android.providers.media.module";
@@ -811,6 +810,8 @@ pub fn enter_development_cell(spec: &CellSpec) -> Result<(), DevelopmentError> {
         &root.join("product"),
     )?;
     mount_image("ext4", &spec.vendor_image, &root.join("vendor"), true)?;
+    crate::apex::mount_modules(&root)
+        .map_err(|source| io_error("mount Android's system modules", source))?;
 
     // Android init and its services require SELinux context operations even
     // though the shared host kernel deliberately has no Android policy. Keep
@@ -1451,7 +1452,6 @@ fn mount_proc_and_sys(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
     // sweep finds nothing to abort.
     fs::create_dir_all(sys.join("fs/fuse/connections"))
         .map_err(|source| io_error("create Android fusectl mount point", source))?;
-    project_loop_sysfs(&sys)?;
     project_power_supply_sysfs(&sys)?;
     project_cpu_sysfs(&sys)?;
     let render_metadata = read_render_node_sysfs_metadata(&spec.render_node)?;
@@ -1599,40 +1599,6 @@ fn project_private_bpf_sysctls(spec: &CellSpec, root: &Path) -> Result<(), Devel
         set_mode(&source, 0o600)?;
     }
     bind_mount(&net_core_source, &root.join("proc/sys/net/core"), false)?;
-    Ok(())
-}
-
-fn project_loop_sysfs(sys: &Path) -> Result<(), DevelopmentError> {
-    // Bootstrap apexd mounts ext4 payloads through the private loop nodes in
-    // /dev, then the normal apexd process reconstructs its active-package
-    // database from /proc/mounts. That reconstruction resolves each loop's
-    // backing file through /sys/block/loopN/loop/backing_file. Without this
-    // metadata the APEX contents are mounted but Package Manager never scans
-    // embedded APKs such as PermissionController.
-    //
-    // Project only Linux's virtual block subtree. Physical devices remain
-    // absent, while the directory bind reflects loop devices allocated after
-    // the cell enters Android. Stable synthetic /sys/block links expose only
-    // the loop minors already admitted by the private /dev contract.
-    let virtual_block = sys.join("devices/virtual/block");
-    fs::create_dir_all(&virtual_block)
-        .map_err(|source| io_error("create virtual block sysfs projection", source))?;
-    bind_mount(
-        Path::new("/sys/devices/virtual/block"),
-        &virtual_block,
-        true,
-    )?;
-
-    let block = sys.join("block");
-    fs::create_dir(&block)
-        .map_err(|source| io_error("create synthetic block sysfs directory", source))?;
-    for minor in 0..DEVELOPMENT_LOOP_DEVICES {
-        symlink(
-            format!("../devices/virtual/block/loop{minor}"),
-            block.join(format!("loop{minor}")),
-        )
-        .map_err(|source| io_error("create loop-device sysfs link", source))?;
-    }
     Ok(())
 }
 
@@ -1815,43 +1781,33 @@ fn mount_tmpfs(target: &Path, options: &str) -> Result<(), DevelopmentError> {
     mount_filesystem("tmpfs", target, options)
 }
 
-// Linux reserves a power-of-two minor-number range for every loop device
-// when loop.max_part is enabled. For example loop6 is 7:48 with max_part=7;
-// 7:6 would address a partition of loop0 instead of the requested whole disk.
-fn loop_device_minor(index: u32, max_part: u32) -> Result<u32, DevelopmentError> {
-    max_part
-        .checked_add(1)
-        .and_then(u32::checked_next_power_of_two)
-        .and_then(|stride| index.checked_mul(stride))
-        .filter(|minor| *minor < (1 << 20))
-        .ok_or_else(|| {
-            DevelopmentError::InvalidInput(format!(
-                "loop device {index} with max_part={max_part} exceeds Linux minor-number range"
-            ))
-        })
-}
-
 // Uevent multicast reaches the cell even though its sysfs is synthetic.
 // Without a sealed input directory, ueventd recreates Bluetooth/USB evdev
 // nodes on hotplug and InputReader bypasses host focus (and doubles forwarded
 // keys). All physical input belongs to the host compositor; the synthetic
 // Host Keyboard and targeted injection need no device node here.
-fn mount_private_input(dev: &Path) -> Result<(), DevelopmentError> {
-    let input = dev.join("input");
-    fs::create_dir_all(&input)
-        .map_err(|source| io_error("create sealed Android input directory", source))?;
-    mount_tmpfs(
-        &input,
-        "ro,mode=0755,nosuid,nodev,noexec,size=4k,nr_inodes=1",
-    )
+//
+// The same goes for block devices: Android mounts none, and ueventd would add
+// a node for each disk or loop device the host sets up.
+fn seal_device_directories(dev: &Path) -> Result<(), DevelopmentError> {
+    for name in ["input", "block"] {
+        let directory = dev.join(name);
+        fs::create_dir_all(&directory)
+            .map_err(|source| io_error("create sealed Android device directory", source))?;
+        mount_tmpfs(
+            &directory,
+            "ro,mode=0755,nosuid,nodev,noexec,size=4k,nr_inodes=1",
+        )?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)]
 fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentError> {
     let dev = root.join("dev");
     mount_tmpfs(&dev, "mode=0755,nosuid")?;
-    mount_private_input(&dev)?;
-    for directory in ["pts", "binderfs", "block", "dri", "socket/droidloom"] {
+    seal_device_directories(&dev)?;
+    for directory in ["pts", "binderfs", "dri", "socket/droidloom"] {
         fs::create_dir_all(dev.join(directory))
             .map_err(|source| io_error("create private device directory", source))?;
     }
@@ -1873,26 +1829,6 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
         make_device_node(&dev.join(name), "c", major, minor, mode)?;
     }
 
-    // The pinned CI base contains ext4-payload APEX packages. apexd obtains
-    // unused loop minors through loop-control; provide only loop devices, not
-    // the host block-device tree that ueventd would otherwise recreate.
-    make_device_node(&dev.join("loop-control"), "c", 10, 237, "600")?;
-    let loop_max_part = fs::read_to_string("/sys/module/loop/parameters/max_part")
-        .map_err(|error| io_error("read host loop partition geometry", error))?
-        .trim()
-        .parse::<u32>()
-        .map_err(|error| {
-            DevelopmentError::InvalidInput(format!("invalid host loop max_part: {error}"))
-        })?;
-    for index in 0..DEVELOPMENT_LOOP_DEVICES {
-        make_device_node(
-            &dev.join("block").join(format!("loop{index}")),
-            "b",
-            7,
-            loop_device_minor(index, loop_max_part)?,
-            "600",
-        )?;
-    }
     mount_filesystem(
         "devpts",
         &dev.join("pts"),
@@ -2729,8 +2665,8 @@ mod tests {
     }
 
     #[test]
-    fn physical_input_hotplug_cannot_create_nodes() {
-        const CHILD: &str = "DROIDLOOM_TEST_INPUT_ISOLATION";
+    fn device_hotplug_cannot_create_nodes() {
+        const CHILD: &str = "DROIDLOOM_TEST_DEVICE_ISOLATION";
         if std::env::var_os(CHILD).is_none() {
             assert!(
                 std::process::Command::new("unshare")
@@ -2738,7 +2674,7 @@ mod tests {
                     .arg(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
-                        "development::tests::physical_input_hotplug_cannot_create_nodes"
+                        "development::tests::device_hotplug_cannot_create_nodes"
                     ])
                     .env(CHILD, "1")
                     .status()
@@ -2748,49 +2684,39 @@ mod tests {
             return;
         }
         let dev = tempfile::tempdir().unwrap();
-        mount_private_input(dev.path()).unwrap();
-        let input = dev.path().join("input");
-        assert_eq!(fs::read_dir(&input).unwrap().count(), 0);
-        let node =
-            std::ffi::CString::new(input.join("event0").as_os_str().as_encoded_bytes()).unwrap();
-        // Even root in this namespace cannot recreate a host input node.
-        // The temporary node is never opened; successful creation is a failure.
-        assert_eq!(
-            unsafe { libc::mknod(node.as_ptr(), libc::S_IFCHR | 0o600, libc::makedev(13, 64)) },
-            -1
-        );
-        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EROFS));
-        assert_eq!(
-            fs::write(input.join("ordinary-file"), b"x")
-                .unwrap_err()
-                .raw_os_error(),
-            Some(libc::EROFS)
-        );
+        seal_device_directories(dev.path()).unwrap();
+        for (node, kind, number) in [
+            ("input/event0", libc::S_IFCHR, libc::makedev(13, 64)),
+            ("block/loop0", libc::S_IFBLK, libc::makedev(7, 0)),
+        ] {
+            let node = dev.path().join(node);
+            let sealed = node.parent().unwrap();
+            assert_eq!(fs::read_dir(sealed).unwrap().count(), 0);
+            let name = std::ffi::CString::new(node.as_os_str().as_encoded_bytes()).unwrap();
+            // Even root in this namespace cannot recreate a host device node.
+            // The temporary node is never opened; successful creation is a failure.
+            assert_eq!(
+                unsafe { libc::mknod(name.as_ptr(), kind | 0o600, number) },
+                -1
+            );
+            assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EROFS));
+            assert_eq!(
+                fs::write(sealed.join("ordinary-file"), b"x")
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EROFS)
+            );
+        }
         fs::write(dev.path().join("other-device-state"), b"unchanged").unwrap();
-        assert!(
-            std::process::Command::new("umount")
-                .arg(&input)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
-
-    #[test]
-    fn loop_device_minors_follow_host_partition_geometry() {
-        assert_eq!(loop_device_minor(0, 7).unwrap(), 0);
-        assert_eq!(loop_device_minor(6, 0).unwrap(), 6);
-        assert_eq!(loop_device_minor(6, 7).unwrap(), 48);
-        assert_eq!(loop_device_minor(6, 15).unwrap(), 96);
-        assert_eq!(loop_device_minor(255, 7).unwrap(), 2040);
-        assert_eq!(loop_device_minor(6, 5).unwrap(), 48);
-    }
-
-    #[test]
-    fn loop_device_minors_reject_overflow_and_out_of_range_devices() {
-        assert!(loop_device_minor(1, u32::MAX).is_err());
-        assert!(loop_device_minor(u32::MAX, 7).is_err());
-        assert!(loop_device_minor(1 << 17, 7).is_err());
+        for name in ["input", "block"] {
+            assert!(
+                std::process::Command::new("umount")
+                    .arg(dev.path().join(name))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
     }
 
     #[test]

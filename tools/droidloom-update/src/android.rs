@@ -21,6 +21,7 @@ pub const TARGETS: &[&str] = &[
     "netd",
     "vold",
     "installd",
+    "apexd",
     "libbinder",
     "servicemanager",
     "libmeminfo",
@@ -501,8 +502,8 @@ const PATCHES: &[(&str, &str)] = &[
         "android/aosp-patches/0008-vold-preserve-shared-storage-submounts.patch",
     ),
     (
-        "system/vold",
-        "android/aosp-patches/0049-vold-leave-unmade-loop-devices.patch",
+        "system/apex",
+        "android/aosp-patches/0050-apexd-take-host-mounted-modules.patch",
     ),
     (
         "frameworks/base",

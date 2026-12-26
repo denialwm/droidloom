@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod adb;
+mod apex;
 mod authentication;
 pub mod cgroup_delegation;
 mod app_properties;

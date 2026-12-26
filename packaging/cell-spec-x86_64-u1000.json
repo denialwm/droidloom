@@ -58,6 +58,10 @@
       "target": "/system/bin/installd"
     },
     {
+      "source": "/usr/lib/droidloom/current/bin/apexd",
+      "target": "/system/bin/apexd"
+    },
+    {
       "source": "/usr/lib/droidloom/current/lib64/libbinder.so",
       "target": "/system/lib64/libbinder.so"
     },
