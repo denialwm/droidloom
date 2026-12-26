@@ -950,8 +950,13 @@ pub fn enter_development_cell(spec: &CellSpec) -> Result<(), DevelopmentError> {
     if spec.graphics_backend == crate::GraphicsBackend::KgslDmaHeap {
         init.env("MESA_LOADER_DRIVER_OVERRIDE", "zink");
     }
-    crate::filesystem_guard::install()
-        .map_err(|error| io_error("install shared-filesystem protection", error))?;
+    if spec.isolated_root {
+        crate::host_calls::start()
+            .and_then(|calls| crate::host_calls::install_filter(&calls))
+    } else {
+        crate::filesystem_guard::install()
+    }
+    .map_err(|error| io_error("install Android's system call filter", error))?;
     let error = std::os::unix::process::CommandExt::exec(
         init.arg("second_stage")
             // Android's mount-namespace decision runs before ro.boot.*

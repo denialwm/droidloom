@@ -4,8 +4,12 @@
 //! it while the namespace leader still has CAP_SYS_ADMIN; do not set NNP on
 //! Android, whose services use executable capabilities. Children cannot remove
 //! this filter. Both native and compat syscall ABIs are covered.
+//!
+//! The same filter hands two native calls to `host_calls`: one filter per
+//! process is what every call of Android pays for already.
 
 use std::io;
+use std::os::fd::{FromRawFd, OwnedFd};
 
 const LD: u16 = 0x20;
 const JEQ: u16 = 0x15;
@@ -14,6 +18,7 @@ const AND: u16 = 0x54;
 const RET: u16 = 0x06;
 const ALLOW: u32 = 0x7fff_0000;
 const DENY: u32 = 0x0005_0000 | libc::EPERM as u32;
+const NOTIFY: u32 = libc::SECCOMP_RET_USER_NOTIF;
 const ENOSYS: u32 = 0x0005_0000 | libc::ENOSYS as u32;
 
 fn ins(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
@@ -63,11 +68,33 @@ fn abi_policy(ioctl: u32, mount: u32, quota: u32) -> Vec<libc::sock_filter> {
     code
 }
 
-fn program() -> Vec<libc::sock_filter> {
+/// The calls `host_calls` makes, before `policy`'s own.
+fn with_host_calls(mut policy: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
+    let calls = [
+        ins(JEQ, 0, 1, libc::SYS_process_madvise as u32),
+        ins(RET, 0, 0, NOTIFY),
+        // Thread 0 is the caller, which its own limits are for.
+        ins(JEQ, 0, 4, libc::SYS_sched_setscheduler as u32),
+        ins(LD, 0, 0, 16),
+        ins(JEQ, 0, 1, 0),
+        ins(RET, 0, 0, ALLOW),
+        ins(RET, 0, 0, NOTIFY),
+    ];
+    // After the two instructions that load the number.
+    policy.splice(2..2, calls);
+    policy
+}
+
+fn program(host_calls: bool) -> Vec<libc::sock_filter> {
     #[cfg(target_arch = "x86_64")]
     let (native_arch, compat_arch, native) = (0xc000_003e, 0x4000_0003, abi_policy(16, 165, 179));
     #[cfg(target_arch = "aarch64")]
     let (native_arch, compat_arch, native) = (0xc000_00b7, 0x4000_0028, abi_policy(29, 40, 60));
+    let native = if host_calls {
+        with_host_calls(native)
+    } else {
+        native
+    };
     let compat = abi_policy(54, 21, 131);
     let mut code = vec![
         ins(LD, 0, 0, 4),
@@ -80,18 +107,50 @@ fn program() -> Vec<libc::sock_filter> {
     code
 }
 
+/// Installs the filter without the calls `host_calls` makes.
 pub(crate) fn install() -> io::Result<()> {
-    let code = program();
+    seccomp(&program(false), 0).map(drop)
+}
+
+/// Installs the filter. The descriptor receives the calls for `host_calls`,
+/// whose callers wait for the answer.
+pub(crate) fn install_with_listener() -> io::Result<OwnedFd> {
+    let code = program(true);
+    let listener = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+    // With the second flag, from Linux 5.19 on, a signal does not repeat a
+    // call that is being made.
+    let fd = seccomp(
+        &code,
+        listener | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV,
+    )
+    .or_else(|error| match error.raw_os_error() {
+        Some(libc::EINVAL) => seccomp(&code, listener),
+        _ => Err(error),
+    })?;
+    // SAFETY: a fresh descriptor returned by the kernel, owned from here on.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) })
+}
+
+fn seccomp(code: &[libc::sock_filter], flags: libc::c_ulong) -> io::Result<libc::c_long> {
     let filter = libc::sock_fprog {
         len: code.len() as u16,
         filter: code.as_ptr().cast_mut(),
     };
     // SAFETY: the kernel copies the bounded filter synchronously. This runs in
     // the single-threaded namespace child, before exec of Android init.
-    if unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &filter) } != 0 {
-        return Err(io::Error::last_os_error());
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            flags,
+            &raw const filter,
+        )
+    };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(result)
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -136,6 +195,35 @@ mod tests {
             assert_eq!(evaluate(&code, mount, [0, 0, 0, 32, 0, 0]), DENY);
             assert_eq!(evaluate(&code, mount, [0, 0, 0, 32 | 4096, 0, 0]), ALLOW);
             assert_eq!(evaluate(&code, mount, [0; 6]), ALLOW);
+        }
+    }
+
+    #[test]
+    fn host_calls_leave_the_rest_of_the_filter_alone() {
+        let (schedule, reclaim) = (
+            libc::SYS_sched_setscheduler as u32,
+            libc::SYS_process_madvise as u32,
+        );
+        let plain = abi_policy(16, 165, 179);
+        let code = with_host_calls(plain.clone());
+        assert_eq!(evaluate(&code, reclaim, [3, 0, 1, 21, 0, 0]), NOTIFY);
+        assert_eq!(evaluate(&code, schedule, [1234, 1, 0, 0, 0, 0]), NOTIFY);
+        assert_eq!(evaluate(&code, schedule, [0, 1, 0, 0, 0, 0]), ALLOW);
+        for (nr, args) in [
+            (16, [0, 0x8004_587d, 0, 0, 0, 0]),
+            (16, [0, 0x541b, 0, 0, 0, 0]),
+            (165, [0, 0, 0, 32, 0, 0]),
+            (165, [0; 6]),
+            (179, [0; 6]),
+            (431, [0, 7, 0, 0, 0, 0]),
+            (443, [0; 6]),
+            (1, [0; 6]),
+        ] {
+            assert_eq!(evaluate(&code, nr, args), evaluate(&plain, nr, args));
+        }
+        for program in [program(false), program(true)] {
+            assert_eq!(program.last().unwrap().k, ENOSYS);
+            assert!(program.len() < 256);
         }
     }
 

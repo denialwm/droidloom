@@ -19,6 +19,7 @@ mod development_network;
 mod dhcp_responder;
 mod filesystem_guard;
 pub mod gapps;
+mod host_calls;
 pub mod host_gpu;
 pub mod host_storage;
 mod identity;

@@ -123,7 +123,22 @@ remounts and fsconfig reconfiguration. Bind remounts and per-file operations
 remain available. It covers native and compat ABIs and fails startup if it
 cannot be installed. The preview still retains capabilities needed by Android
 FUSE setup; this targeted guard is not a complete privileged-container
-sandbox. Explicit shared-storage collections remain idmapped host directories.
+sandbox.
+
+With `isolated_root` the same filter hands two native calls to
+`droidloom-calls`, a process the supervisor starts beside Android's init:
+`sched_setscheduler` on another thread and `process_madvise`. The kernel grants these to the host's root only.
+`system_server` uses them to give sound and display threads realtime priority
+and to move the memory of unused apps to swap. The process makes the call where
+Android's root or system user asks with `CAP_SYS_NICE`: up to Android's own
+highest realtime priority, 10, and for `MADV_COLD` and `MADV_PAGEOUT` on a
+process of the cell. Any other call goes on to the kernel, which decides as
+without the filter. The process is in the cell's PID namespace, so it reaches no
+process of the host and ends with Android; it keeps `CAP_SETUID`,
+`CAP_SYS_NICE` and `CAP_SYS_PTRACE` and no files but the calls and the cell's
+`/proc`. On a kernel that cannot hand calls over, Android makes them itself.
+
+Explicit shared-storage collections remain idmapped host directories.
 They map the host UID to MediaProvider's recorded app UID and the host
 GID to Android `media_rw`, and are mounted
 `nodev,nosuid,noexec`, and placed behind Android's ordinary emulated-storage
