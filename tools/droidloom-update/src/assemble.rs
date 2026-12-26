@@ -788,6 +788,7 @@ fn preserve_settings(spec: &mut Value, existing: &Value, uid: u32) -> Result<()>
         "subordinate_gids",
         "shared_storage_directories",
         "share_user_folders",
+        "isolated_root",
     ] {
         if let Some(value) = existing.get(field) {
             spec[field] = value.clone();
@@ -801,7 +802,7 @@ mod tests {
     use super::*;
     #[test]
     fn update_keeps_personal_state_but_replaces_runtime_mappings() {
-        let existing = json!({"host_uid":1000,"data_dir":"/var/lib/droidloom/custom-data","shared_storage_directories":[{"source":"/home/test/Downloads"}],"share_user_folders":false,"android_file_overrides":["old"]});
+        let existing = json!({"host_uid":1000,"data_dir":"/var/lib/droidloom/custom-data","shared_storage_directories":[{"source":"/home/test/Downloads"}],"share_user_folders":false,"isolated_root":true,"android_file_overrides":["old"]});
         let mut candidate = json!({"share_user_folders":true,"android_file_overrides":["new"]});
         preserve_settings(&mut candidate, &existing, 1000).unwrap();
         assert_eq!(candidate["data_dir"], existing["data_dir"]);
@@ -810,6 +811,7 @@ mod tests {
             existing["shared_storage_directories"]
         );
         assert_eq!(candidate["share_user_folders"], json!(false));
+        assert_eq!(candidate["isolated_root"], json!(true));
         assert_eq!(candidate["android_file_overrides"], json!(["new"]));
         assert!(preserve_settings(&mut candidate, &existing, 1001).is_err());
     }

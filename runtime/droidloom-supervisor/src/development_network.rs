@@ -468,6 +468,7 @@ mod tests {
             android_runtime_directories: Vec::new(),
             shared_storage_directories: Vec::new(),
             share_user_folders: false,
+            isolated_root: false,
             data_dir: PathBuf::from("/data"),
             runtime_dir: PathBuf::from("/run/droidloom/cells/test"),
             gpu: Default::default(),

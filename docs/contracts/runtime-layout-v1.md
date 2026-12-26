@@ -453,9 +453,18 @@ and `ISharedSecret/default` remain on the local TA so existing Android storage
 and `droidloom-authentication-service` keep working unchanged. When the socket
 is absent, all KeyMint HALs use the local TA.
 
+## Isolated root
+
+`"isolated_root": true` in `cell.json` prepares Android for a root that is an
+ordinary user of the host: the host does for it what the kernel grants to its
+own root only. It is off unless asked for, and then Android does all of this
+itself. Setup and updates keep the choice; it takes effect when Android next
+starts. The sections that depend on it say so.
+
 ## Wake alarms
 
-Only the host's root may arm a timer that wakes the machine. `droidloomd` binds
+With `isolated_root`, the host arms the timers that wake the machine, which only
+its root may. `droidloomd` binds
 `<runtime_dir>.alarm.sock`, owned by Android's system user with mode `0600`, and
 the supervisor bind-mounts it at `/dev/socket/droidloom/alarm` before Android
 init starts. Only `system_server` is served. It gets one byte with two timers,

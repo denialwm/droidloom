@@ -234,6 +234,10 @@ pub struct CellSpec {
     /// and Videos as Android's own folders, found at each start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub share_user_folders: bool,
+    /// Android gets by without the rights of the host's root: the host does
+    /// for it what only that root may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated_root: bool,
     /// Private host parent containing direct `data` and `metadata` directories.
     /// Android shares their host filesystem capacity; no writable disk images.
     pub data_dir: PathBuf,
@@ -770,6 +774,7 @@ mod tests {
             android_runtime_directories: Vec::new(),
             shared_storage_directories: Vec::new(),
             share_user_folders: false,
+            isolated_root: false,
             data_dir: "/var/lib/droidloom/users/1000/data".into(),
             runtime_dir: "/run/droidloom/cells/u1000".into(),
             gpu: Default::default(),

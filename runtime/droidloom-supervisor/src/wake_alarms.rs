@@ -29,8 +29,12 @@ const CLOCKS: [libc::clockid_t; 2] = [libc::CLOCK_REALTIME_ALARM, libc::CLOCK_BO
 /// The timer, nanoseconds and seconds of one alarm.
 const RECORD: usize = 16;
 
-/// Serves `spec`'s cell from before Android starts.
+/// Serves `spec`'s cell from before Android starts. With the rights of the
+/// host's root, Android arms its own alarms.
 pub(super) fn start(spec: &CellSpec) -> Option<Watch> {
+    if !spec.isolated_root {
+        return None;
+    }
     let path = spec.runtime_dir.with_extension("alarm.sock");
     let listener = match listen(&path, AndroidIds::of_cell().host(aid::SYSTEM)) {
         Ok(listener) => listener,
