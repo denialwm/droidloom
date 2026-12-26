@@ -239,8 +239,8 @@ fn host_presentation_is_ordinary_wayland_without_plugin_artifacts() {
 
     let catalog = fs::read_to_string(root.join("runtime/droidloom-applications/src/lib.rs"))
         .expect("read XDG application catalog");
-    assert!(catalog.contains("/usr/bin/droidloomctl launch"));
-    assert!(!catalog.contains("/usr/bin/droidloomctl start"));
+    assert!(catalog.contains("Exec=droidloomctl launch"));
+    assert!(!catalog.contains("Exec=droidloomctl start"));
 
     let android_catalog = fs::read_to_string(root.join(
         "android/framework/droidloom-window-policy/java/com/android/server/wm/DroidloomApplicationCatalog.java",

@@ -677,6 +677,10 @@ pub fn refresh_link_handlers(applications: &Path) {
     }
 }
 
+/// The launcher of `application`. It names `droidloomctl` alone, for desktops
+/// to find on their `PATH`: NixOS has no `/usr/bin`. It asks for no startup
+/// notification, which `droidloomctl` never ends: `droidloom-wayland` asks for
+/// its own, and ends it with the application's window.
 fn desktop_entry(
     application: &AndroidApplication,
     user: u32,
@@ -696,7 +700,7 @@ fn desktop_entry(
         (" %u", format!("MimeType={links}\n"))
     };
     format!(
-        "[Desktop Entry]\nType=Application\nVersion=1.0\nName={}\nComment=Android application via Droidloom\nTryExec=/usr/bin/droidloomctl\nExec=/usr/bin/droidloomctl launch {} --component {} --user {}{uri}\nIcon={}\n{links}Terminal=false\nStartupNotify=true\nCategories=X-Droidloom;\nStartupWMClass={}\nX-Droidloom-Managed=true\nX-Droidloom-Package={}\nX-Droidloom-Component={}\nX-Droidloom-User={}\n",
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName={}\nComment=Android application via Droidloom\nTryExec=droidloomctl\nExec=droidloomctl launch {} --component {} --user {}{uri}\nIcon={}\n{links}Terminal=false\nStartupNotify=false\nCategories=X-Droidloom;\nStartupWMClass={}\nX-Droidloom-Managed=true\nX-Droidloom-Package={}\nX-Droidloom-Component={}\nX-Droidloom-User={}\n",
         escape_desktop_value(&application.name),
         application.package,
         application.component,
@@ -1168,8 +1172,10 @@ mod tests {
         let entry = desktop_entry(&application, 0, Some("droidloom-icon"), &BTreeSet::new());
         assert!(entry.contains("Name=Firefox\\nAndroid"));
         assert!(entry.contains(
-            "Exec=/usr/bin/droidloomctl launch org.mozilla.firefox --component org.mozilla.firefox/.App --user 0"
+            "Exec=droidloomctl launch org.mozilla.firefox --component org.mozilla.firefox/.App --user 0"
         ));
+        assert!(entry.contains("\nTryExec=droidloomctl\n"));
+        assert!(entry.contains("\nStartupNotify=false\n"));
         assert!(!entry.contains("droidloomctl start"));
         assert!(!entry.contains("MimeType"));
     }
