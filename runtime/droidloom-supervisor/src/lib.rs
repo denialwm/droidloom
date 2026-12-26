@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod adb;
+mod android_files;
 mod apex;
 mod app_properties;
 mod authentication;

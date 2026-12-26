@@ -31,6 +31,9 @@ pub(crate) fn invalidate_systemui_cache(root: &Path) -> io::Result<usize> {
         }
         Ok(removed)
     }
+    if !crate::android_files::is_real_folder(&root.join("data/system")) {
+        return Ok(0);
+    }
     visit(&root.join("data/system/package_cache"))
 }
 
@@ -60,6 +63,15 @@ mod tests {
         assert!(cache.join("SystemUI-linked").exists());
         assert!(external.path().join("SystemUI-16-123").exists());
         assert_eq!(invalidate_systemui_cache(root.path()).unwrap(), 0);
+
+        // Nor when Android's whole system folder is a link.
+        let linked = tempfile::tempdir().unwrap();
+        let elsewhere = root.path().join("data/system");
+        fs::write(elsewhere.join("package_cache/SystemUI-16-1"), "outside").unwrap();
+        fs::create_dir(linked.path().join("data")).unwrap();
+        symlink(&elsewhere, linked.path().join("data/system")).unwrap();
+        assert_eq!(invalidate_systemui_cache(linked.path()).unwrap(), 0);
+        assert!(elsewhere.join("package_cache/SystemUI-16-1").exists());
     }
 
     #[test]

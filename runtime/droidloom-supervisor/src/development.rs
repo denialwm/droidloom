@@ -1394,8 +1394,16 @@ pub fn share_storage_into_cell(spec: &CellSpec, init: u32) -> Result<(), Develop
         let target = media_root.join(&directory.android_name);
         create_as(spec.isolated_root.then_some(media), &target)
             .map_err(|source| io_error("create shared-storage mountpoint", source))?;
-        set_mode(&target, 0o770)?;
-        set_owner(&target, media, media)?;
+        // Android has its storage by now: the folder itself, never a link's.
+        let folder = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&target)
+            .map_err(|source| io_error("open shared-storage mountpoint", source))?;
+        folder
+            .set_permissions(fs::Permissions::from_mode(0o770))
+            .and_then(|()| std::os::unix::fs::fchown(&folder, Some(media), Some(media)))
+            .map_err(|source| io_error("give Android a shared-storage mountpoint", source))?;
         attach_tree(tree, &target)?;
     }
     Ok(())
@@ -1424,7 +1432,7 @@ fn create_as(owner: Option<u32>, path: &Path) -> io::Result<()> {
 /// `MediaProvider`'s UID from Android's package list; none before Android's
 /// first start writes the list.
 fn installed_media_provider_uid(root: &Path) -> Result<Option<u32>, DevelopmentError> {
-    match fs::read_to_string(root.join("data/system/packages.list")) {
+    match crate::android_files::read(root, "data/system/packages.list") {
         Ok(packages) => media_provider_uid(&packages).map(Some),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(io_error(

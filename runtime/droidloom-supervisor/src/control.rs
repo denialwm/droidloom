@@ -2489,7 +2489,8 @@ fn cell_stats(host_pid: u32, init: Option<u32>, started: Instant) -> CellStats {
     let (own, own_threads) = (std::process::id(), own_threads());
     let processes = group.as_deref().map(|group| count_processes(group, own));
     let property = |file: &str, key: &str| {
-        let properties = fs::read_to_string(format!("/proc/{}/root{file}", init?)).ok()?;
+        let root = PathBuf::from(format!("/proc/{}/root", init?));
+        let properties = crate::android_files::read(&root, file).ok()?;
         properties.lines().find_map(|line| {
             line.strip_prefix(key)?
                 .strip_prefix('=')

@@ -7,12 +7,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::android_files;
+
 const LOST: &str = "data/system/droidloom-app-list-lost";
 const SET_ASIDE: &str = "data/droidloom-set-aside";
 
 /// Forget what an earlier start reported: this one reads the list again.
 pub(super) fn clear(data_dir: &Path) -> io::Result<()> {
-    match fs::remove_file(data_dir.join(LOST)) {
+    let report = data_dir.join(LOST);
+    if !report.parent().is_some_and(android_files::is_real_folder) {
+        return Ok(());
+    }
+    match fs::remove_file(report) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -65,5 +71,14 @@ mod tests {
         fs::remove_file(data.path().join(SET_ASIDE)).unwrap();
         fs::create_dir(data.path().join(SET_ASIDE)).unwrap();
         assert_eq!(set_aside(data.path()), Some(data.path().join(SET_ASIDE)));
+
+        // A folder that is a link leads to no file of Android's.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = elsewhere.path().join("droidloom-app-list-lost");
+        fs::write(&other, "not Android's").unwrap();
+        fs::remove_dir_all(data.path().join("data/system")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), data.path().join("data/system")).unwrap();
+        clear(data.path()).unwrap();
+        assert!(other.exists());
     }
 }
