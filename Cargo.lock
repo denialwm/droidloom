@@ -789,6 +789,7 @@ name = "droidloom-package-support"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "droidloom-denial-ipc",
  "droidloom-supervisor",
  "libc",
  "serde",

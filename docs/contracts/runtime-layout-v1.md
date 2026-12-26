@@ -486,7 +486,9 @@ the host ("Identity" has the numbers), and the host does for it what the kernel
 grants to its own root only. It is off unless asked for, and then Android's root
 is the host's and does all of this itself. Setup and updates keep the choice; it
 takes effect when Android next starts, and Android's data is the same either
-way. The sections that depend on it say so.
+way. The sections that depend on it say so. `droidloomctl isolation on|off` and
+the toggle on Settings' Android page set it through the package helper, which
+first checks that the kernel and the file system of Android's data can do it.
 
 A user namespace owns every other namespace of the cell. It comes with the
 network namespace, which the host sets up from outside. The process that

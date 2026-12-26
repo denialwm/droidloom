@@ -493,6 +493,26 @@ Install `android-tools`, fix the owner's home permissions, then restart
 Droidloom to prepare the key and connection. Custom ADB server addresses and
 custom key directories are not selected by the system daemon.
 
+## Isolate Android
+
+Droidloom can make Android's root an ordinary user of your computer or phone:
+
+```sh
+droidloomctl isolation on
+droidloomctl restart
+```
+
+It asks for administrator authentication. `droidloomctl isolation` shows the
+choice, `droidloomctl isolation off` takes it back, and Android's apps and data
+stay as they are either way. Denial's Settings has the same switch on its Android
+page.
+
+It is off by default because it is newer and less tested. It needs Linux 6.9 or
+newer and Android's data on a file system with idmapped mounts, such as ext4,
+f2fs, btrfs or xfs; turning it on checks both. With it, Android has no GPU memory
+statistics and gives its services no disk priority of their own. An app that needs
+root still gets Android's root.
+
 ## Stop, restart, upgrade and remove
 
 ```console

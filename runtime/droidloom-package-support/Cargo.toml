@@ -14,4 +14,5 @@ libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+droidloom-denial-ipc = { path = "../../graphics/droidloom-denial-ipc" }
 droidloom-supervisor = { path = "../droidloom-supervisor" }

@@ -1,5 +1,6 @@
 //! Package setup, and what a package manager runs around a transaction. No shell interpreter is used.
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use droidloom_denial_ipc::identity::AndroidIds;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use droidloom_supervisor::host_gpu::{GpuChoice, Graphics, HostGpu};
@@ -46,6 +47,13 @@ enum Action {
         /// auto, amd, intel, nvidia, qualcomm, mali or a PCI address.
         choice: Option<GpuChoice>,
     },
+    /// Show or choose whether Android's root is an ordinary user of the host.
+    Isolation {
+        choice: Option<Switch>,
+        /// Print the state for a program.
+        #[arg(long, conflicts_with = "choice")]
+        json: bool,
+    },
     /// Start Android over on new storage; the current storage is kept beside it.
     ResetData,
     #[command(hide = true)]
@@ -57,8 +65,8 @@ enum Action {
     Setup {
         #[arg(long)]
         uid: u32,
-        #[arg(long)]
-        gpu: Option<GpuChoice>,
+        #[command(flatten)]
+        choices: Choices,
         #[arg(long)]
         data_home: Option<PathBuf>,
         #[arg(long)]
@@ -73,6 +81,28 @@ enum Action {
     #[command(hide = true)]
     BeforeStart,
 }
+/// What setup changes; what is left out stays as it is.
+#[derive(Args, Default)]
+struct Choices {
+    #[arg(long)]
+    gpu: Option<GpuChoice>,
+    #[arg(long)]
+    isolation: Option<Switch>,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+/// The administrator's rights were not given: pkexec's exit code, and why.
+#[derive(Debug)]
+struct NotAllowed(i32, &'static str);
+impl std::fmt::Display for NotAllowed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.1)
+    }
+}
+impl std::error::Error for NotAllowed {}
 #[derive(Clone, Deserialize, Serialize)]
 struct SetupState {
     uid: u32,
@@ -105,8 +135,8 @@ fn run(command: &mut Command) -> Result<()> {
 fn run_as_administrator(command: &mut Command) -> Result<()> {
     match command.status()?.code() {
         Some(0) => Ok(()),
-        Some(126) => Err("the administrator prompt was dismissed; nothing was changed".into()),
-        Some(127) => Err("administrator rights were refused, or this session has no prompt to ask for them; nothing was changed".into()),
+        Some(126) => Err(NotAllowed(126, "the administrator prompt was dismissed; nothing was changed").into()),
+        Some(127) => Err(NotAllowed(127, "administrator rights were refused, or this session has no prompt to ask for them; nothing was changed").into()),
         _ => Err("setup failed; the reason is above".into()),
     }
 }
@@ -330,7 +360,7 @@ fn before_start() -> Result<()> {
     {
         return Ok(());
     }
-    setup(owner(&spec)?, None, None, None, true)
+    setup(owner(&spec)?, Choices::default(), None, None, true)
 }
 fn prepare() -> Result<()> {
     let uid = unsafe { libc::getuid() };
@@ -412,7 +442,7 @@ fn check_invoker(uid: u32) -> Result<()> {
 }
 fn setup(
     uid: u32,
-    gpu: Option<GpuChoice>,
+    choices: Choices,
     data_home: Option<PathBuf>,
     state_home: Option<PathBuf>,
     hook: bool,
@@ -432,7 +462,7 @@ fn setup(
         return Err(std::io::Error::last_os_error().into());
     }
     let previous = optional_json(Path::new(SPEC))?;
-    let choice = match gpu {
+    let choice = match choices.gpu {
         Some(choice) => choice,
         None => chosen_gpu(previous.as_ref())?,
     };
@@ -466,6 +496,12 @@ fn setup(
     let data = data.as_path();
     root_directory(data, 0o700)?;
     droidloom_supervisor::host_storage::prepare(data)?;
+    if let Some(isolation) = choices.isolation {
+        if isolation == Switch::On {
+            droidloom_supervisor::isolated_root::check_host(data)?;
+        }
+        isolate(&mut spec, isolation);
+    }
     let old_state: Option<SetupState> = optional_json(Path::new(STATE))?
         .map(serde_json::from_value)
         .transpose()?;
@@ -526,6 +562,58 @@ fn gpu(choice: Option<GpuChoice>) -> Result<()> {
     println!("Restart Droidloom to use it: droidloomctl restart");
     Ok(())
 }
+/// Whether the specification asks for a root of Android's own.
+fn isolation_of(spec: &Value) -> Switch {
+    if spec["isolated_root"] == json!(true) { Switch::On } else { Switch::Off }
+}
+fn isolate(spec: &mut Value, choice: Switch) {
+    if let Some(spec) = spec.as_object_mut() {
+        match choice {
+            Switch::On => spec.insert("isolated_root".into(), json!(true)),
+            Switch::Off => spec.remove("isolated_root"),
+        };
+    }
+}
+/// Whether the last Android that started had a root of its own.
+fn last_isolation() -> Switch {
+    if AndroidIds::of_cell() == AndroidIds::ISOLATED { Switch::On } else { Switch::Off }
+}
+/// Show the isolation, or set it through setup.
+fn isolation(choice: Option<Switch>, json: bool) -> Result<()> {
+    let spec = optional_json(Path::new(SPEC))?
+        .ok_or("Droidloom is not set up yet; droidloomctl start does that")?;
+    let current = isolation_of(&spec);
+    let pending = current != last_isolation();
+    if json {
+        println!("{}", json!({ "isolated": current == Switch::On, "pending": pending }));
+        return Ok(());
+    }
+    let state = match current {
+        Switch::On => "Isolation is on: Android's root is an ordinary user of this device",
+        Switch::Off => "Isolation is off",
+    };
+    let Some(choice) = choice else {
+        println!("{state}{}.", if pending { ", from Android's next start" } else { "" });
+        println!("Choose with: droidloomctl isolation on|off");
+        return Ok(());
+    };
+    if choice == current {
+        println!("{state} already.");
+        return Ok(());
+    }
+    let uid = unsafe { libc::getuid() };
+    if owner(&spec)? != uid {
+        return Err("Droidloom is configured for a different desktop user".into());
+    }
+    eprintln!("Administrator authentication is needed to write {SPEC}. Android's apps and data stay as they are.");
+    run_as_administrator(Command::new("pkexec")
+        .arg(HELPER)
+        .args(["setup", "--uid"])
+        .arg(uid.to_string())
+        .args(["--isolation", if choice == Switch::On { "on" } else { "off" }]))?;
+    println!("Restart Droidloom to use it: droidloomctl restart");
+    Ok(())
+}
 /// Explain the reset, then do it through pkexec as the caller.
 fn reset_data() -> Result<()> {
     let uid = unsafe { libc::getuid() };
@@ -571,7 +659,7 @@ fn reset_storage(uid: u32) -> Result<()> {
     }
     stop_runtime(Some(&spec))?;
     let previous = droidloom_supervisor::storage_backup::set_aside(data, "before-reset")?;
-    setup(uid, None, None, None, true)?;
+    setup(uid, Choices::default(), None, None, true)?;
     match previous {
         Some(previous) => println!(
             "Android starts on new storage. The previous storage is kept at {0} and still takes its space; once nothing in it is needed, delete it with: sudo rm -r {0}",
@@ -662,7 +750,7 @@ fn owner(spec: &Value) -> Result<u32> {
 fn after_install() -> Result<()> {
     require_root()?;
     if let Some(spec) = optional_json(Path::new(SPEC))? {
-        setup(owner(&spec)?, None, None, None, true)?;
+        setup(owner(&spec)?, Choices::default(), None, None, true)?;
     }
     println!("Droidloom is installed and stopped. Run droidloomctl start as your desktop user.");
     println!(
@@ -674,14 +762,15 @@ fn execute() -> Result<()> {
     match Cli::parse().action {
         Action::Prepare => prepare(),
         Action::Gpu { choice } => gpu(choice),
+        Action::Isolation { choice, json } => isolation(choice, json),
         Action::ResetData => reset_data(),
         Action::ResetStorage { uid } => reset_storage(uid),
         Action::Setup {
             uid,
-            gpu,
+            choices,
             data_home,
             state_home,
-        } => setup(uid, gpu, data_home, state_home, false),
+        } => setup(uid, choices, data_home, state_home, false),
         Action::BeforeUpgrade => before(false),
         Action::BeforeRemove => before(true),
         Action::AfterInstall => after_install(),
@@ -693,7 +782,7 @@ fn main() {
     unsafe { std::env::set_var("PATH", PATH) };
     if let Err(error) = execute() {
         eprintln!("Droidloom package setup failed: {error}");
-        std::process::exit(1);
+        std::process::exit(error.downcast_ref::<NotAllowed>().map_or(1, |refused| refused.0));
     }
 }
 
@@ -803,6 +892,28 @@ mod tests {
         assert_eq!((&spec["graphics_backend"], &spec["gpu"]), (&json!("drm"), &json!("amd")));
         assert_eq!(chosen_gpu(Some(&spec)).unwrap(), amd);
         assert_eq!(chosen_gpu(None).unwrap(), GpuChoice::Auto);
+    }
+    #[test]
+    fn isolation_stays_until_it_is_turned_off() {
+        let mut spec = configuration(recipe(), None, 1000, &GpuChoice::Auto, &drm(128)).unwrap();
+        assert_eq!(isolation_of(&spec), Switch::Off);
+        isolate(&mut spec, Switch::On);
+        let mut kept = configuration(recipe(), Some(&spec), 1000, &GpuChoice::Auto, &drm(128)).unwrap();
+        assert_eq!(isolation_of(&kept), Switch::On);
+        isolate(&mut kept, Switch::Off);
+        assert!(kept.get("isolated_root").is_none());
+    }
+    #[test]
+    fn setup_takes_both_choices_or_none() {
+        for arguments in [&[][..], &["--isolation", "on", "--gpu", "amd"]] {
+            let line = ["helper", "setup", "--uid", "1000"].iter().chain(arguments);
+            let Action::Setup { choices, .. } = Cli::parse_from(line).action else {
+                panic!("not setup");
+            };
+            let given = !arguments.is_empty();
+            assert_eq!(choices.isolation, given.then_some(Switch::On));
+            assert_eq!(choices.gpu.is_some(), given);
+        }
     }
     #[test]
     fn setup_rejects_root_and_data_path_escape() {

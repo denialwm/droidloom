@@ -24,7 +24,7 @@ mod host_calls;
 pub mod host_gpu;
 pub mod host_storage;
 mod identity;
-mod isolated_root;
+pub mod isolated_root;
 pub mod linux_plan;
 mod loop_devices;
 mod package_cache;

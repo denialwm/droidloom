@@ -277,59 +277,18 @@ impl Outside {
         if found.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 == 0 {
             return Ok(None);
         }
-        // SAFETY: a NUL-terminated path and scalars; a new descriptor.
-        let copy = unsafe {
-            owned(libc::syscall(
-                libc::SYS_open_tree,
-                libc::AT_FDCWD,
-                path.as_ptr(),
-                libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC,
-            ))
-        }?;
+        let copy = copy_of(&path)?;
         // A host service checks who connects to its socket, by the number the
         // host knows them by.
         let socket = u32::from(found.stx_mode) & libc::S_IFMT == libc::S_IFSOCK;
         if !socket && !WITHOUT_OWNERS.contains(&mount.filesystem.as_str()) {
-            self.give_owner(&copy, mount)?;
+            match give_owner(&self.users, &copy) {
+                // Everybody may read a package's files, whoever owns them.
+                Err(error) if error.kind() == io::ErrorKind::Unsupported && mount.read_only => {}
+                result => result?,
+            }
         }
         Ok(Some(copy))
-    }
-
-    fn give_owner(&self, copy: &OwnedFd, mount: &Mount) -> io::Result<()> {
-        let attributes = libc::mount_attr {
-            attr_set: libc::MOUNT_ATTR_IDMAP,
-            attr_clr: 0,
-            propagation: 0,
-            userns_fd: self.users.as_raw_fd() as u64,
-        };
-        // SAFETY: a live descriptor, a NUL-terminated path, and one structure
-        // of this size, which the kernel reads.
-        let result = check(unsafe {
-            libc::syscall(
-                libc::SYS_mount_setattr,
-                copy.as_raw_fd(),
-                c"".as_ptr(),
-                libc::AT_EMPTY_PATH,
-                &raw const attributes,
-                size_of::<libc::mount_attr>(),
-            )
-        });
-        match result {
-            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
-                // Everybody may read a package's files, whoever owns them.
-                if mount.read_only {
-                    return Ok(());
-                }
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!(
-                        "isolated_root needs a file system with idmapped mounts, and {} has none on this kernel",
-                        mount.filesystem
-                    ),
-                ))
-            }
-            result => result.map(drop),
-        }
     }
 
     /// The cell is complete, with `calls` to its helper: init can go on.
@@ -337,14 +296,7 @@ impl Outside {
         let [own, network] = self.bpf.as_slice() else {
             return Err(io::Error::other("the cell has no BPF file systems"));
         };
-        for (key, value) in BPF_DELEGATION {
-            configure(network, libc::FSCONFIG_SET_STRING, Some((key, value))).map_err(|error| {
-                context(
-                    "isolated_root needs Linux 6.9 or newer for Android's network",
-                    &error,
-                )
-            })?;
-        }
+        delegate(network)?;
         for context in [own, network] {
             configure(context, libc::FSCONFIG_CMD_CREATE, None)?;
         }
@@ -352,6 +304,19 @@ impl Outside {
             .send_record(&[0], &[own.as_fd(), network.as_fd(), calls.as_fd()])
             .map_err(ipc)
     }
+}
+
+/// Lets the cell load Android's network programs through this BPF file system.
+fn delegate(network: &OwnedFd) -> io::Result<()> {
+    for (key, value) in BPF_DELEGATION {
+        configure(network, libc::FSCONFIG_SET_STRING, Some((key, value))).map_err(|error| {
+            context(
+                "isolating Android needs Linux 6.9 or newer for its network",
+                &error,
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn configure(
@@ -387,6 +352,81 @@ fn attach(mount: &OwnedFd, target: &CStr) -> io::Result<()> {
         )
     })
     .map(drop)
+}
+
+/// A copy of the mount at `path`, attached nowhere.
+fn copy_of(path: &CStr) -> io::Result<OwnedFd> {
+    // SAFETY: a NUL-terminated path and scalars; a new descriptor.
+    unsafe {
+        owned(libc::syscall(
+            libc::SYS_open_tree,
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::OPEN_TREE_CLONE | libc::OPEN_TREE_CLOEXEC,
+        ))
+    }
+}
+
+/// Gives the files of `copy` the owners that `users` maps theirs to.
+fn give_owner(users: &impl AsRawFd, copy: &OwnedFd) -> io::Result<()> {
+    let attributes = libc::mount_attr {
+        attr_set: libc::MOUNT_ATTR_IDMAP,
+        attr_clr: 0,
+        propagation: 0,
+        userns_fd: users.as_raw_fd() as u64,
+    };
+    // SAFETY: a live descriptor, a NUL-terminated path, and one structure of
+    // this size, which the kernel reads.
+    let result = check(unsafe {
+        libc::syscall(
+            libc::SYS_mount_setattr,
+            copy.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            &raw const attributes,
+            size_of::<libc::mount_attr>(),
+        )
+    });
+    match result {
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "isolating Android needs a file system with idmapped mounts, and this one has none on this kernel",
+        )),
+        result => result.map(drop),
+    }
+}
+
+/// Whether this host can isolate Android with its storage in `data`: the error
+/// says what is missing. Changes nothing.
+///
+/// Takes the host's root and a process of one thread.
+///
+/// # Errors
+///
+/// When the kernel, or the file system of `data`, lacks something it takes.
+pub fn check_host(data: &Path) -> io::Result<()> {
+    let holder = Holder::start(AndroidIds::ISOLATED)
+        .map_err(|error| context("isolating Android needs user namespaces", &error))?;
+    let users = OwnedFd::from(File::open(format!("/proc/{}/ns/user", holder.pid()))?);
+    let copy = copy_of(&CString::new(data.as_os_str().as_bytes())?)?;
+    give_owner(&users, &copy).map_err(|error| context(&data.display().to_string(), &error))?;
+    let (told, tells) = SeqPacket::pair().map_err(ipc)?;
+    let inside = in_child(move || {
+        become_root_of(&users)?;
+        // SAFETY: a system call with a scalar argument; one thread runs.
+        check(unsafe { libc::unshare(libc::CLONE_NEWNS) }.into())?;
+        tells
+            .send_record(&[0], &[begin_bpf()?.as_fd()])
+            .map_err(ipc)
+    })?;
+    if wait(inside)? != 0 {
+        return Err(io::Error::other(
+            "this host does not let Android have a root of its own",
+        ));
+    }
+    let mut record = told.receive_record().map_err(ipc)?;
+    let network = record.descriptors.pop();
+    delegate(&network.ok_or_else(|| io::Error::other("no BPF file system"))?)
 }
 
 /// A mount at or below the cell's root.

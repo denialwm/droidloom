@@ -180,6 +180,12 @@ enum Command {
         /// auto (NVIDIA when present), amd, intel, nvidia, qualcomm, mali or a PCI address.
         choice: Option<droidloom_supervisor::host_gpu::GpuChoice>,
     },
+    /// Show or choose whether Android's root is an ordinary user of this
+    /// device. Off unless you turn it on; Android's data stays as it is.
+    Isolation {
+        /// on or off; it takes effect when Droidloom restarts.
+        choice: Option<Isolation>,
+    },
     /// Show or choose how Android apps draw. Automatic picks Vulkan where
     /// the GPU meets its requirements; apps take a choice when they next start.
     Renderer {
@@ -203,6 +209,12 @@ enum Command {
         #[arg(long)]
         package: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum Isolation {
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -245,6 +257,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     if let Command::Gpu { choice } = &cli.command {
         return gpu(choice.as_ref());
+    }
+    if let Command::Isolation { choice } = &cli.command {
+        return isolation(*choice, cli.json);
     }
     if matches!(cli.command, Command::ResetData) {
         return reset_data(cli.json);
@@ -324,7 +339,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Command::Backup { .. } | Command::Restore { .. } => {
                 unreachable!("handled with the archive's file descriptor")
             }
-            Command::Gpu { .. } | Command::ResetData => unreachable!("handled by package setup"),
+            Command::Gpu { .. } | Command::Isolation { .. } | Command::ResetData => unreachable!("handled by package setup"),
             Command::Update { clean, build_only } => {
                 if PathBuf::from("/usr/share/droidloom/package.json").is_file() {
                     return Err("Droidloom came as a package; your package manager updates it.".into());
@@ -614,6 +629,27 @@ fn gpu(choice: Option<&droidloom_supervisor::host_gpu::GpuChoice>) -> Result<(),
     }
     if !command.status()?.success() {
         return Err("the GPU choice was not changed".into());
+    }
+    Ok(())
+}
+
+/// Package setup's as well. The helper says what went wrong, and its exit code
+/// is pkexec's where the administrator's rights were not given.
+fn isolation(choice: Option<Isolation>, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if !PathBuf::from("/usr/share/droidloom/package.json").is_file() {
+        return Err("choosing the isolation needs the installed package; a source installation reads \"isolated_root\" from /etc/droidloom/cell.json".into());
+    }
+    let mut command = droidloom_cpu_placement::command("/usr/lib/droidloom/droidloom-package-helper");
+    command.arg("isolation");
+    match choice {
+        Some(Isolation::On) => command.arg("on"),
+        Some(Isolation::Off) => command.arg("off"),
+        None if json => command.arg("--json"),
+        None => &mut command,
+    };
+    let status = command.status()?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
     }
     Ok(())
 }
