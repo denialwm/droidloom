@@ -43,6 +43,9 @@ pub(super) fn start(spec: &CellSpec) -> Option<Watch> {
 }
 
 fn listen(path: &Path, owner: u32) -> io::Result<SeqPacketListener> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
@@ -196,7 +199,8 @@ mod tests {
             .status()
             .unwrap();
         assert!(compiled.success());
-        let path = dir.path().join("alarm.sock");
+        // A fresh boot has no folder for it yet.
+        let path = dir.path().join("cells/alarm.sock");
         let listener = listen(&path, own_uid()).unwrap();
         let watch = spawn(path.clone(), listener, CLOCKS, |_| Ok(())).unwrap();
         // A second system_server gets timers of its own.
@@ -220,7 +224,8 @@ mod tests {
     fn a_refused_peer_gets_no_timers_and_the_next_one_is_served() {
         static FIRST: AtomicBool = AtomicBool::new(true);
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("alarm.sock");
+        // A fresh boot has no folder for it yet.
+        let path = dir.path().join("cells/alarm.sock");
         let listener = listen(&path, own_uid()).unwrap();
         let _watch = spawn(path.clone(), listener, CLOCKS, |_| {
             if FIRST.swap(false, Ordering::Relaxed) {
