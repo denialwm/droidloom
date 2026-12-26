@@ -127,7 +127,7 @@ cannot be installed. The preview still retains capabilities needed by Android
 FUSE setup; this targeted guard is not a complete privileged-container
 sandbox.
 
-With `isolated_root` the same filter hands four native calls to
+With `isolated_root` the same filter hands a few native calls to
 `droidloom-calls`, a process the supervisor starts beside Android's init. The
 kernel grants these to the host's root only:
 
@@ -135,6 +135,7 @@ kernel grants these to the host's root only:
 | --- | --- | --- |
 | `sched_setscheduler` | realtime sound and display threads | Android's own highest priority, 10 |
 | `process_madvise` | moving unused apps to swap | `MADV_COLD` and `MADV_PAGEOUT` on a process of the cell |
+| `mlock`, `mlock2`, `mlockall` | keeping the files of the home screen and WebView in memory | the caller's own memory |
 | `setrlimit` | services with limits of their own | locked memory, nice, open files and realtime priority 10 |
 | `setsockopt` | listeners of the kernel's events | `SO_RCVBUFFORCE` and `SO_SNDBUFFORCE` of 16 MiB |
 

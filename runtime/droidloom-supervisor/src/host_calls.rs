@@ -1,10 +1,11 @@
-//! Four system calls the kernel grants only to the host's root, made for
+//! System calls the kernel grants only to the host's root, made for
 //! Android's core services in a cell with `isolated_root`.
 //!
 //! Sound and display threads get realtime priority (`sched_setscheduler`),
 //! `system_server` moves the memory of unused apps to swap
-//! (`process_madvise`), init raises limits for a few services (`setrlimit`),
-//! and what listens to the kernel's events gets the buffer it asks for
+//! (`process_madvise`) and keeps the files of the home screen and of `WebView`
+//! in memory (`mlock`), init raises limits for a few services (`setrlimit`), and
+//! what listens to the kernel's events gets the buffer it asks for
 //! (`setsockopt`). `filesystem_guard`'s filter hands these to a small process
 //! that starts beside Android's init, in its PID namespace: it reaches no
 //! process of the host, and it ends with Android. It makes the call where
@@ -33,6 +34,7 @@ const MAX_SOCKET_BUFFER: libc::c_int = 16 << 20;
 
 const CAP_SETUID: u32 = 7;
 const CAP_NET_ADMIN: u32 = 12;
+const CAP_IPC_LOCK: u32 = 14;
 const CAP_SYS_PTRACE: u32 = 19;
 const CAP_SYS_NICE: u32 = 23;
 const CAP_SYS_RESOURCE: u32 = 24;
@@ -233,6 +235,7 @@ fn make(
     let needed = match number {
         libc::SYS_setrlimit => CAP_SYS_RESOURCE,
         libc::SYS_setsockopt => CAP_NET_ADMIN,
+        libc::SYS_mlock | libc::SYS_mlock2 | libc::SYS_mlockall => CAP_IPC_LOCK,
         _ => CAP_SYS_NICE,
     };
     if !trusted(&caller, needed) {
@@ -248,6 +251,7 @@ fn make(
                 limit,
             }
         }
+        libc::SYS_mlock | libc::SYS_mlock2 | libc::SYS_mlockall => Call::Lock,
         libc::SYS_setsockopt => {
             let mut size = [0];
             if arguments[4] < size_of_val(&size) as u64 {
@@ -309,6 +313,8 @@ enum Call {
         resource: libc::c_int,
         limit: [u64; 2],
     },
+    /// Of the caller's own memory.
+    Lock,
     Buffer {
         socket: OwnedFd,
         level: libc::c_int,
@@ -336,16 +342,17 @@ impl Call {
                 {
                     return None;
                 }
-                // SAFETY: the limit has the layout of rlimit64.
-                Some(check(unsafe {
-                    libc::syscall(
-                        libc::SYS_prlimit64,
-                        caller.process,
-                        *resource,
-                        limit.as_ptr(),
-                        std::ptr::null_mut::<libc::rlimit64>(),
-                    )
-                }))
+                Some(set_limit(caller.process, *resource, limit))
+            }
+            Self::Lock => {
+                // A process can lock only its own memory. The capability means
+                // that no limit applies, so the kernel is told just that.
+                let _ = set_limit(
+                    caller.process,
+                    libc::RLIMIT_MEMLOCK as libc::c_int,
+                    &[libc::RLIM_INFINITY; 2],
+                );
+                None
             }
             Self::Buffer {
                 socket,
@@ -423,6 +430,19 @@ impl Call {
             }
         }
     }
+}
+
+fn set_limit(process: libc::pid_t, resource: libc::c_int, limit: &[u64; 2]) -> io::Result<i64> {
+    // SAFETY: the limit has the layout of rlimit64.
+    check(unsafe {
+        libc::syscall(
+            libc::SYS_prlimit64,
+            process,
+            resource,
+            limit.as_ptr(),
+            std::ptr::null_mut::<libc::rlimit64>(),
+        )
+    })
 }
 
 /// The thread that asks.
@@ -733,6 +753,15 @@ mod tests {
                 force(libc::SO_RCVBUF, 4096).unwrap();
                 let error = force(libc::SO_RCVBUFFORCE, 4096).unwrap_err();
                 assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+                // Nor to more locked memory than its limit.
+                limit(libc::RLIMIT_MEMLOCK, 0).unwrap();
+                let page = [0u8; 1];
+                for call in [libc::SYS_mlock, libc::SYS_mlock2] {
+                    // SAFETY: the range is this thread's own byte.
+                    let locked =
+                        check(unsafe { libc::syscall(call, page.as_ptr(), page.len(), 0) });
+                    assert_eq!(locked.unwrap_err().raw_os_error(), Some(libc::EPERM));
+                }
                 // This one is not for the helper; the kernel lets anyone lower it.
                 limit(libc::RLIMIT_CORE, 0).unwrap();
             },
