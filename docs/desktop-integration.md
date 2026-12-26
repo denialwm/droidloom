@@ -55,6 +55,7 @@ On a computer only Android alarm clocks (`AlarmManager.setAlarmClock`) wake the
 host from suspend. Every other Android alarm waits until the computer is awake.
 Phones and tablets keep Android's own behaviour: they wake with a dark screen and
 suspend again. The host's chassis decides, as `hostnamectl chassis` shows it.
+`droidloomd` arms the timers that wake the host, as Android asks.
 
 ## Time zone
 

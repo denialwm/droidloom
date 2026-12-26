@@ -453,6 +453,19 @@ and `ISharedSecret/default` remain on the local TA so existing Android storage
 and `droidloom-authentication-service` keep working unchanged. When the socket
 is absent, all KeyMint HALs use the local TA.
 
+## Wake alarms
+
+Only the host's root may arm a timer that wakes the machine. `droidloomd` binds
+`<runtime_dir>.alarm.sock`, owned by Android's system user with mode `0600`, and
+the supervisor bind-mounts it at `/dev/socket/droidloom/alarm` before Android
+init starts. Only `system_server` is served. It gets one byte with two timers,
+`CLOCK_REALTIME_ALARM` first and `CLOCK_BOOTTIME_ALARM` second, and Android's
+alarm service waits on them and reads them as it does its other timers. Each
+sequenced-packet record it sends arms one timer at an absolute time: the timer
+(`u32`), nanoseconds (`u32`) and seconds (`i64`), little-endian. There is no
+reply. A new `system_server` gets new timers, and the old ones go with the old
+process. Without the socket, Android makes and arms its own timers.
+
 ## Private audio endpoint (DLAUD001)
 
 The user `droidloom-audio.socket` unit owns `%t/droidloom/audio.sock` under a

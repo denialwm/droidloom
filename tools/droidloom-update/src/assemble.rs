@@ -440,6 +440,7 @@ pub fn assemble_artifacts(
         &payload.join("usr/lib/droidloom/storage/vold"),
     )?;
     for name in [
+        "libalarm_jni.so",
         "libbinder.so",
         "libmeminfo.so",
         "libinputflinger.so",

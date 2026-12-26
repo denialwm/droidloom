@@ -1,0 +1,99 @@
+From: Droidloom <droidloom@localhost>
+Subject: [PATCH] alarm: the host arms the timers that wake it
+
+Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+
+Only root of the host's user namespace may arm a timer that wakes the machine.
+The two wakeup timers of AlarmManager come from droidloomd, which arms them
+as asked (android/alarm/include/droidloom/alarm.h). Waiting for them, reading
+them and every other timer stay as they were. Without droidloomd's socket the
+service makes and arms its own, as before.
+
+diff --git a/apex/jobscheduler/service/jni/Android.bp b/apex/jobscheduler/service/jni/Android.bp
+index a8116db..ab3acc8 100644
+--- a/apex/jobscheduler/service/jni/Android.bp
++++ b/apex/jobscheduler/service/jni/Android.bp
+@@ -22,8 +22,12 @@ cc_library_shared {
+         "onload.cpp",
+     ],
+ 
++    header_libs: ["libdroidloom_alarm_headers"],
++
++    // The ART module's stub library has no symbols in the sparse source tree.
++    static_libs: ["libnativehelper_compat_libc++"],
++
+     shared_libs: [
+-        "libnativehelper",
+         "liblog",
+         "libbase",
+     ],
+diff --git a/apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp b/apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp
+index 3247da7..e24a061 100644
+--- a/apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp
++++ b/apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp
+@@ -24,6 +24,8 @@
+ #include <utils/misc.h>
+ #include "jni.h"
+ 
++#include <droidloom/alarm.h>
++
+ #include <dirent.h>
+ #include <fcntl.h>
+ #include <stdio.h>
+@@ -76,8 +78,9 @@ typedef std::array<int, N_ANDROID_TIMERFDS> TimerFds;
+ class AlarmImpl
+ {
+ public:
+-    AlarmImpl(const TimerFds &fds, int epollfd)
+-          : fds{fds}, epollfd{epollfd} {}
++    AlarmImpl(const TimerFds &fds, int epollfd,
++              std::unique_ptr<droidloom::HostAlarms> host)
++          : fds{fds}, epollfd{epollfd}, host{std::move(host)} {}
+     ~AlarmImpl();
+ 
+     int set(int type, struct timespec *ts);
+@@ -87,6 +90,7 @@ public:
+ private:
+     const TimerFds fds;
+     const int epollfd;
++    const std::unique_ptr<droidloom::HostAlarms> host;
+ };
+ 
+ AlarmImpl::~AlarmImpl()
+@@ -112,6 +116,10 @@ int AlarmImpl::set(int type, struct timespec *ts)
+     /* timerfd interprets 0 = disarm, so replace with a practically
+        equivalent deadline of 1 ns */
+ 
++    if (host->arms(android_alarm_to_clockid[type])) {
++        return host->set(android_alarm_to_clockid[type], *ts);
++    }
++
+     struct itimerspec spec;
+     memset(&spec, 0, sizeof(spec));
+     memcpy(&spec.it_value, ts, sizeof(spec.it_value));
+@@ -196,8 +204,15 @@ static jlong android_server_alarm_AlarmManagerService_init(JNIEnv*, jobject)
+         return 0;
+     }
+ 
++    auto host = std::make_unique<droidloom::HostAlarms>();
++    if (!host->connect()) {
++        ALOGW("No host arms the wakeup alarms: %s", strerror(errno));
++    }
++
+     for (size_t i = 0; i < fds.size(); i++) {
+-        fds[i] = timerfd_create(android_alarm_to_clockid[i], TFD_NONBLOCK);
++        const clockid_t clock = android_alarm_to_clockid[i];
++        fds[i] = host->arms(clock) ? host->takeTimer(clock)
++                                   : timerfd_create(clock, TFD_NONBLOCK);
+         if (fds[i] < 0) {
+             log_timerfd_create_error(android_alarm_to_clockid[i]);
+             close(epollfd);
+@@ -208,7 +223,7 @@ static jlong android_server_alarm_AlarmManagerService_init(JNIEnv*, jobject)
+         }
+     }
+ 
+-    std::unique_ptr<AlarmImpl> alarm{new AlarmImpl(fds, epollfd)};
++    std::unique_ptr<AlarmImpl> alarm{new AlarmImpl(fds, epollfd, std::move(host))};
+ 
+     for (size_t i = 0; i < fds.size(); i++) {
+         epoll_event event;

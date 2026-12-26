@@ -61,6 +61,8 @@ mod fprintd_relay;
 mod keymint_relay;
 #[path = "power_relay.rs"]
 mod power_relay;
+#[path = "wake_alarms.rs"]
+mod wake_alarms;
 
 #[path = "credential_prompt.rs"]
 mod credential_prompt;
@@ -616,6 +618,8 @@ struct ActiveCell {
     _fprintd_relay: Option<host_lock::Watch>,
     /// Relays KeyMint CBOR frames to the host TEE proxy when present.
     _keymint_relay: Option<host_lock::Watch>,
+    /// Arms Android's wake alarms.
+    _wake_alarms: Option<host_lock::Watch>,
     /// Gives the floors of Android's power HAL with Denial's.
     _power_relay: Option<host_lock::Watch>,
     /// Answers Android's credential prompts with the host's screen lock.
@@ -846,6 +850,7 @@ impl Daemon {
             );
         }
         let keymint_relay = keymint_relay::start(&spec);
+        let wake_alarms = wake_alarms::start(&spec);
         let cell = start_development_cell(spec_path, &spec, &self.config.supervisor)
             .map_err(development_error)?;
         let diagnostics = diagnostics::serve(&spec, cell.host_pid(), &self.config.socket);
@@ -859,6 +864,7 @@ impl Daemon {
             _host_lock: host_lock::start(&spec),
             _fprintd_relay: fprintd_relay::start(&spec),
             _keymint_relay: keymint_relay,
+            _wake_alarms: wake_alarms,
             _power_relay: power_relay::start(&spec),
             _credential_prompts: credential_prompt::start(&spec),
             _diagnostics: diagnostics,

@@ -708,6 +708,10 @@ fn cleanup_runtime_directory(spec: &CellSpec) -> Result<(), DevelopmentError> {
             spec.runtime_dir.with_extension("keymint.sock"),
             "remove host keymint relay socket",
         ),
+        (
+            spec.runtime_dir.with_extension("alarm.sock"),
+            "remove host wake alarm socket",
+        ),
     ] {
         match fs::remove_file(path) {
             Ok(()) => {}
@@ -2005,20 +2009,23 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
             bind_mount(&socket, &target, false)?;
         }
     }
-    let keymint_socket = spec.runtime_dir.with_extension("keymint.sock");
-    if keymint_socket.exists() {
-        if !fs::symlink_metadata(&keymint_socket)
-            .map_err(|source| io_error("stat host keymint relay socket", source))?
-            .file_type()
-            .is_socket()
-        {
-            return Err(DevelopmentError::InvalidInput(
-                "keymint endpoint is not a socket".into(),
-            ));
+    // The supervisor's own sockets for this cell.
+    for name in ["keymint", "alarm"] {
+        let socket = spec.runtime_dir.with_extension(format!("{name}.sock"));
+        if socket.exists() {
+            if !fs::symlink_metadata(&socket)
+                .map_err(|source| io_error("stat supervisor socket", source))?
+                .file_type()
+                .is_socket()
+            {
+                return Err(DevelopmentError::InvalidInput(format!(
+                    "{name} endpoint is not a socket"
+                )));
+            }
+            let target = root.join("dev/socket/droidloom").join(name);
+            create_mount_target(&target)?;
+            bind_mount(&socket, &target, false)?;
         }
-        let target = root.join("dev/socket/droidloom/keymint");
-        create_mount_target(&target)?;
-        bind_mount(&keymint_socket, &target, false)?;
     }
     Ok(())
 }

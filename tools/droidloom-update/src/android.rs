@@ -22,6 +22,7 @@ pub const TARGETS: &[&str] = &[
     "vold",
     "installd",
     "apexd",
+    "libalarm_jni",
     "libbinder",
     "servicemanager",
     "libmeminfo",
@@ -573,6 +574,10 @@ const PATCHES: &[(&str, &str)] = &[
         "frameworks/base",
         "android/framework/0017-droidloom-client-windowing-mode.patch",
     ),
+    (
+        "frameworks/base",
+        "android/framework/0018-droidloom-host-armed-timers.patch",
+    ),
 ];
 #[derive(Serialize, Deserialize)]
 struct Original {
@@ -1110,6 +1115,7 @@ pub fn build_targets(
         "android/media",
         "android/authentication",
         "android/wifi",
+        "android/alarm",
         "android/lmkd-compat",
         "android/runtime",
         "android/native-bridge",

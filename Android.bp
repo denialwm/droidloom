@@ -321,6 +321,13 @@ cc_library_headers {
     vendor_available: true,
 }
 
+// Android's alarm service takes the timers that wake the machine from
+// droidloomd (android/framework/0018-droidloom-host-armed-timers.patch).
+cc_library_headers {
+    name: "libdroidloom_alarm_headers",
+    export_include_dirs: ["android/alarm/include"],
+}
+
 // The base image has no wificond binary; this one runs from the cell's
 // /droidloom projection, started by the Wi-Fi init script. It serves the
 // framework's unstable wificond interface, so it is built as a platform
