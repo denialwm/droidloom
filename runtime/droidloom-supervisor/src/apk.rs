@@ -40,27 +40,9 @@ pub(super) fn install(pid: u32, user: u32, mut file: File) -> Result<(), Control
 }
 
 fn install_command(pid: u32, user: u32, bytes: u64) -> Command {
-    let mut command = droidloom_cpu_placement::command("timeout");
+    let mut command = super::in_cell(pid, ["--kill-after=5s", "110s"]);
     command
-        .args(["--kill-after=5s", "110s", "nsenter", "--target"])
-        .arg(pid.to_string())
-        .args([
-            "--mount",
-            "--uts",
-            "--ipc",
-            "--net",
-            "--pid",
-            "--cgroup",
-            "--root",
-            "--wd",
-            "--env",
-            "--",
-            "/system/bin/cmd",
-            "package",
-            "install",
-            "-r",
-            "--user",
-        ])
+        .args(["/system/bin/cmd", "package", "install", "-r", "--user"])
         .arg(user.to_string())
         .arg("-S")
         .arg(bytes.to_string());

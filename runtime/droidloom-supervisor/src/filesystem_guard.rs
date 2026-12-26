@@ -5,7 +5,7 @@
 //! Android, whose services use executable capabilities. Children cannot remove
 //! this filter. Both native and compat syscall ABIs are covered.
 //!
-//! The same filter hands two native calls to `host_calls`: one filter per
+//! The same filter hands four native calls to `host_calls`: one filter per
 //! process is what every call of Android pays for already.
 
 use std::io;
@@ -71,17 +71,33 @@ fn abi_policy(ioctl: u32, mount: u32, quota: u32) -> Vec<libc::sock_filter> {
 /// The calls `host_calls` makes, before `policy`'s own.
 fn with_host_calls(mut policy: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
     let calls = [
-        ins(JEQ, 0, 1, libc::SYS_process_madvise as u32),
+        ins(JEQ, 1, 0, libc::SYS_process_madvise as u32),
+        ins(JEQ, 0, 1, libc::SYS_setrlimit as u32),
         ins(RET, 0, 0, NOTIFY),
-        // Thread 0 is the caller, which its own limits are for.
-        ins(JEQ, 0, 4, libc::SYS_sched_setscheduler as u32),
+        // Thread 0 is the caller, which may always leave realtime.
+        ins(JEQ, 0, 8, libc::SYS_sched_setscheduler as u32),
         ins(LD, 0, 0, 16),
-        ins(JEQ, 0, 1, 0),
-        ins(RET, 0, 0, ALLOW),
+        ins(JEQ, 0, 4, 0),
+        ins(LD, 0, 0, 24),
+        ins(AND, 0, 0, !(libc::SCHED_RESET_ON_FORK as u32)),
+        ins(JEQ, 1, 0, libc::SCHED_FIFO as u32),
+        ins(JEQ, 0, 1, libc::SCHED_RR as u32),
         ins(RET, 0, 0, NOTIFY),
+        ins(RET, 0, 0, ALLOW),
+    ];
+    // Socket options are set all the time, a forced buffer hardly ever.
+    let forced_buffers = [
+        ins(JEQ, 0, 7, libc::SYS_setsockopt as u32),
+        ins(LD, 0, 0, 24),
+        ins(JEQ, 0, 4, libc::SOL_SOCKET as u32),
+        ins(LD, 0, 0, 32),
+        ins(JEQ, 1, 0, libc::SO_SNDBUFFORCE as u32),
+        ins(JEQ, 0, 1, libc::SO_RCVBUFFORCE as u32),
+        ins(RET, 0, 0, NOTIFY),
+        ins(RET, 0, 0, ALLOW),
     ];
     // After the two instructions that load the number.
-    policy.splice(2..2, calls);
+    policy.splice(2..2, calls.into_iter().chain(forced_buffers));
     policy
 }
 
@@ -207,8 +223,27 @@ mod tests {
         let plain = abi_policy(16, 165, 179);
         let code = with_host_calls(plain.clone());
         assert_eq!(evaluate(&code, reclaim, [3, 0, 1, 21, 0, 0]), NOTIFY);
-        assert_eq!(evaluate(&code, schedule, [1234, 1, 0, 0, 0, 0]), NOTIFY);
-        assert_eq!(evaluate(&code, schedule, [0, 1, 0, 0, 0, 0]), ALLOW);
+        let option = libc::SYS_setsockopt as u32;
+        assert_eq!(evaluate(&code, option, [3, 1, 32, 0, 4, 0]), NOTIFY);
+        assert_eq!(evaluate(&code, option, [3, 1, 33, 0, 4, 0]), NOTIFY);
+        assert_eq!(evaluate(&code, option, [3, 1, 8, 0, 4, 0]), ALLOW);
+        assert_eq!(evaluate(&code, option, [3, 6, 33, 0, 4, 0]), ALLOW);
+        let limit = libc::SYS_setrlimit as u32;
+        assert_eq!(evaluate(&code, limit, [7, 0, 0, 0, 0, 0]), NOTIFY);
+        let (reset, normal) = (libc::SCHED_RESET_ON_FORK as u64, libc::SCHED_OTHER as u64);
+        for realtime in [libc::SCHED_FIFO as u64, libc::SCHED_RR as u64] {
+            for (thread, policy) in [(0, realtime), (0, realtime | reset), (1234, realtime)] {
+                let decision = evaluate(&code, schedule, [thread, policy, 0, 0, 0, 0]);
+                assert_eq!(decision, NOTIFY, "{thread} {policy:#x}");
+            }
+        }
+        assert_eq!(
+            evaluate(&code, schedule, [1234, normal, 0, 0, 0, 0]),
+            NOTIFY
+        );
+        for policy in [normal, normal | reset, libc::SCHED_BATCH as u64] {
+            assert_eq!(evaluate(&code, schedule, [0, policy, 0, 0, 0, 0]), ALLOW);
+        }
         for (nr, args) in [
             (16, [0, 0x8004_587d, 0, 0, 0, 0]),
             (16, [0, 0x541b, 0, 0, 0, 0]),

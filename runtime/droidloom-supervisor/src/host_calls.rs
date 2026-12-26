@@ -1,14 +1,15 @@
-//! Two system calls the kernel grants only to the host's root, made for
+//! Four system calls the kernel grants only to the host's root, made for
 //! Android's core services in a cell with `isolated_root`.
 //!
-//! `system_server` gives sound and display threads of other Android users
-//! realtime priority (`sched_setscheduler`) and moves the memory of unused
-//! apps to swap (`process_madvise`). `filesystem_guard`'s filter hands these
-//! two to a small process that starts beside Android's init, in its PID
-//! namespace: it reaches no process of the host, and it ends with Android. It
-//! makes the call where Android's root or system user asks with
-//! `CAP_SYS_NICE`. Every other call goes on to the kernel, which decides as
-//! ever.
+//! Sound and display threads get realtime priority (`sched_setscheduler`),
+//! `system_server` moves the memory of unused apps to swap
+//! (`process_madvise`), init raises limits for a few services (`setrlimit`),
+//! and what listens to the kernel's events gets the buffer it asks for
+//! (`setsockopt`). `filesystem_guard`'s filter hands these to a small process
+//! that starts beside Android's init, in its PID namespace: it reaches no
+//! process of the host, and it ends with Android. It makes the call where
+//! Android's root or a core service asks with the capability for it. Every
+//! other call goes on to the kernel, which decides as ever.
 use std::fs;
 use std::io::{self, Read};
 use std::mem;
@@ -27,19 +28,28 @@ const THREADS: usize = 3;
 /// Android's own maximum, that of its sensor service.
 const MAX_REALTIME_PRIORITY: libc::c_int = 10;
 
+/// What Android's ueventd asks for, the most of all.
+const MAX_SOCKET_BUFFER: libc::c_int = 16 << 20;
+
 const CAP_SETUID: u32 = 7;
+const CAP_NET_ADMIN: u32 = 12;
 const CAP_SYS_PTRACE: u32 = 19;
 const CAP_SYS_NICE: u32 = 23;
+const CAP_SYS_RESOURCE: u32 = 24;
+
+/// The limits Android's init raises.
+const LIMITS: [libc::c_int; 4] = [
+    libc::RLIMIT_MEMLOCK as libc::c_int,
+    libc::RLIMIT_NICE as libc::c_int,
+    libc::RLIMIT_NOFILE as libc::c_int,
+    libc::RLIMIT_RTPRIO as libc::c_int,
+];
 
 /// Starts the process; its end of the link takes the filter's listener.
 ///
-/// Runs in the single-threaded namespace child, once `/proc` is the cell's and
-/// while it is still root of the host.
-pub(crate) fn start() -> io::Result<SeqPacket> {
-    start_for(trusted)
-}
-
-fn start_for(trusted: fn(&Caller) -> bool) -> io::Result<SeqPacket> {
+/// Runs in the cell's PID namespace as the host's root, in a process of one
+/// thread, once `/proc` is the cell's.
+pub(crate) fn start(ids: AndroidIds) -> io::Result<SeqPacket> {
     let (ours, theirs) = SeqPacket::pair().map_err(io::Error::other)?;
     // Android can mount over /proc; this one stays as it is.
     let proc = open_directory(c"/proc")?;
@@ -51,7 +61,9 @@ fn start_for(trusted: fn(&Caller) -> bool) -> io::Result<SeqPacket> {
             let served = receive_listener(&theirs).and_then(|listener| {
                 if let Some(listener) = listener {
                     confine(&[listener.as_raw_fd(), proc.as_raw_fd()])?;
-                    serve(&listener, &proc, trusted)?;
+                    serve(&listener, &proc, |caller, needed| {
+                        trusted(ids, caller, needed)
+                    })?;
                 }
                 Ok(())
             });
@@ -106,7 +118,15 @@ fn confine(keep: &[RawFd]) -> io::Result<()> {
         check(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0).into())?;
         check(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0).into())?;
     }
-    let capabilities = 1 << CAP_SETUID | 1 << CAP_SYS_PTRACE | 1 << CAP_SYS_NICE;
+    let capabilities = [
+        CAP_SETUID,
+        CAP_NET_ADMIN,
+        CAP_SYS_PTRACE,
+        CAP_SYS_NICE,
+        CAP_SYS_RESOURCE,
+    ]
+    .into_iter()
+    .fold(0, |all, one| all | 1 << one);
     let header: [u32; 2] = [0x2008_0522, 0]; // _LINUX_CAPABILITY_VERSION_3, self
     let data: [u32; 6] = [capabilities, capabilities, 0, 0, 0, 0];
     // SAFETY: both arrays have the layout of version 3.
@@ -115,10 +135,14 @@ fn confine(keep: &[RawFd]) -> io::Result<()> {
 }
 
 /// Answers the calls until the last process under the filter is gone.
-fn serve(listener: &OwnedFd, proc: &OwnedFd, trusted: fn(&Caller) -> bool) -> io::Result<()> {
+fn serve(
+    listener: &OwnedFd,
+    proc: &OwnedFd,
+    trusted: impl Fn(&Caller, u32) -> bool + Sync,
+) -> io::Result<()> {
     std::thread::scope(|scope| {
         let threads: Vec<_> = (0..THREADS)
-            .map(|_| scope.spawn(|| answer_calls(listener, proc, trusted)))
+            .map(|_| scope.spawn(|| answer_calls(listener, proc, &trusted)))
             .collect();
         threads
             .into_iter()
@@ -129,7 +153,7 @@ fn serve(listener: &OwnedFd, proc: &OwnedFd, trusted: fn(&Caller) -> bool) -> io
 fn answer_calls(
     listener: &OwnedFd,
     proc: &OwnedFd,
-    trusted: fn(&Caller) -> bool,
+    trusted: &impl Fn(&Caller, u32) -> bool,
 ) -> io::Result<()> {
     let sizes = notification_sizes()?;
     let mut request = Buffer::<libc::seccomp_notif>::new(sizes.seccomp_notif);
@@ -202,19 +226,50 @@ fn make(
     listener: &OwnedFd,
     proc: &OwnedFd,
     request: &libc::seccomp_notif,
-    trusted: fn(&Caller) -> bool,
+    trusted: &impl Fn(&Caller, u32) -> bool,
 ) -> Option<io::Result<i64>> {
     let caller = Caller::read(proc, request.pid).ok()?;
-    if !trusted(&caller) {
+    let number = i64::from(request.data.nr);
+    let needed = match number {
+        libc::SYS_setrlimit => CAP_SYS_RESOURCE,
+        libc::SYS_setsockopt => CAP_NET_ADMIN,
+        _ => CAP_SYS_NICE,
+    };
+    if !trusted(&caller, needed) {
         return None;
     }
     let arguments = &request.data.args;
-    let call = match i64::from(request.data.nr) {
+    let call = match number {
+        libc::SYS_setrlimit => {
+            let mut limit = [0u64; 2];
+            read_memory(request.pid, arguments[1], &mut limit).ok()?;
+            Call::Limit {
+                resource: int(arguments[0]),
+                limit,
+            }
+        }
+        libc::SYS_setsockopt => {
+            let mut size = [0];
+            if arguments[4] < size_of_val(&size) as u64 {
+                return None;
+            }
+            read_memory(request.pid, arguments[3], &mut size).ok()?;
+            Call::Buffer {
+                socket: caller.descriptor(int(arguments[0])).ok()?,
+                level: int(arguments[1]),
+                option: int(arguments[2]),
+                size: size[0],
+            }
+        }
         libc::SYS_sched_setscheduler => {
             let mut priority = [0i32];
             read_memory(request.pid, arguments[2], &mut priority).ok()?;
             Call::Schedule {
-                thread: int(arguments[0]),
+                // Thread 0 is the caller.
+                thread: match int(arguments[0]) {
+                    0 => request.pid.try_into().ok()?,
+                    thread => thread,
+                },
                 policy: int(arguments[1]),
                 priority: priority[0],
             }
@@ -250,6 +305,16 @@ fn make(
 }
 
 enum Call {
+    Limit {
+        resource: libc::c_int,
+        limit: [u64; 2],
+    },
+    Buffer {
+        socket: OwnedFd,
+        level: libc::c_int,
+        option: libc::c_int,
+        size: libc::c_int,
+    },
     Schedule {
         thread: libc::pid_t,
         policy: libc::c_int,
@@ -265,6 +330,49 @@ enum Call {
 impl Call {
     fn make(&self, proc: &OwnedFd, caller: &Caller) -> Option<io::Result<i64>> {
         match self {
+            Self::Limit { resource, limit } => {
+                let realtime = *resource == libc::RLIMIT_RTPRIO as libc::c_int;
+                if !LIMITS.contains(resource) || realtime && limit[1] > MAX_REALTIME_PRIORITY as u64
+                {
+                    return None;
+                }
+                // SAFETY: the limit has the layout of rlimit64.
+                Some(check(unsafe {
+                    libc::syscall(
+                        libc::SYS_prlimit64,
+                        caller.process,
+                        *resource,
+                        limit.as_ptr(),
+                        std::ptr::null_mut::<libc::rlimit64>(),
+                    )
+                }))
+            }
+            Self::Buffer {
+                socket,
+                level,
+                option,
+                size,
+            } => {
+                if *level != libc::SOL_SOCKET
+                    || !matches!(*option, libc::SO_RCVBUFFORCE | libc::SO_SNDBUFFORCE)
+                    || !(0..=MAX_SOCKET_BUFFER).contains(size)
+                {
+                    return None;
+                }
+                // SAFETY: a live descriptor and one int of the given size.
+                Some(check(
+                    unsafe {
+                        libc::setsockopt(
+                            socket.as_raw_fd(),
+                            *level,
+                            *option,
+                            (&raw const *size).cast(),
+                            size_of_val(size) as libc::socklen_t,
+                        )
+                    }
+                    .into(),
+                ))
+            }
             Self::Schedule {
                 thread,
                 policy,
@@ -357,15 +465,14 @@ impl Caller {
     }
 }
 
-/// Android's root and `system_server`, with the capability the kernel asks for.
-fn trusted(caller: &Caller) -> bool {
+/// Android's root and core services, with the capability the call needs.
+fn trusted(ids: AndroidIds, caller: &Caller, needed: u32) -> bool {
     // An app can have every capability in a user namespace of its own, but no
     // other user.
-    let ids = AndroidIds::of_cell();
-    [aid::ROOT, aid::SYSTEM]
+    [aid::ROOT, aid::SYSTEM, aid::AUDIOSERVER, aid::CAMERASERVER]
         .into_iter()
         .any(|user| caller.uid == ids.host(user))
-        && caller.capabilities & 1 << CAP_SYS_NICE != 0
+        && caller.capabilities & 1 << needed != 0
 }
 
 /// Whether a PID descriptor is for a live process of the cell.
@@ -560,8 +667,15 @@ mod tests {
         })
     }
 
+    /// As bionic does: glibc would make another call.
+    fn limit(resource: libc::__rlimit_resource_t, value: u64) -> io::Result<i64> {
+        let limit = [value; 2];
+        // SAFETY: the limit has the layout of rlimit64.
+        check(unsafe { libc::syscall(libc::SYS_setrlimit, resource, limit.as_ptr()) })
+    }
+
     /// The filter on this thread alone, answered by another one of `trusted`.
-    fn under_filter(trusted: fn(&Caller) -> bool, calls: impl FnOnce() + Send) {
+    fn under_filter(trusted: impl Fn(&Caller, u32) -> bool + Sync, calls: impl FnOnce() + Send) {
         let proc = open_directory(c"/proc").unwrap();
         std::thread::scope(|scope| {
             let (send, receive) = std::sync::mpsc::channel::<OwnedFd>();
@@ -577,7 +691,7 @@ mod tests {
             });
             let listener = receive.recv().unwrap();
             // It returns once the filtered thread is gone.
-            serve(&listener, &proc, trusted).unwrap();
+            serve(&listener, &proc, &trusted).unwrap();
         });
     }
 
@@ -589,7 +703,7 @@ mod tests {
         let mut other = Command::new("sleep").arg("20").spawn().unwrap();
         let thread = other.id() as libc::pid_t;
         under_filter(
-            |_| true,
+            |_, _| true,
             || {
                 schedule(thread, libc::SCHED_BATCH, 0).unwrap();
                 assert_eq!(scheduler(thread), i64::from(libc::SCHED_BATCH));
@@ -598,6 +712,29 @@ mod tests {
                 assert_eq!(error.raw_os_error(), Some(libc::EINVAL));
                 let error = schedule(libc::pid_t::MAX, libc::SCHED_BATCH, 0).unwrap_err();
                 assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+                limit(libc::RLIMIT_NOFILE, 200).unwrap();
+                // The test has no right to the answer, which is the kernel's.
+                let socket = std::os::unix::net::UnixDatagram::unbound().unwrap();
+                let force = |option, size: libc::c_int| {
+                    // SAFETY: a live descriptor and one int of the given size.
+                    check(
+                        unsafe {
+                            libc::setsockopt(
+                                socket.as_raw_fd(),
+                                libc::SOL_SOCKET,
+                                option,
+                                (&raw const size).cast(),
+                                4,
+                            )
+                        }
+                        .into(),
+                    )
+                };
+                force(libc::SO_RCVBUF, 4096).unwrap();
+                let error = force(libc::SO_RCVBUFFORCE, 4096).unwrap_err();
+                assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+                // This one is not for the helper; the kernel lets anyone lower it.
+                limit(libc::RLIMIT_CORE, 0).unwrap();
             },
         );
         other.kill().unwrap();
@@ -611,26 +748,29 @@ mod tests {
         }
         let mut other = Command::new("sleep").arg("20").spawn().unwrap();
         let thread = other.id() as libc::pid_t;
-        under_filter(trusted, || {
-            schedule(0, libc::SCHED_BATCH, 0).unwrap();
-            schedule(thread, libc::SCHED_BATCH, 0).unwrap();
-            assert_eq!(scheduler(thread), i64::from(libc::SCHED_BATCH));
-            // Init belongs to root.
-            let error = schedule(1, libc::SCHED_BATCH, 0).unwrap_err();
-            assert_eq!(error.raw_os_error(), Some(libc::EPERM));
-            // SAFETY: no such descriptor, and no range is read.
-            let result = check(unsafe {
-                libc::syscall(
-                    libc::SYS_process_madvise,
-                    -1,
-                    std::ptr::null::<libc::iovec>(),
-                    0,
-                    libc::MADV_COLD,
-                    0,
-                )
-            });
-            assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EBADF));
-        });
+        under_filter(
+            |caller, needed| trusted(AndroidIds::HOST, caller, needed),
+            || {
+                schedule(0, libc::SCHED_BATCH, 0).unwrap();
+                schedule(thread, libc::SCHED_BATCH, 0).unwrap();
+                assert_eq!(scheduler(thread), i64::from(libc::SCHED_BATCH));
+                // Init belongs to root.
+                let error = schedule(1, libc::SCHED_BATCH, 0).unwrap_err();
+                assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+                // SAFETY: no such descriptor, and no range is read.
+                let result = check(unsafe {
+                    libc::syscall(
+                        libc::SYS_process_madvise,
+                        -1,
+                        std::ptr::null::<libc::iovec>(),
+                        0,
+                        libc::MADV_COLD,
+                        0,
+                    )
+                });
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EBADF));
+            },
+        );
         other.kill().unwrap();
         other.wait().unwrap();
     }
@@ -643,11 +783,28 @@ mod tests {
             capabilities,
         };
         let nice = 1 << CAP_SYS_NICE;
-        assert!(trusted(&caller(aid::ROOT, nice)));
-        assert!(trusted(&caller(aid::SYSTEM, nice)));
-        assert!(!trusted(&caller(aid::SYSTEM, !nice)));
-        assert!(!trusted(&caller(aid::AUDIOSERVER, nice)));
-        assert!(!trusted(&caller(10_123, u64::MAX)));
+        for ids in [AndroidIds::HOST, AndroidIds::ISOLATED] {
+            let trusted = |user, capabilities| {
+                trusted(ids, &caller(ids.host(user), capabilities), CAP_SYS_NICE)
+            };
+            for user in [aid::ROOT, aid::SYSTEM, aid::AUDIOSERVER] {
+                assert!(trusted(user, nice), "{user}");
+                assert!(!trusted(user, !nice), "{user}");
+            }
+            // adb's shell and an app.
+            for user in [2000, 10_123, 1_010_123] {
+                assert!(!trusted(user, u64::MAX), "{user}");
+            }
+        }
+        // The host's own users are nobody in a cell with numbers of its own.
+        let host = caller(1000, u64::MAX);
+        assert!(!trusted(AndroidIds::ISOLATED, &host, CAP_SYS_NICE));
+        // Each call takes its own capability.
+        assert!(!trusted(
+            AndroidIds::HOST,
+            &caller(0, nice),
+            CAP_SYS_RESOURCE
+        ));
     }
 
     #[test]

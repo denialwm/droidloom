@@ -12,7 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use droidloom_denial_ipc::identity::{AndroidIds, aid};
+use droidloom_denial_ipc::identity::aid;
 
 use crate::CellSpec;
 
@@ -55,9 +55,7 @@ fn read_credential_from(file: File) -> Option<String> {
     file.take(CREDENTIAL_LENGTH as u64 + 1)
         .read_to_end(&mut text)
         .ok()?;
-    valid(&text)
-        .then(|| String::from_utf8(text).ok())
-        .flatten()
+    valid(&text).then(|| String::from_utf8(text).ok()).flatten()
 }
 
 fn read_credential_file(path: &Path) -> Option<String> {
@@ -170,8 +168,7 @@ pub(crate) fn prepare(spec: &CellSpec, root: &Path) -> io::Result<()> {
         .mode(0o400)
         .open(&key)?;
     file.write_all(&random::<32>()?)?;
-    let keymint = AndroidIds::of_cell().host(aid::NOBODY);
-    std::os::unix::fs::fchown(&file, Some(keymint), Some(keymint))?;
+    std::os::unix::fs::fchown(&file, Some(aid::NOBODY), Some(aid::NOBODY))?;
     file.set_permissions(fs::Permissions::from_mode(0o400))?;
     prepare_credential(spec)
 }

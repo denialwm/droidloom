@@ -4,6 +4,7 @@
 //! create a new legacy hierarchy from its noninitial cgroup namespace (EPERM).
 //! The separate hierarchy leaves Android's v2 memory/freezer groups untouched.
 use droidloom_cpu_placement::{CpuSet, Groups};
+use droidloom_denial_ipc::identity::AndroidIds;
 use std::{ffi::CString, fs, io, path::Path};
 
 fn mount(
@@ -59,7 +60,11 @@ impl Controllers {
 /// Create the hierarchy in the initial cgroup namespace, enter only our subtree,
 /// then seal the namespace. A missing/busy legacy controller is explicitly
 /// reported, and Android is not told about it.
-pub(crate) fn prepare(root: &Path, cell: &str) -> io::Result<Controllers> {
+pub(crate) fn prepare(
+    root: &Path,
+    cell: &str,
+    isolated: Option<AndroidIds>,
+) -> io::Result<Controllers> {
     let normal = CpuSet::current()?;
     let groups = match Groups::detect() {
         Ok(groups) => groups,
@@ -72,12 +77,13 @@ pub(crate) fn prepare(root: &Path, cell: &str) -> io::Result<Controllers> {
     };
     // Android's scheduling aggregates also contain I/O actions. Without a real
     // blkio hierarchy they report failure even after applying CPU placement.
-    let blkio = prepare_legacy(root, "blkio", "blkio", cell, |_| Ok(()))?;
+    let blkio = prepare_legacy(root, "blkio", "blkio", cell, isolated, |_| Ok(()))?;
     let cpuset = prepare_legacy(
         root,
         "cpuset",
         "cpuset,noprefix,cpuset_v2_mode",
         cell,
+        isolated,
         |child| {
             let status = fs::read_to_string("/proc/self/status")?;
             let mems = status
@@ -110,11 +116,27 @@ pub(crate) fn prepare(root: &Path, cell: &str) -> io::Result<Controllers> {
     Ok(Controllers { blkio, cpu_policy })
 }
 
+/// Gives Android's root the group at `path`. Its limits stay the host's: the
+/// kernel refuses to change those of the group at the top of a cgroup namespace
+/// from inside, on a hierarchy with `nsdelegate`, as systemd mounts it.
+pub(crate) fn give_group(path: &Path, ids: AndroidIds) -> io::Result<()> {
+    let root = ids.host(0);
+    std::os::unix::fs::chown(path, Some(root), Some(root))?;
+    for file in fs::read_dir(path)? {
+        let file = file?;
+        if !file.file_type()?.is_dir() {
+            std::os::unix::fs::chown(file.path(), Some(root), Some(root))?;
+        }
+    }
+    Ok(())
+}
+
 fn prepare_legacy(
     root: &Path,
     controller: &str,
     options: &str,
     cell: &str,
+    isolated: Option<AndroidIds>,
     configure: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<bool> {
     // Android's CgroupSetup returns early when ANY declared v1 mount already
@@ -168,6 +190,11 @@ fn prepare_legacy(
     fs::create_dir(&child)?;
     configure(&child)?;
     fs::write(child.join("cgroup.procs"), "0")?;
+    if let Some(ids) = isolated {
+        // Android's init, which waits beside this process.
+        fs::write(child.join("cgroup.procs"), "1")?;
+        give_group(&child, ids)?;
+    }
     let private = holding.join(controller);
     fs::create_dir_all(&private)?;
     mount(

@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .any(|line| line == pid)
     );
     assert!(
-        cpu_placement::prepare(root, "integration-probe")?
+        cpu_placement::prepare(root, "integration-probe", None)?
             .cpu_policy
             .is_some()
     );

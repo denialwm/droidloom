@@ -1032,8 +1032,8 @@ namespaces (`PIDFD_THREAD`, Linux 6.9). droidloomd gives each thread the
 largest floor asked. A new connection gets every floor in place; when the
 service goes away, droidloomd takes its floors back. Without droidloomd, or
 on a kernel without thread pidfds, the service writes floors itself, which
-works because the development cell has no user namespace, so Android's
-`CAP_SYS_NICE` is the host's. The service advertises no message
+works in a cell without `isolated_root`, where Android's `CAP_SYS_NICE` is the
+host's. The service advertises no message
 queue channel, CPU/GPU headroom or composition data, and returns a channel
 without an event flag, which HintManagerService treats as "Binder reports".
 `dumpsys android.hardware.power.IPower/default` prints sessions, floors,

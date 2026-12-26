@@ -133,6 +133,7 @@ pub(crate) fn ask_clamps(tid: u32, asker: Asker, floor: u32, ceiling: u32) -> io
 /// Every thread of `package`'s processes for Android `user`, in the pid
 /// namespace of Android init `init`, as the host numbers them.
 pub(crate) fn package_threads(init: u32, package: &str, user: u32) -> io::Result<Vec<u32>> {
+    let ids = AndroidIds::of_cell();
     let namespace = fs::metadata(format!("/proc/{init}/ns/pid"))?.ino();
     let mut threads = Vec::new();
     for entry in fs::read_dir("/proc")?.flatten() {
@@ -143,7 +144,7 @@ pub(crate) fn package_threads(init: u32, package: &str, user: u32) -> io::Result
         else {
             continue;
         };
-        if !runs(pid, namespace, package, user) {
+        if !runs(pid, ids, namespace, package, user) {
             continue;
         }
         let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
@@ -259,11 +260,11 @@ pub(crate) fn cycle_counters(tid: u32, pmus: &[u32]) -> io::Result<Vec<OwnedFd>>
 /// Whether host process `pid` is one of `package`'s processes for `user`
 /// in the cell: its main one, named by the package, or another, named
 /// `package:name`.
-fn runs(pid: u32, namespace: u64, package: &str, user: u32) -> bool {
+fn runs(pid: u32, ids: AndroidIds, namespace: u64, package: &str, user: u32) -> bool {
     let Ok(metadata) = fs::metadata(format!("/proc/{pid}")) else {
         return false;
     };
-    if AndroidIds::of_cell()
+    if ids
         .android(metadata.uid())
         .is_none_or(|uid| uid / ANDROID_PER_USER_UID_RANGE != user)
     {

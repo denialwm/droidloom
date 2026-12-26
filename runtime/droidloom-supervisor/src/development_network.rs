@@ -17,6 +17,7 @@ use std::process::Stdio;
 use crate::CellSpec;
 use crate::development::DevelopmentError;
 use crate::dhcp_responder::{DhcpResponder, Lease};
+use crate::isolated_root::Holder;
 
 const HOST_IPV4_CIDR: &str = "10.177.0.1/30";
 const CELL_IPV4_CIDR: &str = "10.177.0.2/32";
@@ -84,7 +85,7 @@ impl DevelopmentNetwork {
             dhcp: None,
         };
 
-        if let Err(error) = network.setup() {
+        if let Err(error) = network.setup(spec) {
             if let Err(cleanup_error) = network.teardown() {
                 eprintln!(
                     "droidloom-supervisor: network setup failed: {error}; cleanup also failed: {cleanup_error}"
@@ -99,8 +100,8 @@ impl DevelopmentNetwork {
         &self.names.namespace
     }
 
-    fn setup(&mut self) -> Result<(), DevelopmentError> {
-        self.setup_links()?;
+    fn setup(&mut self, spec: &CellSpec) -> Result<(), DevelopmentError> {
+        self.setup_links(spec)?;
         self.dhcp = Some(
             DhcpResponder::start(&self.names.host_interface, LEASE)
                 .map_err(|source| io_error("answer DHCP on the cell link", source))?,
@@ -121,19 +122,30 @@ impl DevelopmentNetwork {
         Ok(())
     }
 
-    fn setup_links(&mut self) -> Result<(), DevelopmentError> {
+    fn setup_links(&mut self, spec: &CellSpec) -> Result<(), DevelopmentError> {
         let NetworkNames {
             namespace,
             host_interface,
             ..
         } = &self.names;
+        // A cell with a root of its own finds its user namespace through the
+        // network that belongs to it.
+        let holder = spec
+            .isolated_root
+            .then(|| Holder::start(spec.android_ids()))
+            .transpose()
+            .map_err(|source| io_error("make the cell's own users", source))?;
+        let name = match &holder {
+            Some(holder) => format!("netns attach {namespace} {}", holder.pid()),
+            None => format!("netns add {namespace}"),
+        };
         // The peer is created inside the namespace as wlan0, so it never
         // appears on the host under a temporary name.
         let host = run_script(
             "ip",
             ["-batch", "-"],
             &format!(
-                "netns add {namespace}\n\
+                "{name}\n\
                  link add {host_interface} type veth peer name {CELL_INTERFACE} netns {namespace}\n\
                  address add {HOST_IPV4_CIDR} dev {host_interface}\n\
                  link set {host_interface} up\n"

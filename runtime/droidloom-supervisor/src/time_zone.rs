@@ -251,16 +251,8 @@ fn set(pid: u32, zone: &str) -> Result<(), ControlError> {
 }
 
 fn cell_command(pid: u32, args: &[&str]) -> Result<String, ControlError> {
-    let mut command = droidloom_cpu_placement::command("timeout");
-    command
-        .args(["--kill-after=1s", "10s", "nsenter", "--target"])
-        .arg(pid.to_string())
-        .args([
-            "--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--root", "--wd", "--env",
-            "--",
-        ])
-        .args(args);
-    diagnostics::capture_with_stdin(&mut command, Stdio::null())
+    let mut command = super::in_cell(pid, ["--kill-after=1s", "10s"]);
+    diagnostics::capture_with_stdin(command.args(args), Stdio::null())
 }
 
 fn owned(fd: i32) -> io::Result<OwnedFd> {

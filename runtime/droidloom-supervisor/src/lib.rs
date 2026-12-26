@@ -8,10 +8,10 @@
 
 mod adb;
 mod apex;
-mod authentication;
-pub mod cgroup_delegation;
 mod app_properties;
+mod authentication;
 pub mod boot_notice;
+pub mod cgroup_delegation;
 pub mod control;
 mod cpu_placement;
 pub mod development;
@@ -23,6 +23,7 @@ mod host_calls;
 pub mod host_gpu;
 pub mod host_storage;
 mod identity;
+mod isolated_root;
 pub mod linux_plan;
 mod loop_devices;
 mod package_cache;
@@ -36,6 +37,7 @@ use std::fmt::{self, Display};
 use std::path::{Component, Path, PathBuf};
 
 use droidloom_contracts::MIN_SUBORDINATE_IDS;
+use droidloom_denial_ipc::identity::AndroidIds;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -166,7 +168,10 @@ impl GraphicsBackend {
             Self::Drm | Self::KgslDmaHeap => &[],
             // The image has no Mali Vulkan driver for games' ANGLE to run on.
             Self::DrmDmaHeap => &[("debug.graphics.angle.force_enable_angle_for_games", "0")],
-            Self::Forwarding => &[("ro.hardware.vulkan", "droidloom"), ("ro.hardware.egl", "angle")],
+            Self::Forwarding => &[
+                ("ro.hardware.vulkan", "droidloom"),
+                ("ro.hardware.egl", "angle"),
+            ],
         }
     }
 
@@ -235,8 +240,8 @@ pub struct CellSpec {
     /// and Videos as Android's own folders, found at each start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub share_user_folders: bool,
-    /// Android gets by without the rights of the host's root: the host does
-    /// for it what only that root may.
+    /// Android's root is an ordinary user of the host, and the host does for
+    /// it what only its own root may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolated_root: bool,
     /// Private host parent containing direct `data` and `metadata` directories.
@@ -262,6 +267,15 @@ impl CellSpec {
     /// Return the stable v1 identifier for this specification.
     pub fn id(&self) -> CellId {
         CellId::for_host_uid(self.host_uid)
+    }
+
+    /// The numbers Android's users have on the host in this cell.
+    pub fn android_ids(&self) -> AndroidIds {
+        if self.isolated_root {
+            AndroidIds::ISOLATED
+        } else {
+            AndroidIds::HOST
+        }
     }
 
     /// The host directories Android shows in its shared storage: the explicit
@@ -808,7 +822,10 @@ mod tests {
         );
         json["graphics_backend"] = serde_json::json!("forwarding");
         let decoded: CellSpec = serde_json::from_value(json.clone()).unwrap();
-        assert_eq!(decoded.graphics_backend.auxiliary_devices(), &["/dev/dma_heap/system"]);
+        assert_eq!(
+            decoded.graphics_backend.auxiliary_devices(),
+            &["/dev/dma_heap/system"]
+        );
         json["graphics_backend"] = serde_json::json!("/dev/dri/card0");
         assert!(serde_json::from_value::<CellSpec>(json).is_err());
     }
@@ -818,14 +835,23 @@ mod tests {
         let input = "ro.product.name=droidloom\nro.hardware.egl=mesa\n";
         assert_eq!(GraphicsBackend::Drm.product_properties(input), input);
         let result = GraphicsBackend::Forwarding.product_properties(input);
-        assert_eq!(result, "ro.product.name=droidloom\nro.hardware.vulkan=droidloom\nro.hardware.egl=angle\n");
-        assert_eq!(GraphicsBackend::Forwarding.product_properties(&result), result);
+        assert_eq!(
+            result,
+            "ro.product.name=droidloom\nro.hardware.vulkan=droidloom\nro.hardware.egl=angle\n"
+        );
+        assert_eq!(
+            GraphicsBackend::Forwarding.product_properties(&result),
+            result
+        );
     }
 
     #[test]
     fn mali_games_start_on_mesa() {
         let result = GraphicsBackend::DrmDmaHeap.product_properties("ro.product.name=droidloom\n");
-        assert_eq!(result, "ro.product.name=droidloom\ndebug.graphics.angle.force_enable_angle_for_games=0\n");
+        assert_eq!(
+            result,
+            "ro.product.name=droidloom\ndebug.graphics.angle.force_enable_angle_for_games=0\n"
+        );
     }
 
     #[test]

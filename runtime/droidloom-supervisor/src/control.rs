@@ -12,6 +12,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -849,6 +850,10 @@ impl Daemon {
                 folder.display()
             );
         }
+        // The relays and the user's services ask for them.
+        spec.android_ids()
+            .publish()
+            .map_err(|source| io_error("publish the numbers of Android's users", source))?;
         let keymint_relay = keymint_relay::start(&spec);
         let wake_alarms = wake_alarms::start(&spec);
         let cell = start_development_cell(spec_path, &spec, &self.config.supervisor)
@@ -2316,10 +2321,12 @@ fn wait_for_android_init(
         },
         |message| progress.report(message),
     )
-    .map_err(|error| match crate::host_storage::shortage(&spec.data_dir) {
-        Some(shortage) => ControlError::Invalid(format!("{shortage}.\n{error}")),
-        None => error,
-    })
+    .map_err(
+        |error| match crate::host_storage::shortage(&spec.data_dir) {
+            Some(shortage) => ControlError::Invalid(format!("{shortage}.\n{error}")),
+            None => error,
+        },
+    )
 }
 
 /// Whether the cell's owner has exited. The daemon reaps it only between
@@ -2386,24 +2393,21 @@ fn android_boot_snapshot(spec: &CellSpec) -> Result<(Option<u32>, Option<String>
     ))
 }
 
+/// The start of a command that Android's root runs in the cell of `init`, with
+/// `limits` for `timeout`. It leaves out the user namespace of a cell that has
+/// none of its own.
+fn in_cell(init: u32, limits: [&str; 2]) -> Command {
+    let mut command = droidloom_cpu_placement::command("timeout");
+    command
+        .args(limits)
+        .args(["nsenter", "--target", &init.to_string()])
+        .args(["--all", "--root", "--wd", "--env", "--"]);
+    command
+}
+
 fn android_properties(init_pid: u32) -> Result<Option<Vec<u8>>, ControlError> {
-    let pid = init_pid.to_string();
-    let output = droidloom_cpu_placement::command("timeout")
-        .args(["--kill-after=1s", "5s", "nsenter"])
-        .args([
-            "--target",
-            &pid,
-            "--mount",
-            "--uts",
-            "--ipc",
-            "--net",
-            "--pid",
-            "--cgroup",
-            "--root",
-            "--wd",
-            "--",
-            "/system/bin/getprop",
-        ])
+    let output = in_cell(init_pid, ["--kill-after=1s", "5s"])
+        .arg("/system/bin/getprop")
         .output()
         .map_err(|source| io_error("read Android readiness properties", source))?;
     Ok(output.status.success().then_some(output.stdout))
@@ -2438,7 +2442,10 @@ fn android_boot_phase(properties: &[u8], launcher: bool, task_control: bool) -> 
         Some("Android boot completed; waiting for Droidloom native framework endpoint".into())
     } else if !task_control {
         Some("Android boot completed; waiting for Droidloom task control".into())
-    } else if !matches!(property("sys.droidloom.credential"), Some("verified" | "none")) {
+    } else if !matches!(
+        property("sys.droidloom.credential"),
+        Some("verified" | "none")
+    ) {
         // Until then Android finds only the few apps that run before the unlock. "none":
         // the host user has no password, so Android has no lock and unlocked by itself.
         Some(USER_LOCKED.into())

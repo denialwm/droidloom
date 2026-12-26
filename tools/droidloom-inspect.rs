@@ -75,6 +75,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             held[0].as_raw_fd()
         ));
         for (flag, resource) in [
+            ("user", "ns/user"),
             ("mount", "ns/mnt"),
             ("uts", "ns/uts"),
             ("ipc", "ns/ipc"),
@@ -83,6 +84,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ("root", "root"),
         ] {
             let file = File::open(format!("{proc_path}/{resource}"))?;
+            // No process enters the user namespace it is in, which is the
+            // cell's too unless Android's root is an ordinary user here.
+            if flag == "user"
+                && same_object(&file.metadata()?, &fs::metadata("/proc/self/ns/user")?)
+            {
+                continue;
+            }
             command.arg(format!(
                 "--{flag}=/proc/{}/fd/{}",
                 std::process::id(),

@@ -135,16 +135,8 @@ fn collect(
     crashes: bool,
 ) -> Result<String, ControlError> {
     collect_with(package, user, lines, crashes, |args| {
-        let mut command = droidloom_cpu_placement::command("timeout");
-        command
-            .args(["--kill-after=1s", "10s", "nsenter", "--target"])
-            .arg(pid.to_string())
-            .args([
-                "--mount", "--uts", "--ipc", "--net", "--pid", "--cgroup", "--root", "--wd",
-                "--env", "--",
-            ])
-            .args(args);
-        capture(&mut command)
+        let mut command = super::in_cell(pid, ["--kill-after=1s", "10s"]);
+        capture(command.args(args))
     })
 }
 
