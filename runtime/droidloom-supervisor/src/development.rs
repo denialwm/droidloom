@@ -25,6 +25,7 @@ use thiserror::Error;
 
 use crate::adb::AdbConnection;
 use crate::development_network::DevelopmentNetwork;
+use crate::loop_devices::HostLoopDevices;
 use crate::{CellSpec, SpecError};
 
 const EROFS_MAGIC_OFFSET: u64 = 1024;
@@ -298,7 +299,8 @@ fn validate_shared_storage_directory(
 ///
 /// The namespace child replaces itself with `/init`, so Android init is PID 1
 /// inside the private PID namespace. Namespace teardown releases all mounts
-/// and loop devices even when Android exits unsuccessfully.
+/// and loop devices even when Android exits unsuccessfully; the empty devices
+/// left on the host are then removed.
 ///
 /// # Errors
 ///
@@ -326,6 +328,7 @@ pub struct DevelopmentCell {
     child: Child,
     network: Option<DevelopmentNetwork>,
     adb: Option<AdbConnection>,
+    host_loops: HostLoopDevices,
     cleaned: bool,
 }
 
@@ -396,6 +399,7 @@ impl DevelopmentCell {
         {
             first_error = Some(error);
         }
+        self.host_loops.remove_new();
         self.cleaned = true;
         first_error.map_or(Ok(()), Err)
     }
@@ -448,6 +452,7 @@ pub fn start_development_cell(
             None
         }
     };
+    let host_loops = HostLoopDevices::note();
     let parent_pid = unsafe { libc::getpid() };
     let mut command = droidloom_cpu_placement::command("ip");
     command
@@ -504,6 +509,7 @@ pub fn start_development_cell(
                 child,
                 network: Some(network),
                 adb,
+                host_loops,
                 cleaned: false,
             })
         }
