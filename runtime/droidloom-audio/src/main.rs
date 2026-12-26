@@ -21,15 +21,15 @@ struct Arguments {
     #[arg(long)]
     socket: PathBuf,
     /// Host UID to serve, Android's audioserver by default.
-    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::AUDIOSERVER))]
-    peer_uid: u32,
+    #[arg(long)]
+    peer_uid: Option<u32>,
     /// Media volume socket, when not started by its socket unit.
     #[arg(long)]
     volume_socket: Option<PathBuf>,
     /// Host UID to give the media volume, by default Android's system_server,
     /// which hands SystemUI the socket.
-    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::SYSTEM))]
-    volume_peer_uid: u32,
+    #[arg(long)]
+    volume_peer_uid: Option<u32>,
     /// Keep Android off the host microphone; also DROIDLOOM_AUDIO_CAPTURE=0.
     /// Otherwise Android's own per-app microphone permission decides.
     #[arg(long)]
@@ -45,13 +45,18 @@ struct Arguments {
     capture_sink: bool,
 }
 
+/// The host UID to serve now: `uid`, or the one Android's user `android` has.
+fn peer(uid: Option<u32>, android: u32) -> u32 {
+    uid.unwrap_or_else(|| AndroidIds::of_cell().host(android))
+}
+
 fn run(arguments: Arguments) -> io::Result<()> {
     // SAFETY: credential query has no side effects.
     let uid = unsafe { libc::geteuid() };
     if uid == 0 {
         return Err(io::Error::other("audio must run as the host user"));
     }
-    check_visible(&[arguments.peer_uid])?;
+    check_visible(&[peer(arguments.peer_uid, aid::AUDIOSERVER)])?;
     let parent = arguments
         .socket
         .parent()
@@ -116,14 +121,14 @@ fn run(arguments: Arguments) -> io::Result<()> {
         std::fs::set_permissions(&arguments.socket, std::fs::Permissions::from_mode(0o666))?;
     }
     if let Some(listener) = volume {
-        check_visible(&[arguments.volume_peer_uid])?;
+        check_visible(&[peer(arguments.volume_peer_uid, aid::SYSTEM)])?;
         let (peer_uid, remote) = (arguments.volume_peer_uid, arguments.remote.clone());
         std::thread::Builder::new()
             .name("volume".into())
             .spawn(move || serve_volumes(&listener, peer_uid, remote.as_deref()))?;
     }
     let options = Options {
-        peer_uid: arguments.peer_uid,
+        peer_uid: 0,
         allow_capture: !arguments.deny_capture
             && std::env::var("DROIDLOOM_AUDIO_CAPTURE").as_deref() != Ok("0"),
         target: arguments.target,
@@ -141,7 +146,10 @@ fn run(arguments: Arguments) -> io::Result<()> {
             clients.fetch_sub(1, Ordering::Relaxed);
             continue;
         }
-        let options = options.clone();
+        let options = Options {
+            peer_uid: peer(arguments.peer_uid, aid::AUDIOSERVER),
+            ..options.clone()
+        };
         let clients = Arc::clone(&clients);
         std::thread::spawn(move || {
             let result = serve_connection(socket, &options);
@@ -156,7 +164,7 @@ fn run(arguments: Arguments) -> io::Result<()> {
 }
 
 /// Serves Android's media volume, one SystemUI connection at a time.
-fn serve_volumes(listener: &SeqPacketListener, peer_uid: u32, remote: Option<&str>) {
+fn serve_volumes(listener: &SeqPacketListener, peer_uid: Option<u32>, remote: Option<&str>) {
     loop {
         let socket = match listener.accept() {
             Ok(socket) => socket,
@@ -166,7 +174,7 @@ fn serve_volumes(listener: &SeqPacketListener, peer_uid: u32, remote: Option<&st
                 return;
             }
         };
-        if !peer_is(&socket, peer_uid) {
+        if !peer_is(&socket, peer(peer_uid, aid::SYSTEM)) {
             continue;
         }
         if let Err(error) = serve_volume(socket, remote) {

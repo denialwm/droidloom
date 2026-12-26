@@ -65,7 +65,7 @@ impl Bridge {
             .spawn(move || {
                 droidloom_cpu_placement::current(droidloom_cpu_placement::Role::Background);
                 future::block_on(async move {
-                    let framework = AndroidIds::of_cell().host(aid::SYSTEM);
+                    let framework = || AndroidIds::of_cell().host(aid::SYSTEM);
                     loop {
                         let result = future::race(run(&listener, None, framework), async {
                             let mut b = [0];
@@ -207,7 +207,7 @@ fn dict_string(map: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
 async fn run(
     listener: &Async<UnixListener>,
     bus_address: Option<&str>,
-    peer_uid: u32,
+    peer_uid: impl Fn() -> u32,
 ) -> BridgeResult<()> {
     let (out_tx, out_rx) = async_channel::bounded::<HostFrame>(MAX_QUEUED_EVENTS);
     let builder = match bus_address {
@@ -244,7 +244,7 @@ async fn run(
             }
             Wait::Queued(Err(_)) => return Ok(()),
             Wait::Accepted(Ok((stream, _))) => {
-                if !crate::notifications::authenticated_peer(stream.get_ref(), peer_uid)? {
+                if !crate::notifications::authenticated_peer(stream.get_ref(), peer_uid())? {
                     continue;
                 }
                 if let Err(error) =
@@ -595,7 +595,7 @@ mod tests {
                 let async_listener = Async::new(listener).unwrap();
                 // SAFETY: credential query has no side effects.
                 let own = unsafe { libc::geteuid() };
-                let _ = future::race(run(&async_listener, Some(&addr_bridge), own), async {
+                let _ = future::race(run(&async_listener, Some(&addr_bridge), || own), async {
                     let _ = stop_bridge_rx.recv().await;
                     Ok(())
                 })

@@ -26,8 +26,8 @@ mod links;
 mod media;
 mod notifications;
 mod presentation;
-mod push;
 mod presentation_audit;
+mod push;
 mod readiness;
 mod resize;
 mod scroll;
@@ -2487,7 +2487,7 @@ impl App {
         if self.endpoint.is_some() {
             return Ok(());
         }
-        match self.listener.accept() {
+        match self.listener.accept(composer) {
             Ok(endpoint) => {
                 let endpoint = if self.activation.supported() {
                     endpoint.with_activation_requests()
@@ -3289,22 +3289,25 @@ impl WindowHandler for App {
         let package = task.package.clone();
         let previous = task.resize.logical_size(task.logical_size);
         let mut bounds = configure.suggested_bounds;
-        let (requested_width, requested_height) =
-            match self.tasks.get_mut(&object).and_then(|task| task.title_bar.as_mut()) {
-                Some(bar) => {
-                    let content = bar.content(&configure);
-                    bounds = bounds.map(|bounds| bar.bounds(bounds));
-                    content
-                }
-                None => (
-                    configure.new_size.0.map(NonZeroU32::get),
-                    configure.new_size.1.map(NonZeroU32::get),
-                ),
-            };
+        let (requested_width, requested_height) = match self
+            .tasks
+            .get_mut(&object)
+            .and_then(|task| task.title_bar.as_mut())
+        {
+            Some(bar) => {
+                let content = bar.content(&configure);
+                bounds = bounds.map(|bounds| bar.bounds(bounds));
+                content
+            }
+            None => (
+                configure.new_size.0.map(NonZeroU32::get),
+                configure.new_size.1.map(NonZeroU32::get),
+            ),
+        };
         let size = previous.map_or_else(
             || {
-                let bounds = bounds
-                    .and_then(|(width, height)| LogicalSize::new(width, height).ok());
+                let bounds =
+                    bounds.and_then(|(width, height)| LogicalSize::new(width, height).ok());
                 self.window_policy.resolve_initial(
                     &package,
                     requested_width,
@@ -4422,14 +4425,7 @@ fn run() -> Result<(), PresenterError> {
         .open(&render_node)?;
     let gbm = GbmDevice::new(render_file.try_clone()?)?;
     let syncobj = SyncobjDevice::from_file(render_file);
-    let composer = AndroidIds::of_cell().host(aid::SYSTEM);
-    let expected_peer = ExpectedPeer {
-        // Composer has another process ID after each start.
-        pid: 0,
-        uid: composer,
-        gid: composer,
-    };
-    let listener = DenialEndpointListener::bind(&socket_path, syncobj.clone(), expected_peer)?;
+    let listener = DenialEndpointListener::bind(&socket_path, syncobj.clone())?;
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o666))?;
     listener.set_nonblocking(true)?;
     let session_mode = env::var("DROIDLOOM_MODE")
@@ -4498,11 +4494,7 @@ fn run() -> Result<(), PresenterError> {
             globals.bind(&qh, 1..=2, ()).ok(),
         )?,
         links: links::Links::start(socket_path.with_file_name("links.sock"))?,
-        widgets: widgets::Widgets::new(
-            socket_path.with_file_name("widgets.sock"),
-            &globals,
-            &qh,
-        )?,
+        widgets: widgets::Widgets::new(socket_path.with_file_name("widgets.sock"), &globals, &qh)?,
         keyboard_groups: Vec::new(),
         keyboard_group: 0,
         registry_state: RegistryState::new(&globals),
@@ -5125,6 +5117,17 @@ fn endpoint_would_block(error: &EndpointError) -> bool {
         error,
         EndpointError::Ipc(IpcError::Io(source)) if source.kind() == io::ErrorKind::WouldBlock
     )
+}
+
+/// Android's composer, in the numbers its cell has now.
+fn composer() -> ExpectedPeer {
+    let system = AndroidIds::of_cell().host(aid::SYSTEM);
+    ExpectedPeer {
+        // It has another process ID after each start.
+        pid: 0,
+        uid: system,
+        gid: system,
+    }
 }
 
 fn listener_would_block(error: &EndpointListenerError) -> bool {

@@ -78,7 +78,7 @@ impl Bridge {
             .spawn(move || {
                 droidloom_cpu_placement::current(droidloom_cpu_placement::Role::Background);
                 future::block_on(async move {
-                    let framework = AndroidIds::of_cell().host(aid::SYSTEM);
+                    let framework = || AndroidIds::of_cell().host(aid::SYSTEM);
                     loop {
                         let result = future::race(serve(&listener, &art, None, framework), async {
                             let mut b = [0];
@@ -822,7 +822,7 @@ async fn serve(
     listener: &Async<UnixListener>,
     art_dir: &Path,
     address: Option<&str>,
-    peer_uid: u32,
+    peer_uid: impl Fn() -> u32,
 ) -> Result<()> {
     let _ = fs::remove_dir_all(art_dir);
     fs::create_dir_all(art_dir)?;
@@ -849,7 +849,7 @@ async fn serve(
         .await;
         match event {
             Event::Accept(Ok((socket, _))) => {
-                if !crate::notifications::authenticated_peer(socket.get_ref(), peer_uid)? {
+                if !crate::notifications::authenticated_peer(socket.get_ref(), peer_uid())? {
                     continue;
                 }
                 players.clear();

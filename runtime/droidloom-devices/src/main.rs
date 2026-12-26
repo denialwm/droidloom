@@ -78,23 +78,54 @@ struct Arguments {
     #[arg(long)]
     brightness_socket: Option<PathBuf>,
     /// Host UID of Android's vibrator service (system).
-    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::SYSTEM))]
-    haptics_uid: u32,
+    #[arg(long)]
+    haptics_uid: Option<u32>,
     /// Host UID of Android's camera provider (cameraserver).
-    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::CAMERASERVER))]
-    camera_uid: u32,
+    #[arg(long)]
+    camera_uid: Option<u32>,
     /// Host UID of Droidloom's authentication service (Android's root).
-    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::ROOT))]
-    fingerprint_uid: u32,
+    #[arg(long)]
+    fingerprint_uid: Option<u32>,
     /// UID of Droidloom's supervisor, the host's root.
     #[arg(long, default_value_t = 0)]
     credential_uid: u32,
     /// Host UID of Android's GNSS service (gps).
-    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::GPS))]
-    location_uid: u32,
+    #[arg(long)]
+    location_uid: Option<u32>,
     /// Host UID of system_server, which hands SystemUI the brightness socket.
-    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::SYSTEM))]
-    brightness_uid: u32,
+    #[arg(long)]
+    brightness_uid: Option<u32>,
+}
+
+/// Who may connect to an endpoint.
+#[derive(Clone, Copy)]
+enum Peer {
+    Host(u32),
+    Android(u32),
+}
+
+impl Peer {
+    /// The host UID it has now.
+    fn uid(self) -> u32 {
+        match self {
+            Self::Host(uid) => uid,
+            Self::Android(user) => AndroidIds::of_cell().host(user),
+        }
+    }
+}
+
+impl Arguments {
+    fn peer(&self, endpoint: Endpoint) -> Peer {
+        let (uid, android) = match endpoint {
+            Endpoint::Haptics => (self.haptics_uid, aid::SYSTEM),
+            Endpoint::Camera => (self.camera_uid, aid::CAMERASERVER),
+            Endpoint::Fingerprint => (self.fingerprint_uid, aid::ROOT),
+            Endpoint::Credential => return Peer::Host(self.credential_uid),
+            Endpoint::Location => (self.location_uid, aid::GPS),
+            Endpoint::Brightness => (self.brightness_uid, aid::SYSTEM),
+        };
+        uid.map_or(Peer::Android(android), Peer::Host)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -493,14 +524,17 @@ fn run(arguments: &Arguments) -> io::Result<()> {
     if unsafe { libc::geteuid() } == 0 {
         return Err(io::Error::other("devices must run as the host user"));
     }
-    check_visible(&[
-        arguments.haptics_uid,
-        arguments.camera_uid,
-        arguments.fingerprint_uid,
-        arguments.credential_uid,
-        arguments.location_uid,
-        arguments.brightness_uid,
-    ])?;
+    check_visible(
+        &[
+            Endpoint::Haptics,
+            Endpoint::Camera,
+            Endpoint::Fingerprint,
+            Endpoint::Credential,
+            Endpoint::Location,
+            Endpoint::Brightness,
+        ]
+        .map(|endpoint| arguments.peer(endpoint).uid()),
+    )?;
     let listeners = listeners(arguments)?;
     if listeners.is_empty() {
         return Err(io::Error::other("no device socket to serve"));
@@ -515,14 +549,7 @@ fn run(arguments: &Arguments) -> io::Result<()> {
     for (endpoint, listener) in listeners {
         let (haptics, bus, clients) =
             (Arc::clone(&haptics), Arc::clone(&bus), Arc::clone(&clients));
-        let peer_uid = match endpoint {
-            Endpoint::Haptics => arguments.haptics_uid,
-            Endpoint::Camera => arguments.camera_uid,
-            Endpoint::Fingerprint => arguments.fingerprint_uid,
-            Endpoint::Credential => arguments.credential_uid,
-            Endpoint::Location => arguments.location_uid,
-            Endpoint::Brightness => arguments.brightness_uid,
-        };
+        let expected = arguments.peer(endpoint);
         accepting.push(std::thread::spawn(move || -> io::Result<()> {
             loop {
                 let socket = match listener.accept() {
@@ -532,6 +559,7 @@ fn run(arguments: &Arguments) -> io::Result<()> {
                     }
                     Err(error) => return Err(io::Error::other(error)),
                 };
+                let peer_uid = expected.uid();
                 match socket.peer_credentials() {
                     Ok(peer) if peer.uid == peer_uid => {}
                     Ok(peer) => {

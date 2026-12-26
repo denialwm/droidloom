@@ -276,7 +276,6 @@ pub enum EndpointListenerError {
 pub struct DenialEndpointListener {
     listener: SeqPacketListener,
     device: SyncobjDevice,
-    expected_peer: ExpectedPeer,
 }
 
 impl DenialEndpointListener {
@@ -290,12 +289,10 @@ impl DenialEndpointListener {
     pub fn bind(
         path: impl AsRef<Path>,
         device: SyncobjDevice,
-        expected_peer: ExpectedPeer,
     ) -> Result<Self, EndpointListenerError> {
         Ok(Self {
             listener: SeqPacketListener::bind(path)?,
             device,
-            expected_peer,
         })
     }
 
@@ -314,19 +311,24 @@ impl DenialEndpointListener {
         Ok(())
     }
 
-    /// Accept exactly one supervisor-authorized Composer peer.
+    /// Accept exactly one connection, of the Composer `expected` names when
+    /// somebody has connected.
     ///
     /// # Errors
     ///
     /// Rejects every PID/UID/GID mismatch before parsing protocol bytes.
-    pub fn accept(&self) -> Result<DenialEndpoint, EndpointListenerError> {
+    pub fn accept(
+        &self,
+        expected: impl FnOnce() -> ExpectedPeer,
+    ) -> Result<DenialEndpoint, EndpointListenerError> {
         let socket = self.listener.accept()?;
         let actual = socket.peer_credentials()?;
-        if !self.expected_peer.accepts(actual) {
+        let expected = expected();
+        if !expected.accepts(actual) {
             return Err(EndpointListenerError::UnexpectedPeer {
-                expected_pid: self.expected_peer.pid,
-                expected_uid: self.expected_peer.uid,
-                expected_gid: self.expected_peer.gid,
+                expected_pid: expected.pid,
+                expected_uid: expected.uid,
+                expected_gid: expected.gid,
                 actual_pid: actual.pid,
                 actual_uid: actual.uid,
                 actual_gid: actual.gid,
@@ -1706,7 +1708,6 @@ mod tests {
         let listener = match DenialEndpointListener::bind(
             &path,
             SyncobjDevice::from_file(File::open("/dev/null").unwrap()),
-            expected,
         ) {
             Ok(listener) => listener,
             Err(EndpointListenerError::Ipc(droidloom_denial_ipc::IpcError::Io(error)))
@@ -1718,7 +1719,7 @@ mod tests {
             Err(error) => panic!("unexpected listener bind failure: {error}"),
         };
         let android = ProtocolSocket::new(SeqPacket::connect(&path).unwrap());
-        let mut denial = listener.accept().unwrap();
+        let mut denial = listener.accept(|| expected).unwrap();
         android
             .send_android(
                 &AndroidMessage::ClientHello {

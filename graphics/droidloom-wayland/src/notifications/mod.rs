@@ -10,11 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
-    os::{
-        unix::{
-            fs::{FileTypeExt, PermissionsExt},
-            net::{UnixListener, UnixStream},
-        },
+    os::unix::{
+        fs::{FileTypeExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
     },
     path::PathBuf,
     time::Duration,
@@ -527,14 +525,14 @@ async fn run(
         .method_timeout(Duration::from_secs(3))
         .build()
         .await?;
-    let framework = AndroidIds::of_cell().host(aid::SYSTEM);
+    let framework = || AndroidIds::of_cell().host(aid::SYSTEM);
     serve(listener, state_path, conn, framework, grants).await
 }
 async fn serve(
     listener: &Async<UnixListener>,
     state_path: &PathBuf,
     conn: Connection,
-    peer_uid: u32,
+    peer_uid: impl Fn() -> u32,
     grants: &HostGrants,
 ) -> Result<()> {
     let rule = MatchRule::builder()
@@ -593,7 +591,7 @@ async fn serve(
         .await;
         match event {
             Event::Accept(Ok((socket, _))) => {
-                if !authenticated_peer(socket.get_ref(), peer_uid)? {
+                if !authenticated_peer(socket.get_ref(), peer_uid())? {
                     continue;
                 }
                 peer = Some(Peer {

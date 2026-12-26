@@ -184,7 +184,13 @@ fn dbus_and_android_socket_lifecycle() {
             .unwrap();
         let state = dir.path().join("state");
         let grants = HostGrants::default();
-        let bridge = serve(&listener, &state, conn, unsafe { libc::getuid() }, &grants);
+        let bridge = serve(
+            &listener,
+            &state,
+            conn,
+            || unsafe { libc::getuid() },
+            &grants,
+        );
         let checks = async {
             let socket = Async::<UnixStream>::connect(&path).await.unwrap();
             frame(&socket, serde_json::json!({"type":"hello","abi":3})).await;

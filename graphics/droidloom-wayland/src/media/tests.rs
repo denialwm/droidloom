@@ -120,7 +120,7 @@ fn android_sessions_become_mpris_players() {
             .unwrap();
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
-        let bridge = serve(&listener, &art_dir, Some(&address), uid);
+        let bridge = serve(&listener, &art_dir, Some(&address), || uid);
         let checks = async {
             let name = "org.mpris.MediaPlayer2.droidloom_test_app";
             let socket = Async::<UnixStream>::connect(&path).await.unwrap();

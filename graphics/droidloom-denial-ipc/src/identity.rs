@@ -10,6 +10,8 @@
 use std::io;
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::ptr;
 use std::sync::OnceLock;
 
@@ -81,6 +83,9 @@ pub fn peer_credentials(socket: &impl AsFd) -> io::Result<PeerCredentials> {
     })
 }
 
+/// Where droidloomd writes the numbers of the running cell's users.
+const PUBLISHED: &str = "/run/droidloom/android-ids";
+
 /// The numbers Android's users and groups have on the host: `count` of them,
 /// in order, from `start`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,6 +95,13 @@ pub struct AndroidIds {
 }
 
 impl AndroidIds {
+    /// Android's own numbers: its root is the host's root.
+    pub const HOST: Self = Self::new(0, u32::MAX);
+
+    /// Numbers no host gives a user, for Android's users 0 to 99. The network
+    /// programs in `bpf/progs/netd.c` know where they start.
+    pub const ISOLATED: Self = Self::new(1_900_000_000, 10_000_000);
+
     /// `count` numbers from `start`.
     ///
     /// # Panics
@@ -100,9 +112,50 @@ impl AndroidIds {
         Self { start, count }
     }
 
-    /// The numbers this host gives the cell: Android's own.
-    pub const fn of_cell() -> Self {
-        Self::new(0, u32::MAX)
+    /// The numbers the running cell has, or the last one had. A cell can start
+    /// with others while this process runs: ask for each connection.
+    pub fn of_cell() -> Self {
+        std::fs::read_to_string(PUBLISHED)
+            .ok()
+            .and_then(|text| Self::parse(&text))
+            .unwrap_or(Self::HOST)
+    }
+
+    /// droidloomd: these are the numbers of the cell about to start.
+    ///
+    /// # Errors
+    ///
+    /// Propagates a failure to write the file.
+    pub fn publish(self) -> io::Result<()> {
+        self.publish_at(Path::new(PUBLISHED))
+    }
+
+    fn publish_at(self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let fresh = path.with_extension("new");
+        std::fs::write(&fresh, format!("{} {}\n", self.start, self.count))?;
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(fresh, path)
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let (start, count) = text.trim_end().split_once(' ')?;
+        let (start, count) = (start.parse::<u32>().ok()?, count.parse().ok()?);
+        start.checked_add(count)?;
+        Some(Self { start, count })
+    }
+
+    /// The `uid_map` and `gid_map` of a user namespace with these numbers.
+    /// 65534 has none: inside, that is everyone who is not Android's.
+    pub fn map(self) -> String {
+        let (start, after) = (self.start, UNMAPPED_UID + 1);
+        format!(
+            "0 {start} {UNMAPPED_UID}\n{after} {} {}\n",
+            start + after,
+            self.count - after
+        )
     }
 
     /// The host's number for Android's user or group `android`.
@@ -204,20 +257,61 @@ mod tests {
 
     #[test]
     fn the_host_numbers_androids_users_in_order_from_the_start() {
-        let ids = AndroidIds::new(1_900_000_000, 1_100_000);
+        let ids = AndroidIds::ISOLATED;
         assert_eq!(ids.host(aid::ROOT), 1_900_000_000);
         assert_eq!(ids.host(aid::SYSTEM), 1_900_001_000);
         assert_eq!(ids.android(1_900_001_000), Some(aid::SYSTEM));
-        assert_eq!(ids.android(1_901_099_999), Some(1_099_999));
+        assert_eq!(ids.android(1_909_999_999), Some(9_999_999));
         // The host's root, its first user and the number after the last.
-        for host in [0, 1000, 1_899_999_999, 1_901_100_000, UNMAPPED_UID] {
+        for host in [0, 1000, 1_899_999_999, 1_910_000_000, UNMAPPED_UID] {
             assert_eq!(ids.android(host), None, "{host}");
         }
     }
 
     #[test]
+    fn a_namespace_has_every_number_but_the_unmapped_one() {
+        let map = parse_map(&AndroidIds::ISOLATED.map()).unwrap();
+        let host = |user: u32| {
+            map.iter().find_map(|[inside, outside, count]| {
+                let at = user.checked_sub(*inside)?;
+                (at < *count).then_some(outside + at)
+            })
+        };
+        for user in [0, 1000, 65533, 65535, 1_010_234, 9_999_999] {
+            assert_eq!(host(user), Some(AndroidIds::ISOLATED.host(user)), "{user}");
+        }
+        assert_eq!(host(UNMAPPED_UID), None);
+        assert_eq!(host(10_000_000), None);
+        assert_eq!(host_root(&map), UNMAPPED_UID);
+    }
+
+    #[test]
+    fn the_network_programs_know_where_the_numbers_start() {
+        let patch = include_str!("../../../android/aosp-patches/0009-netd-bpf-pid-namespace.patch");
+        let first = AndroidIds::ISOLATED.host(aid::ROOT);
+        assert!(patch.contains(&format!("DROIDLOOM_FIRST_HOST_ID = {first};")));
+        // Android divides a user's number by this many to tell its user apart.
+        assert_eq!(first % 100_000, 0);
+    }
+
+    #[test]
+    fn the_running_cells_numbers_are_read_back() {
+        let directory = std::env::temp_dir().join(format!("droidloom-ids-{}", std::process::id()));
+        let path = directory.join("android-ids");
+        for ids in [AndroidIds::ISOLATED, AndroidIds::HOST] {
+            ids.publish_at(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(AndroidIds::parse(&text), Some(ids));
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+        for text in ["", "0", "1 4294967295", "a 1", "1900000000 1 1"] {
+            assert_eq!(AndroidIds::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn a_cell_without_numbers_of_its_own_has_the_hosts() {
-        let ids = AndroidIds::of_cell();
+        let ids = AndroidIds::HOST;
         for user in [aid::ROOT, aid::SYSTEM, aid::NOBODY, 1_010_234] {
             assert_eq!(ids.host(user), user);
             assert_eq!(ids.android(user), Some(user));
@@ -253,12 +347,10 @@ mod tests {
         let own = unsafe { libc::geteuid() };
         assert_eq!(peer_credentials(&ours).unwrap().uid, own);
         assert_eq!(peer_credentials(&theirs).unwrap().pid, std::process::id());
-        let android = AndroidIds::of_cell().android(own);
-        assert_eq!(
-            android.map(|user| is_android(&ours, user).unwrap()),
-            android.map(|_| true)
-        );
-        assert!(!is_android(&ours, own ^ 1).unwrap());
+        let ids = AndroidIds::of_cell();
+        let ours_is = |user| is_android(&ours, user).unwrap();
+        assert_eq!(ours_is(aid::SYSTEM), ids.host(aid::SYSTEM) == own);
+        assert!(ids.android(own).is_none_or(ours_is));
         check_visible(&[own]).unwrap();
     }
 }
