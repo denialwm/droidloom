@@ -96,8 +96,6 @@ Options, smallest first:
    and GPU pass. Larger, Denial-side.
 7. **App compilation.** Background dexopt needs idle and charging; if the cell
    never reports them, apps stay on JIT. Check `dumpsys package dexopt`.
-8. **Telegram at 60 fps on a 120 Hz panel** is still open. Check SF's selected
-   refresh rate.
 
 ## Measure first
 
