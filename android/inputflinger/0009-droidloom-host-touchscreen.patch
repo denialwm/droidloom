@@ -1,0 +1,52 @@
+diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
+index 8640127..9a8f52f 100644
+--- a/services/inputflinger/dispatcher/InputDispatcher.cpp
++++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
+@@ -5069,10 +5069,11 @@ InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
+         event->getDeviceId() >= 0) {
+         resolvedDeviceId = event->getDeviceId();
+     }
+-    // A Droidloom pen names the host stylus: its hover and strokes are their
+-    // own stream, beside the fingers' rather than inside it.
++    // A Droidloom finger names the host touchscreen and a pen the host stylus,
++    // whose hover and strokes are their own stream, beside the fingers' rather
++    // than inside it. A pen's source includes the touchscreen's.
+     if (targetApplication != nullptr && event->getType() == InputEventType::MOTION &&
+-        isFromSource(event->getSource(), AINPUT_SOURCE_STYLUS) && event->getDeviceId() >= 0) {
++        isFromSource(event->getSource(), AINPUT_SOURCE_TOUCHSCREEN) && event->getDeviceId() >= 0) {
+         resolvedDeviceId = event->getDeviceId();
+     }
+ 
+diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
+index 91915e8..0b05392 100644
+--- a/services/inputflinger/reader/EventHub.cpp
++++ b/services/inputflinger/reader/EventHub.cpp
+@@ -3055,6 +3055,28 @@ void EventHub::createVirtualKeyboardLocked() {
+     hostStylus->absBitmask.set(ABS_PRESSURE, true);
+     hostStylus->absState[ABS_PRESSURE] = {.info = {.minValue = 0, .maxValue = 65535}, .value = 0};
+     addDeviceLocked(std::move(hostStylus));
++
++    // The host's touchscreen, routed by the presenter like the pen. Android
++    // then lists a touchscreen, and fingers carry its ID instead of the
++    // virtual keyboard's, which is what taps made by software carry. The axes
++    // only describe it: it reads nothing itself, and names no slots, whose
++    // state the reader would ask a node for.
++    InputDeviceIdentifier hostTouchscreenIdentifier;
++    hostTouchscreenIdentifier.name = "Droidloom Host Touchscreen";
++    hostTouchscreenIdentifier.location = "droidloom/host-touchscreen";
++    hostTouchscreenIdentifier.uniqueId = "<droidloom-host-touchscreen>";
++    assignDescriptorLocked(hostTouchscreenIdentifier);
++
++    auto hostTouchscreen = std::make_unique<Device>(
++            -1, mNextDeviceId++, "<droidloom-host-touchscreen>", hostTouchscreenIdentifier,
++            /*associatedDevice=*/nullptr);
++    hostTouchscreen->classes = InputDeviceClass::TOUCH | InputDeviceClass::TOUCH_MT;
++    hostTouchscreen->propBitmask.set(INPUT_PROP_DIRECT, true);
++    for (int axis : {ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_PRESSURE}) {
++        hostTouchscreen->absBitmask.set(axis, true);
++        hostTouchscreen->absState[axis] = {.info = {.minValue = 0, .maxValue = 65535}, .value = 0};
++    }
++    addDeviceLocked(std::move(hostTouchscreen));
+ }
+ 
+ void EventHub::addDeviceLocked(std::unique_ptr<Device> device) {

@@ -28,7 +28,7 @@ private:
     static bool workerLifecycle(uintptr_t context, bool starting);
     static bool controller(uintptr_t context, uint32_t operation, uint32_t id, int32_t fd,
             uintptr_t token);
-    int32_t stylusDevice();
+    int32_t hostDevice(const char* uniqueId, std::atomic<int32_t>& known);
     inputdispatcher::InputDispatcher& mDispatcher;
     InputReaderInterface& mReader;
     const std::shared_ptr<EventHub> mEventHub;
@@ -37,6 +37,7 @@ private:
     std::mutex mPowerLock;
     sp<IBinder> mPower;
     std::atomic<int32_t> mStylusDevice{-1};
+    std::atomic<int32_t> mTouchscreenDevice{-1};
     void* mNative;
 };
 } // namespace android

@@ -458,6 +458,10 @@ const PATCHES: &[(&str, &str)] = &[
     ),
     (
         "frameworks/native",
+        "android/inputflinger/0009-droidloom-host-touchscreen.patch",
+    ),
+    (
+        "frameworks/native",
         "android/aosp-patches/0023-egl-multifile-cache-value-size.patch",
     ),
     (

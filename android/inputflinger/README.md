@@ -94,6 +94,16 @@ Switching applications cancels buttons still held in the one that lost them.
 A disconnect detaches every controller; the presenter hands them over again
 on the next connection.
 
+## Touchscreen
+
+`0009-droidloom-host-touchscreen.patch` registers a `Droidloom Host
+Touchscreen` beside the host keyboard: a direct multi-touch device without a
+node. Finger events carry its device ID, and InputDispatcher keeps that ID for
+touchscreen events injected for an application token. Before it Android listed
+no touchscreen, and a finger carried the virtual keyboard's ID as taps made by
+software do, which some screens ignore (WhatsApp's phone number entry). Taps
+injected inside Android, as by `adb shell input`, still carry that one.
+
 ## Stylus
 
 Android sees the host's pen as a stylus, not a finger. The presenter binds

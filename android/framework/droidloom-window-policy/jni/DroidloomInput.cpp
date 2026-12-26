@@ -176,18 +176,19 @@ bool DroidloomInput::controller(uintptr_t context, uint32_t operation, uint32_t 
     }
 }
 
-// The Droidloom Host Stylus device that EventHub registers at start. Its ID
-// stays for the reader's lifetime, so one lookup serves every pen event.
-int32_t DroidloomInput::stylusDevice() {
-    int32_t found = mStylusDevice.load(std::memory_order_relaxed);
+// A device that EventHub registers at start for the host's touchscreen or pen.
+// Its ID stays for the reader's lifetime, so [known] keeps it for every later
+// event.
+int32_t DroidloomInput::hostDevice(const char* uniqueId, std::atomic<int32_t>& known) {
+    int32_t found = known.load(std::memory_order_relaxed);
     if (found != -1) return found;
     for (const InputDeviceInfo& device : mReader.getInputDevices()) {
-        if (device.getIdentifier().uniqueId != "<droidloom-host-stylus>") continue;
+        if (device.getIdentifier().uniqueId != uniqueId) continue;
         found = device.getId();
-        mStylusDevice.store(found, std::memory_order_relaxed);
+        known.store(found, std::memory_order_relaxed);
         return found;
     }
-    // Not listed yet: the dispatcher's injected stream, as fingers use.
+    // Not listed yet: the dispatcher's injected stream.
     return -1;
 }
 
@@ -237,7 +238,12 @@ bool DroidloomInput::inject(uintptr_t context, const DroidloomInputEvent* event,
             coords[i].setAxisValue(AMOTION_EVENT_AXIS_PRESSURE, event->pointers[i].pressure);
             coords[i].setAxisValue(AMOTION_EVENT_AXIS_SIZE, 1.0f);
         }
-        motion.initialize(ids.nextId(), 0, AINPUT_SOURCE_TOUCHSCREEN, ui::LogicalDisplayId{event->display},
+        // It carries the Droidloom Host Touchscreen device. An event of the
+        // virtual keyboard's is how a tap made by software looks, and some
+        // screens ignore those.
+        motion.initialize(ids.nextId(),
+                input.hostDevice("<droidloom-host-touchscreen>", input.mTouchscreenDevice),
+                AINPUT_SOURCE_TOUCHSCREEN, ui::LogicalDisplayId{event->display},
                 {}, event->action, 0, ftl::Flags<MotionFlag>(event->flags), 0, 0, 0, MotionClassification::NONE,
                 ui::Transform{}, 1.0f, 1.0f, AMOTION_EVENT_INVALID_CURSOR_POSITION,
                 AMOTION_EVENT_INVALID_CURSOR_POSITION, ui::Transform{}, event->downTime,
@@ -258,7 +264,8 @@ bool DroidloomInput::inject(uintptr_t context, const DroidloomInputEvent* event,
         coords.setAxisValue(AMOTION_EVENT_AXIS_TILT, event->tilt);
         coords.setAxisValue(AMOTION_EVENT_AXIS_ORIENTATION, event->orientation);
         coords.setAxisValue(AMOTION_EVENT_AXIS_DISTANCE, event->distance);
-        motion.initialize(ids.nextId(), input.stylusDevice(),
+        motion.initialize(ids.nextId(),
+                input.hostDevice("<droidloom-host-stylus>", input.mStylusDevice),
                 AINPUT_SOURCE_TOUCHSCREEN | AINPUT_SOURCE_STYLUS,
                 ui::LogicalDisplayId{event->display}, {}, event->action, event->actionButton,
                 ftl::Flags<MotionFlag>(event->flags), 0, 0, event->buttonState,
