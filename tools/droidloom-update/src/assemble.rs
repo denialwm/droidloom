@@ -675,7 +675,7 @@ fn configure_target(repo: &Path, payload: &Path, spec: &Value, user: &str, forwa
     write(
         &payload.join("usr/lib/environment.d/60-droidloom.conf"),
         format!(
-            "DROIDLOOM_HOST_PEER_PID=0\nDROIDLOOM_HOST_PEER_UID=1000\nDROIDLOOM_HOST_PEER_GID=1000\nDROIDLOOM_RENDER_NODE={render}\n{}",
+            "DROIDLOOM_RENDER_NODE={render}\n{}",
             forwarded.map_or_else(String::new, |pci| format!("DROIDLOOM_GPU={pci}\n"))
         ),
     )?;

@@ -27,6 +27,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::sync::{Mutex, PoisonError};
 
+use droidloom_denial_ipc::identity::AndroidIds;
+
 pub(crate) const UTIL_MAX: u32 = 1024;
 const ANDROID_PER_USER_UID_RANGE: u32 = 100_000;
 
@@ -261,7 +263,10 @@ fn runs(pid: u32, namespace: u64, package: &str, user: u32) -> bool {
     let Ok(metadata) = fs::metadata(format!("/proc/{pid}")) else {
         return false;
     };
-    if metadata.uid() / ANDROID_PER_USER_UID_RANGE != user {
+    if AndroidIds::of_cell()
+        .android(metadata.uid())
+        .is_none_or(|uid| uid / ANDROID_PER_USER_UID_RANGE != user)
+    {
         return false;
     }
     if fs::metadata(format!("/proc/{pid}/ns/pid"))

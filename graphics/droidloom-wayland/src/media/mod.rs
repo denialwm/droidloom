@@ -9,6 +9,7 @@
 //! and while Android is connected. Transport calls go back to Android by
 //! player ID.
 use async_io::Async;
+use droidloom_denial_ipc::identity::{AndroidIds, aid};
 use futures_lite::{
     future,
     io::{AsyncReadExt, AsyncWriteExt},
@@ -77,8 +78,9 @@ impl Bridge {
             .spawn(move || {
                 droidloom_cpu_placement::current(droidloom_cpu_placement::Role::Background);
                 future::block_on(async move {
+                    let framework = AndroidIds::of_cell().host(aid::SYSTEM);
                     loop {
-                        let result = future::race(serve(&listener, &art, None, 1000), async {
+                        let result = future::race(serve(&listener, &art, None, framework), async {
                             let mut b = [0];
                             let _ = (&stopped).read(&mut b).await;
                             Ok(())

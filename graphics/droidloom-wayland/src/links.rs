@@ -4,6 +4,7 @@
 //! activation token from the click that followed it, so the browser may come
 //! to the front, and the desktop portal opens the link: the browser then runs
 //! in a scope of its own, not inside Droidloom's service.
+use droidloom_denial_ipc::identity::{aid, is_android};
 use futures_lite::future;
 use std::{
     collections::HashMap,
@@ -49,7 +50,13 @@ impl Links {
             .spawn(move || {
                 droidloom_cpu_placement::current(droidloom_cpu_placement::Role::Background);
                 for stream in listener.incoming() {
-                    match stream.and_then(|stream| read(&stream)) {
+                    let link = stream.and_then(|stream| {
+                        if !is_android(&stream, aid::SYSTEM)? {
+                            return Err(io::ErrorKind::PermissionDenied.into());
+                        }
+                        read(&stream)
+                    });
+                    match link {
                         Ok(link) if send.send(link.as_bytes()).is_err() => break,
                         Ok(_) => (),
                         Err(error) => eprintln!("Droidloom link rejected: {error}"),

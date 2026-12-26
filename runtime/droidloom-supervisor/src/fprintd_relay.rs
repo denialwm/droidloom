@@ -20,6 +20,7 @@ use zbus::{Connection, MatchRule, MessageStream};
 use super::host_lock::{self, RETRY, Watch};
 use super::{android_init_pid, peer_credentials};
 use crate::CellSpec;
+use droidloom_denial_ipc::identity::{AndroidIds, aid};
 
 const FPRINTD: &str = "net.reactivated.Fprint";
 /// The authentication service's socket in the cell, root's alone.
@@ -125,10 +126,11 @@ fn connect(spec: &CellSpec) -> Option<UnixStream> {
     let init = android_init_pid(spec).ok().flatten()?;
     let path = format!("/proc/{init}/root/{SERVICE}");
     let metadata = fs::symlink_metadata(&path).ok()?;
-    if !metadata.file_type().is_socket() || metadata.uid() != 0 || metadata.mode() & 0o077 != 0 {
+    let root = AndroidIds::of_cell().host(aid::ROOT);
+    if !metadata.file_type().is_socket() || metadata.uid() != root || metadata.mode() & 0o077 != 0 {
         eprintln!("fprintd relay: {SERVICE} has unsafe ownership or mode");
         return None;
     }
     let stream = UnixStream::connect(&path).ok()?;
-    (peer_credentials(&stream).ok()?.uid == 0).then_some(stream)
+    (peer_credentials(&stream).ok()?.uid == root).then_some(stream)
 }

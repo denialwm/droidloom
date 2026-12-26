@@ -24,9 +24,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -73,6 +72,7 @@ use droidloom_authentication::{
     PASSWORD, SALT_LEN, TIMED_LOCKOUT_MS, Token, authenticator_id, authenticator_id_input,
     same_mac, shared_secret_context,
 };
+use droidloom_denial_ipc::identity::{is_host_root, peer_credentials};
 use droidloom_denial_ipc::SeqPacket;
 use droidloom_device_protocol::{MAX_RECORD, Message, Scan};
 use kmr_common::crypto::{self, Ckdf, Hmac, Rng};
@@ -1043,26 +1043,6 @@ impl ISession for Session {
     }
 }
 
-fn peer_uid(stream: &UnixStream) -> Option<u32> {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: u32::MAX,
-        gid: u32::MAX,
-    };
-    let mut length = libc::socklen_t::try_from(size_of::<libc::ucred>()).ok()?;
-    // SAFETY: `credentials` and `length` are valid storage for SO_PEERCRED.
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut credentials).cast(),
-            &raw mut length,
-        )
-    };
-    (result == 0).then_some(credentials.uid)
-}
-
 /// Takes fprintd's results from the supervisor, the only source of a match:
 /// the broker and Denial run the reader, but cannot make one up.
 fn serve_fprintd(authentication: Arc<Authentication>) -> io::Result<()> {
@@ -1073,7 +1053,7 @@ fn serve_fprintd(authentication: Arc<Authentication>) -> io::Result<()> {
         .name("fprintd".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                if peer_uid(&stream) != Some(0) {
+                if !peer_credentials(&stream).is_ok_and(|peer| is_host_root(peer.uid)) {
                     continue;
                 }
                 let authentication = Arc::clone(&authentication);

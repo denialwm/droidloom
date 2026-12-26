@@ -2,7 +2,7 @@
 //!
 //! When the host exposes `/run/keymint/worker.sock` (root-only `0600`), the
 //! supervisor binds a cell-private relay socket at `<runtime_dir>.keymint.sock`
-//! owned by KeyMint's UID (`nobody`, 9999) with mode `0600`, which
+//! owned by KeyMint's user (Android's `nobody`) with mode `0600`, which
 //! `development.rs` bind-mounts at `/dev/socket/droidloom/keymint` before
 //! Android init starts. Each accepted connection forwards length-prefixed
 //! `kmr-wire` CBOR frames to `/run/keymint/worker.sock` so `/dev/tee0` stays
@@ -16,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use async_io::Async;
+use droidloom_denial_ipc::identity::{AndroidIds, aid};
 use futures_lite::future;
 
 use super::host_lock::{self, Watch};
@@ -23,8 +24,6 @@ use crate::CellSpec;
 
 /// Host-side KeyMint proxy socket (root:root, 0600).
 const HOST_SOCKET: &str = "/run/keymint/worker.sock";
-/// KeyMint HAL's user inside Android (`nobody`).
-const KEYMINT_UID: u32 = 9999;
 
 /// Per-cell relay socket placed beside `spec.runtime_dir` so `start_development_cell`
 /// still sees a fresh `spec.runtime_dir` path.
@@ -177,7 +176,7 @@ pub(super) fn start(spec: &CellSpec) -> Option<Watch> {
     start_with_paths(
         cell_socket_path(spec),
         PathBuf::from(HOST_SOCKET),
-        Some(KEYMINT_UID),
+        Some(AndroidIds::of_cell().host(aid::NOBODY)),
     )
 }
 

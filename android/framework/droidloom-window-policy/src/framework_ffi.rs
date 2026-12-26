@@ -1,5 +1,6 @@
 //! Owned, root-authenticated framework RPC, coalesced catalog events and the
 //! credential prompts the host shows for the framework.
+use droidloom_denial_ipc::identity::{is_host_root, peer_credentials};
 use droidloom_task_control::framework as wire;
 use std::{
     collections::VecDeque,
@@ -58,37 +59,24 @@ fn bind(path: &Path) -> io::Result<Listener> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }
-fn allowed(stream: &UnixStream, expected: u32) -> bool {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: u32::MAX,
-        gid: u32::MAX,
-    };
-    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
-    (unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut credentials).cast(),
-            &raw mut length,
-        ) == 0
-    }) && length as usize == size_of::<libc::ucred>()
-        && credentials.uid == expected
+/// Which peers the framework's sockets serve, by user.
+type Allowed = fn(u32) -> bool;
+fn allowed(stream: &UnixStream, serves: Allowed) -> bool {
+    peer_credentials(stream).is_ok_and(|peer| serves(peer.uid))
 }
 struct Receiver {
     listener: Listener,
     pending: Option<(UnixStream, u16)>,
 }
 impl Receiver {
-    fn next(&mut self, uid: u32) -> io::Result<(u16, Vec<u8>)> {
+    fn next(&mut self, serves: Allowed) -> io::Result<(u16, Vec<u8>)> {
         self.pending = None;
         loop {
             let (mut stream, _) = match self.listener.socket.accept() {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 result => result?,
             };
-            if !allowed(&stream, uid) {
+            if !allowed(&stream, serves) {
                 continue;
             }
             stream.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -175,7 +163,7 @@ fn drain(wake: &OwnedFd) {
 }
 static STATE: OnceLock<State> = OnceLock::new();
 
-fn start(root: &Path, uid: u32) -> io::Result<State> {
+fn start(root: &Path, serves: Allowed) -> io::Result<State> {
     let listener = bind(&root.join("control"))?;
     let watched = bind(&root.join("catalog-events"))?;
     watched.socket.set_nonblocking(true)?;
@@ -203,16 +191,16 @@ fn start(root: &Path, uid: u32) -> io::Result<State> {
     state.workers.push(
         std::thread::Builder::new()
             .name("DroidloomCatalog".into())
-            .spawn(move || watch(watched, events, uid))?,
+            .spawn(move || watch(watched, events, serves))?,
     );
     state.workers.push(
         std::thread::Builder::new()
             .name("DroidloomPrompts".into())
-            .spawn(move || serve_prompts(asked, prompts, uid))?,
+            .spawn(move || serve_prompts(asked, prompts, serves))?,
     );
     Ok(state)
 }
-fn watch(listener: Listener, events: Arc<Events>, uid: u32) {
+fn watch(listener: Listener, events: Arc<Events>, serves: Allowed) {
     let mut peer: Option<UnixStream> = None;
     loop {
         let mut descriptors = [
@@ -252,7 +240,7 @@ fn watch(listener: Listener, events: Arc<Events>, uid: u32) {
         }
         if descriptors[0].revents & libc::POLLIN != 0 {
             while let Ok((stream, _)) = listener.socket.accept() {
-                if allowed(&stream, uid) {
+                if allowed(&stream, serves) {
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                     peer = Some(stream);
                     changed = true;
@@ -277,7 +265,7 @@ fn send_prompt(stream: &mut UnixStream, record: &[u8]) -> bool {
         .and_then(|()| stream.write_all(record))
         .is_ok()
 }
-fn serve_prompts(listener: Listener, prompts: Arc<Prompts>, uid: u32) {
+fn serve_prompts(listener: Listener, prompts: Arc<Prompts>, serves: Allowed) {
     let mut peer: Option<UnixStream> = None;
     loop {
         let mut descriptors = [
@@ -325,7 +313,7 @@ fn serve_prompts(listener: Listener, prompts: Arc<Prompts>, uid: u32) {
         }
         if descriptors[0].revents & libc::POLLIN != 0 {
             while let Ok((mut stream, _)) = listener.socket.accept() {
-                if allowed(&stream, uid)
+                if allowed(&stream, serves)
                     && stream
                         .set_write_timeout(Some(Duration::from_secs(2)))
                         .is_ok()
@@ -384,7 +372,7 @@ pub extern "C" fn droidloom_framework_start() -> bool {
     if STATE.get().is_some() {
         return true;
     }
-    match start(Path::new("/dev/socket/droidloom-framework"), 0) {
+    match start(Path::new("/dev/socket/droidloom-framework"), is_host_root) {
         Ok(state) => STATE.set(state).is_ok(),
         Err(error) => {
             eprintln!("Droidloom framework startup: {error}");
@@ -435,7 +423,7 @@ pub unsafe extern "C" fn droidloom_framework_next(buffer: *mut u8, capacity: usi
         .receiver
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Ok((opcode, request)) = receiver.next(0) else {
+    let Ok((opcode, request)) = receiver.next(is_host_root) else {
         return -1;
     };
     unsafe {
@@ -472,18 +460,25 @@ pub unsafe extern "C" fn droidloom_framework_reply(
 mod tests {
     use super::*;
     use std::io::Read;
+    fn own(uid: u32) -> bool {
+        uid == unsafe { libc::geteuid() }
+    }
+    fn nobody(_uid: u32) -> bool {
+        false
+    }
+
     #[test]
     fn rpc_drops_bad_frames_and_replies_once_to_each_authenticated_request() {
         let dir = tempfile::tempdir().unwrap();
-        let state = start(dir.path(), unsafe { libc::geteuid() }).unwrap();
+        let state = start(dir.path(), own).unwrap();
         assert!(bind(&dir.path().join("control")).is_err());
         let worker = std::thread::spawn(move || {
             let mut receiver = state.receiver.lock().unwrap();
-            let request = receiver.next(unsafe { libc::geteuid() }).unwrap();
+            let request = receiver.next(own).unwrap();
             assert_eq!(request, (wire::LAUNCH, b"{\"user\":0}".to_vec()));
             assert!(receiver.reply(b"invalid launch", false));
             assert!(!receiver.reply(b"duplicate", true));
-            let request = receiver.next(unsafe { libc::geteuid() }).unwrap();
+            let request = receiver.next(own).unwrap();
             assert_eq!(request.0, wire::CATALOG);
             assert!(receiver.reply(b"[]", true));
         });
@@ -524,7 +519,7 @@ mod tests {
     #[test]
     fn wrong_peer_identity_cannot_submit_requests_or_watch_catalog() {
         let dir = tempfile::tempdir().unwrap();
-        let state = start(dir.path(), u32::MAX).unwrap();
+        let state = start(dir.path(), nobody).unwrap();
         let mut stream = UnixStream::connect(dir.path().join("catalog-events")).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -534,7 +529,7 @@ mod tests {
         receiver.listener.socket.set_nonblocking(true).unwrap();
         let mut stream = UnixStream::connect(dir.path().join("control")).unwrap();
         assert_eq!(
-            receiver.next(u32::MAX).unwrap_err().kind(),
+            receiver.next(nobody).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
         assert!(receiver.pending.is_none());
@@ -549,7 +544,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("missing", &path).unwrap();
         assert!(bind(&path).is_err());
-        let state = start(dir.path(), unsafe { libc::geteuid() }).unwrap();
+        let state = start(dir.path(), own).unwrap();
         let mut first = UnixStream::connect(dir.path().join("catalog-events")).unwrap();
         first
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -571,8 +566,8 @@ mod tests {
         }
         second.read_exact(&mut generation).unwrap();
         assert_eq!(u64::from_be_bytes(generation), 7);
-        assert!(allowed(&second, unsafe { libc::geteuid() }));
-        assert!(!allowed(&second, u32::MAX));
+        assert!(allowed(&second, own));
+        assert!(!allowed(&second, nobody));
     }
     fn prompt(stream: &mut UnixStream) -> Vec<u8> {
         let mut length = [0; 4];
@@ -584,7 +579,7 @@ mod tests {
     #[test]
     fn credential_prompts_reach_root_once_and_replay_while_open() {
         let dir = tempfile::tempdir().unwrap();
-        let state = start(dir.path(), unsafe { libc::geteuid() }).unwrap();
+        let state = start(dir.path(), own).unwrap();
         assert!(state.prompts.ask(7, b"{\"ask\":7}".to_vec()));
         assert!(
             !state.prompts.ask(7, b"{\"ask\":7}".to_vec()),
@@ -614,7 +609,7 @@ mod tests {
         drop(second);
         drop(state);
         let other = tempfile::tempdir().unwrap();
-        let _state = start(other.path(), u32::MAX).unwrap();
+        let _state = start(other.path(), nobody).unwrap();
         let mut stranger = UnixStream::connect(other.path().join("credential-events")).unwrap();
         stranger
             .set_read_timeout(Some(Duration::from_secs(2)))

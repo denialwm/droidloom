@@ -86,8 +86,9 @@ and `droidloomd` remain trusted computing base.
   batches, and reject foreign package/component/user identities before side
   effects. Delegate catalog event descriptors only to the authorized cell owner;
   unexpected client writes end the subscription. No general Binder or command
-  execution endpoint is exposed. Current UID 0/1000 checks require supervisor
-  mapping when production subordinate IDs are enabled.
+  execution endpoint is exposed. Both ends take the other's user from
+  `droidloom_denial_ipc::identity`, which knows how the cell's users are numbered
+  on the host.
 - Notifications: require a complete initial snapshot before deltas; bound the
   active set and match removal/action versions so stale records cannot affect a
   newer notification. PendingIntents remain inside Android.
@@ -98,8 +99,7 @@ and `droidloomd` remain trusted computing base.
   graph metadata outside cell-writable memory. Capture descriptors are read-only
   and the host retains inode ownership. Broker restart ends capture and invalidates
   the generation; previously delivered samples cannot be revoked. Host policy
-  currently grants the cell, not an individual Android app. The preview's UID
-  1041 check needs supervisor mapping before production subordinate IDs.
+  currently grants the cell, not an individual Android app.
 - Image activation: validate schema/ABI and artifact hashes before an atomic
   version switch. Never execute hooks from an untrusted image.
 - Network: host policy owns NAT/routing. Prevent spoofing outside the assigned

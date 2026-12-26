@@ -7,14 +7,16 @@ pub(super) fn connect(init: u32, endpoint: &str) -> Result<UnixStream, ControlEr
     let path = format!("/proc/{init}/root/dev/socket/droidloom-framework/{endpoint}");
     let metadata =
         fs::symlink_metadata(&path).map_err(|e| io_error("inspect framework endpoint", e))?;
-    if !metadata.file_type().is_socket() || metadata.uid() != 1000 || metadata.mode() & 0o077 != 0 {
+    let system = AndroidIds::of_cell().host(aid::SYSTEM);
+    if !metadata.file_type().is_socket() || metadata.uid() != system || metadata.mode() & 0o077 != 0
+    {
         return Err(ControlError::Invalid(
             "framework endpoint has unsafe ownership or mode".into(),
         ));
     }
     let stream =
         UnixStream::connect(&path).map_err(|e| io_error("connect framework endpoint", e))?;
-    if peer_uid(&stream)? != 1000 {
+    if peer_uid(&stream)? != system {
         return Err(ControlError::Invalid(
             "framework peer is not system UID".into(),
         ));
@@ -219,7 +221,7 @@ pub fn subscribe_applications(socket: &Path) -> Result<UnixStream, ControlError>
         return Err(ControlError::Invalid(response.message));
     }
     let stream = UnixStream::from(OwnedFd::from(descriptor.unwrap()));
-    if peer_uid(&stream)? != 1000 {
+    if peer_uid(&stream)? != AndroidIds::of_cell().host(aid::SYSTEM) {
         return Err(ControlError::Invalid(
             "catalog descriptor peer is not framework".into(),
         ));

@@ -1,6 +1,7 @@
 //! Android notifications on the desktop session bus. No work runs on the render loop.
 use crate::activation::HostGrants;
 use async_io::Async;
+use droidloom_denial_ipc::identity::{self, AndroidIds, aid};
 use futures_lite::{
     StreamExt, future,
     io::{AsyncReadExt, AsyncWriteExt},
@@ -10,7 +11,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
     os::{
-        fd::AsRawFd,
         unix::{
             fs::{FileTypeExt, PermissionsExt},
             net::{UnixListener, UnixStream},
@@ -527,7 +527,8 @@ async fn run(
         .method_timeout(Duration::from_secs(3))
         .build()
         .await?;
-    serve(listener, state_path, conn, 1000, grants).await
+    let framework = AndroidIds::of_cell().host(aid::SYSTEM);
+    serve(listener, state_path, conn, framework, grants).await
 }
 async fn serve(
     listener: &Async<UnixListener>,
@@ -742,26 +743,7 @@ async fn serve(
     }
 }
 pub(crate) fn authenticated_peer(s: &UnixStream, expected_uid: u32) -> io::Result<bool> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: !0,
-        gid: !0,
-    };
-    let mut length = std::mem::size_of_val(&cred) as libc::socklen_t;
-    // SAFETY: live socket and writable ucred buffer of the supplied size.
-    if unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &raw mut length,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(cred.uid == expected_uid)
+    Ok(identity::peer_credentials(s)?.uid == expected_uid)
 }
 
 #[cfg(test)]

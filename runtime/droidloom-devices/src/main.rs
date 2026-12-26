@@ -34,6 +34,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use clap::Parser;
+use droidloom_denial_ipc::identity::{AndroidIds, aid, check_visible};
 use droidloom_denial_ipc::{IpcError, SeqPacket, SeqPacketListener};
 use droidloom_device_protocol::{Camera, Facing, MAX_RECORD, Message, Step};
 use zbus::blocking::Connection;
@@ -76,23 +77,23 @@ struct Arguments {
     /// Brightness socket, when not started by its socket unit.
     #[arg(long)]
     brightness_socket: Option<PathBuf>,
-    /// Host-mapped UID of Android's vibrator service (system).
-    #[arg(long, default_value_t = 1000)]
+    /// Host UID of Android's vibrator service (system).
+    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::SYSTEM))]
     haptics_uid: u32,
-    /// Host-mapped UID of Android's camera provider (cameraserver).
-    #[arg(long, default_value_t = 1047)]
+    /// Host UID of Android's camera provider (cameraserver).
+    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::CAMERASERVER))]
     camera_uid: u32,
-    /// Host-mapped UID of Droidloom's authentication service (root).
-    #[arg(long, default_value_t = 0)]
+    /// Host UID of Droidloom's authentication service (Android's root).
+    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::ROOT))]
     fingerprint_uid: u32,
-    /// UID of Droidloom's supervisor (root).
+    /// UID of Droidloom's supervisor, the host's root.
     #[arg(long, default_value_t = 0)]
     credential_uid: u32,
-    /// Host-mapped UID of Android's GNSS service (gps).
-    #[arg(long, default_value_t = 1021)]
+    /// Host UID of Android's GNSS service (gps).
+    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::GPS))]
     location_uid: u32,
-    /// Host-mapped UID of system_server, which hands SystemUI the brightness socket.
-    #[arg(long, default_value_t = 1000)]
+    /// Host UID of system_server, which hands SystemUI the brightness socket.
+    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::SYSTEM))]
     brightness_uid: u32,
 }
 
@@ -487,41 +488,19 @@ fn listeners(arguments: &Arguments) -> io::Result<Vec<(Endpoint, SeqPacketListen
     Ok(listeners)
 }
 
-fn check_peer_uid_mapping(mapping: &str, peer_uid: u32) -> io::Result<()> {
-    for line in mapping.lines() {
-        let fields = line
-            .split_whitespace()
-            .map(str::parse::<u32>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| io::Error::other("invalid broker UID mapping"))?;
-        if fields.len() != 3 {
-            return Err(io::Error::other("invalid broker UID mapping"));
-        }
-        if peer_uid
-            .checked_sub(fields[0])
-            .is_some_and(|offset| offset < fields[2])
-        {
-            return Ok(());
-        }
-    }
-    Err(io::Error::other(format!(
-        "Android peer UID {peer_uid} is not mapped in the device broker's user namespace; \
-         remove filesystem/user namespacing from its user service"
-    )))
-}
-
 fn run(arguments: &Arguments) -> io::Result<()> {
     // SAFETY: credential query has no side effects.
     if unsafe { libc::geteuid() } == 0 {
         return Err(io::Error::other("devices must run as the host user"));
     }
-    let mapping = std::fs::read_to_string("/proc/self/uid_map")?;
-    check_peer_uid_mapping(&mapping, arguments.haptics_uid)?;
-    check_peer_uid_mapping(&mapping, arguments.camera_uid)?;
-    check_peer_uid_mapping(&mapping, arguments.fingerprint_uid)?;
-    check_peer_uid_mapping(&mapping, arguments.credential_uid)?;
-    check_peer_uid_mapping(&mapping, arguments.location_uid)?;
-    check_peer_uid_mapping(&mapping, arguments.brightness_uid)?;
+    check_visible(&[
+        arguments.haptics_uid,
+        arguments.camera_uid,
+        arguments.fingerprint_uid,
+        arguments.credential_uid,
+        arguments.location_uid,
+        arguments.brightness_uid,
+    ])?;
     let listeners = listeners(arguments)?;
     if listeners.is_empty() {
         return Err(io::Error::other("no device socket to serve"));

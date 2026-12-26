@@ -18,6 +18,13 @@ subordinate host range of at least 100,000 IDs. Android root is therefore an
 unprivileged subordinate host ID, never host root or the interactive host UID.
 Ranges must not overlap another allocation or cell.
 
+Host programs already take every number of an Android user from one table,
+`AndroidIds::of_cell` in `graphics/droidloom-denial-ipc/src/identity.rs`: peer
+checks, socket owners and files given to Android. In the preview its numbers are
+Android's own. A mapped cell sees every user of the host as the unmapped one, so
+Android's services recognize `droidloomd` with `identity::is_host_root`, which
+reads the cell's own `/proc/self/uid_map`.
+
 ## Namespaces
 
 The cell receives new user, PID, mount, IPC, UTS, network, and cgroup
@@ -431,7 +438,7 @@ unlock or a fingerprint match stays with root:
 
 When the host exposes `/run/keymint/worker.sock` (`root:root`, `0600`), the
 supervisor creates a per-cell relay socket at `<runtime_dir>.keymint.sock`
-owned by KeyMint's UID (`nobody`, 9999) with mode `0600` and bind-mounts it at
+owned by KeyMint's user (Android's `nobody`, 9999) with mode `0600` and bind-mounts it at
 `/dev/socket/droidloom/keymint` before Android init starts. Each accepted
 connection relays `u32` little-endian length-prefixed `kmr-wire` CBOR frames up
 to `32768` bytes to `/run/keymint/worker.sock`. Idle connections wait between
@@ -451,8 +458,7 @@ is absent, all KeyMint HALs use the local TA.
 The user `droidloom-audio.socket` unit owns `%t/droidloom/audio.sock` under a
 mode-0700 runtime directory. The supervisor may bind only that socket inode at
 `/dev/socket/droidloom/audio`. The broker runs as the host user, independently
-of rendering; it authenticates audioserver's kernel-mapped UID (1041 in the
-preview). A broker restart preserves the listener inode and replaces all stream
+of rendering; it authenticates Android's audioserver (1041). A broker restart preserves the listener inode and replaces all stream
 generations. Stopping Droidloom stops the broker and listener through `PartOf`.
 
 Each connection negotiates PCM16 little-endian, 48 kHz, one or two channels,
@@ -471,8 +477,7 @@ Dedicated memfds have immutable sizes; capture gets read-only descriptors.
 Neither ALSA devices nor the unrestricted PipeWire socket/session bus enters
 Android. Missing endpoint or denied capture uses timed silence; failure of an
 already live transport is reported to Android rather than fabricating progress.
-Production mapped identity, route/capability notifications and per-app host
-attribution remain unfinished. See [audio implementation](../audio-integration-proposal.md)
+Route/capability notifications and per-app host attribution remain unfinished. See [audio implementation](../audio-integration-proposal.md)
 and [threat model v2](../threat-model-v2.md).
 
 ## Network
@@ -603,8 +608,8 @@ Client disconnection does not tear down Android. A timed-out client's operation
 may still complete, so its error advises checking the result before retrying.
 
 The lifecycle daemon connects directly through the owned Android init's root
-to private system-owned framework sockets and authenticates UID 1000. The
-framework accepts root peers only. RPC uses a 12-byte DLFC/ABI/opcode/length
+to private system-owned framework sockets and authenticates Android's system
+user. The framework accepts the host's root only. RPC uses a 12-byte DLFC/ABI/opcode/length
 header, with 16 KiB requests and 8 MiB replies. Catalog event descriptors carry
 big-endian u64 generations; connection always emits an initial generation.
 Only the authorized cell owner receives a descriptor. Healthy subscriptions

@@ -34,9 +34,8 @@ credit during port reconfiguration, monotonic progress and node cleanup.
 The separate `droidloom-audio.socket` user unit owns
 `%t/droidloom/audio.sock`; the supervisor projects its inode at
 `/dev/socket/droidloom/audio`. Socket activation preserves this inode across
-broker restarts. New connections receive fresh generations. The current preview
-authenticates Android audioserver's host UID 1041; production subordinate UID
-mapping will need the supervisor to provide the mapped identity.
+broker restarts. New connections receive fresh generations. The broker
+authenticates Android's audioserver (1041) by its number on the host.
 
 The broker must retain a user namespace in which the HAL's UID is visible.
 Filesystem namespacing options in a systemd user service implicitly create a

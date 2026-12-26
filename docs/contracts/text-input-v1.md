@@ -31,7 +31,7 @@ A show request for an editor without a task cannot reach the host and is logged.
 The IME authenticates system_server's setup socket, and system_server checks the
 IME's installed PackageManager UID before delegating a connected host descriptor.
 Bounded JSON records then travel directly between the IME and presenter.
-The host accepts Android system UID 1000 peers. The host socket's parent is 0700;
+The host accepts peers of Android's system user (1000). The host socket's parent is 0700;
 the supervisor exposes it only below a system-owned 0700 guest directory, allowing
 host owners other than UID 1000 without granting ordinary Android apps path access.
 Neither connection logs editor contents. Editor state contains only session,

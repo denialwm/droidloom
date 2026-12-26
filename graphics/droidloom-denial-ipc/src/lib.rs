@@ -8,7 +8,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::mem::{self, MaybeUninit};
+use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -21,16 +21,9 @@ use droidloom_denial_protocol::{
 };
 use thiserror::Error;
 
-/// Credentials authenticated by the kernel for a connected local peer.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PeerCredentials {
-    /// Peer process ID at connection time.
-    pub pid: u32,
-    /// Effective peer user ID.
-    pub uid: u32,
-    /// Effective peer group ID.
-    pub gid: u32,
-}
+pub mod identity;
+
+pub use identity::PeerCredentials;
 
 /// One descriptor paired with the role validated from its packet.
 #[derive(Debug)]
@@ -505,33 +498,7 @@ impl SeqPacket {
     ///
     /// Propagates `SO_PEERCRED` failure or a malformed kernel response.
     pub fn peer_credentials(&self) -> Result<PeerCredentials, IpcError> {
-        let mut credentials = MaybeUninit::<libc::ucred>::uninit();
-        let mut length = libc::socklen_t::try_from(mem::size_of::<libc::ucred>())
-            .map_err(|_| IpcError::InvalidAncillary)?;
-        // SAFETY: the kernel writes at most the advertised `ucred` size into
-        // valid uninitialized storage, and the descriptor stays live.
-        let result = unsafe {
-            libc::getsockopt(
-                self.fd.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                credentials.as_mut_ptr().cast(),
-                &raw mut length,
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        if usize::try_from(length).ok() != Some(mem::size_of::<libc::ucred>()) {
-            return Err(IpcError::InvalidAncillary);
-        }
-        // SAFETY: successful `getsockopt` initialized the complete `ucred`.
-        let credentials = unsafe { credentials.assume_init() };
-        Ok(PeerCredentials {
-            pid: u32::try_from(credentials.pid).map_err(|_| IpcError::InvalidAncillary)?,
-            uid: credentials.uid,
-            gid: credentials.gid,
-        })
+        Ok(identity::peer_credentials(self)?)
     }
 
     /// Send exactly one record with up to four attached descriptors.

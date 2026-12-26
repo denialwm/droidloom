@@ -4,6 +4,7 @@ mod wire;
 use backend::{Backend, Offer, Source};
 const BUILD_COMPATIBILITY: &str = "DROIDLOOM_CLIPBOARD_ABI=1;";
 use crate::App;
+use droidloom_denial_ipc::identity::{aid, is_android};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -345,7 +346,7 @@ impl Clipboard {
         }
         self.ready = false;
         while let Ok((socket, _)) = self.listener.accept() {
-            if !framework_peer(&socket).unwrap_or(false) {
+            if !is_android(&socket, aid::SYSTEM).unwrap_or(false) {
                 continue;
             }
             self.peer = None;
@@ -506,28 +507,6 @@ fn pipe() -> io::Result<(File, File)> {
     use std::os::fd::FromRawFd;
     // SAFETY: successful pipe2 produced two fresh descriptors.
     Ok(unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) })
-}
-fn framework_peer(s: &UnixStream) -> io::Result<bool> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: !0,
-        gid: !0,
-    };
-    let mut size = std::mem::size_of_val(&cred) as libc::socklen_t;
-    // SAFETY: valid socket, writable credential storage, and matching length.
-    if unsafe {
-        libc::getsockopt(
-            s.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&raw mut cred).cast(),
-            &raw mut size,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(cred.uid == 1000)
 }
 /// Drains every pipe at once: a source writes the types in its own order and
 /// blocks on a full pipe, so reading one type to its end before the next

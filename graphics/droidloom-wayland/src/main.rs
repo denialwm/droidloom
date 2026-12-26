@@ -56,6 +56,7 @@ use droidloom_denial_endpoint::{
     ExpectedPeer,
 };
 use droidloom_denial_ipc::IpcError;
+use droidloom_denial_ipc::identity::{AndroidIds, aid};
 use droidloom_denial_protocol::{
     AcceptedWireFrame, BufferId, BufferMetadata, FormatModifier, FrameId, InputEvent, KeyAction,
     PlaneMetadata, TaskObjectId, TouchAction, Transform, Visibility, presentation_flag,
@@ -4421,10 +4422,12 @@ fn run() -> Result<(), PresenterError> {
         .open(&render_node)?;
     let gbm = GbmDevice::new(render_file.try_clone()?)?;
     let syncobj = SyncobjDevice::from_file(render_file);
+    let composer = AndroidIds::of_cell().host(aid::SYSTEM);
     let expected_peer = ExpectedPeer {
-        pid: parse_env_u32("DROIDLOOM_HOST_PEER_PID", 0)?,
-        uid: parse_env_u32("DROIDLOOM_HOST_PEER_UID", identity.uid())?,
-        gid: parse_env_u32("DROIDLOOM_HOST_PEER_GID", identity.gid())?,
+        // Composer has another process ID after each start.
+        pid: 0,
+        uid: composer,
+        gid: composer,
     };
     let listener = DenialEndpointListener::bind(&socket_path, syncobj.clone(), expected_peer)?;
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o666))?;
@@ -5044,14 +5047,6 @@ fn oriented_output_size(
         _ => (width, height),
     };
     (width <= MAX_BUFFER_DIMENSION && height <= MAX_BUFFER_DIMENSION).then_some((width, height))
-}
-
-fn parse_env_u32(name: &str, default: u32) -> Result<u32, PresenterError> {
-    env::var(name).map_or(Ok(default), |value| {
-        value
-            .parse()
-            .map_err(|_| PresenterError::Configuration("peer identity is not an integer"))
-    })
 }
 
 fn validate_render_node(path: &Path) -> Result<(), PresenterError> {

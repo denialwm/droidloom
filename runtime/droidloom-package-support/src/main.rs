@@ -202,10 +202,7 @@ fn graphics(sys: &Path, choice: &GpuChoice) -> Result<Graphics> {
 }
 /// What the GPU server reads: the forwarded GPU, if any.
 fn environment(graphics: &Graphics) -> String {
-    let mut text = format!(
-        "DROIDLOOM_HOST_PEER_PID=0\nDROIDLOOM_HOST_PEER_UID=1000\nDROIDLOOM_HOST_PEER_GID=1000\nDROIDLOOM_RENDER_NODE={}\n",
-        graphics.render_node
-    );
+    let mut text = format!("DROIDLOOM_RENDER_NODE={}\n", graphics.render_node);
     if let Some(pci) = graphics.forwarded() {
         text.push_str(&format!("DROIDLOOM_GPU={pci}\n"));
     }

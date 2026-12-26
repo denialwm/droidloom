@@ -14,6 +14,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use droidloom_denial_ipc::identity::{aid, is_android};
 use droidloom_denial_ipc::{IpcError, SeqPacket, SeqPacketListener};
 use droidloom_denial_protocol::MAX_PACKET_BYTES;
 use droidloom_surface_bridge::lane;
@@ -998,6 +999,9 @@ impl App {
         let Some(socket) = accepted else {
             return;
         };
+        if !is_android(&socket, aid::SYSTEM).unwrap_or(false) {
+            return;
+        }
         if let Err(error) = socket.set_nonblocking(true) {
             eprintln!("Droidloom widgets set_nonblocking failed: {error}");
             return;

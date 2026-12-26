@@ -12,12 +12,12 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use droidloom_denial_ipc::identity::{AndroidIds, aid};
+
 use crate::CellSpec;
 
 /// Where `KeyMint` and the authentication service read the agreement key.
 const AGREEMENT_KEY: &str = "dev/droidloom-agreement-key";
-/// `KeyMint`'s user in the cell, `nobody`.
-const KEYMINT_UID: u32 = 9999;
 const CREDENTIAL_LENGTH: usize = 32;
 const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
 /// Where releases before this one kept the credential, inside Android's storage.
@@ -170,7 +170,8 @@ pub(crate) fn prepare(spec: &CellSpec, root: &Path) -> io::Result<()> {
         .mode(0o400)
         .open(&key)?;
     file.write_all(&random::<32>()?)?;
-    std::os::unix::fs::fchown(&file, Some(KEYMINT_UID), Some(KEYMINT_UID))?;
+    let keymint = AndroidIds::of_cell().host(aid::NOBODY);
+    std::os::unix::fs::fchown(&file, Some(keymint), Some(keymint))?;
     file.set_permissions(fs::Permissions::from_mode(0o400))?;
     prepare_credential(spec)
 }

@@ -15,14 +15,13 @@ use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use droidloom_denial_ipc::identity::is_host_root;
 use droidloom_denial_ipc::{IpcError, SeqPacket, SeqPacketListener};
 
 /// The `socket` that init creates for the service.
 pub const SOCKET: &str = "droidloom-power";
 /// `PIDFD_THREAD`: the pidfd names one thread, not its process.
 const PIDFD_THREAD: libc::c_int = libc::O_EXCL;
-/// Only host root, droidloomd, may take the floors.
-const AID_ROOT: u32 = 0;
 
 /// Where a floor went.
 pub(crate) enum Asked {
@@ -82,7 +81,11 @@ impl Relay {
                     continue;
                 }
             };
-            if link.peer_credentials().map(|peer| peer.uid).ok() != Some(AID_ROOT) {
+            // Only droidloomd may take the floors.
+            if !link
+                .peer_credentials()
+                .is_ok_and(|peer| is_host_root(peer.uid))
+            {
                 continue;
             }
             let _ = link.set_io_timeout(Duration::from_secs(2));

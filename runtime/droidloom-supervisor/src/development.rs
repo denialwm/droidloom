@@ -21,6 +21,7 @@ use std::process::{Child, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use droidloom_denial_ipc::identity::{AndroidIds, aid};
 use thiserror::Error;
 
 use crate::adb::AdbConnection;
@@ -1940,7 +1941,8 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
     let framework_host = root.join("dev/socket/droidloom-framework-host");
     fs::create_dir_all(&framework_host)
         .map_err(|source| io_error("create framework host channel directory", source))?;
-    set_owner(&framework_host, 1000, 1000)?;
+    let system = AndroidIds::of_cell().host(aid::SYSTEM);
+    set_owner(&framework_host, system, system)?;
     set_mode(&framework_host, 0o700)?;
     let text_socket = spec.denial_socket.with_file_name("text-input.sock");
     if text_socket.exists() {

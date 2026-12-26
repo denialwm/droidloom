@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use droidloom_denial_ipc::identity::{self, AndroidIds, PeerCredentials, aid};
 use droidloom_task_control::framework as framework_wire;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -2084,30 +2085,9 @@ fn peer_uid(stream: &UnixStream) -> Result<u32, ControlError> {
     peer_credentials(stream).map(|credentials| credentials.uid)
 }
 
-fn peer_credentials(stream: &UnixStream) -> Result<libc::ucred, ControlError> {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut length = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>())
-        .expect("ucred size fits socklen_t");
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            std::ptr::from_mut(&mut credentials).cast(),
-            std::ptr::from_mut(&mut length),
-        )
-    };
-    if result != 0 {
-        return Err(io_error(
-            "read lifecycle peer credentials",
-            io::Error::last_os_error(),
-        ));
-    }
-    Ok(credentials)
+fn peer_credentials(stream: &UnixStream) -> Result<PeerCredentials, ControlError> {
+    identity::peer_credentials(stream)
+        .map_err(|source| io_error("read lifecycle peer credentials", source))
 }
 
 fn load_spec(path: &Path) -> Result<CellSpec, ControlError> {

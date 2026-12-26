@@ -14,6 +14,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
 use async_io::Async;
+use droidloom_denial_ipc::identity::{AndroidIds, aid};
 use droidloom_denial_ipc::{IpcError, SeqPacket};
 use futures_lite::future;
 
@@ -24,9 +25,6 @@ use crate::CellSpec;
 
 /// The HAL's socket in the cell, which init creates for Android's system user.
 const SERVICE: &str = "dev/socket/droidloom-power";
-/// Android's system user, the host user with the same number.
-const AID_SYSTEM: u32 = 1000;
-const AID_ROOT: u32 = 0;
 
 pub(super) fn start(spec: &CellSpec) -> Option<Watch> {
     let spec = spec.clone();
@@ -129,8 +127,9 @@ fn connect(spec: &CellSpec) -> Option<Async<SeqPacket>> {
     let init = android_init_pid(spec).ok().flatten()?;
     let path = format!("/proc/{init}/root/{SERVICE}");
     let metadata = fs::symlink_metadata(&path).ok()?;
+    let ids = AndroidIds::of_cell();
     if !metadata.file_type().is_socket()
-        || metadata.uid() != AID_SYSTEM
+        || metadata.uid() != ids.host(aid::SYSTEM)
         || metadata.mode() & 0o077 != 0
     {
         eprintln!("power relay: {SERVICE} has unsafe ownership or mode");
@@ -139,7 +138,8 @@ fn connect(spec: &CellSpec) -> Option<Async<SeqPacket>> {
     let link = SeqPacket::connect(&path).ok()?;
     // The credentials of whoever listens: init, which creates the socket for
     // the service, or the service itself.
-    if !matches!(link.peer_credentials().ok()?.uid, AID_ROOT | AID_SYSTEM) {
+    let peer = ids.android(link.peer_credentials().ok()?.uid);
+    if !matches!(peer, Some(aid::ROOT | aid::SYSTEM)) {
         return None;
     }
     Async::new(link).ok()

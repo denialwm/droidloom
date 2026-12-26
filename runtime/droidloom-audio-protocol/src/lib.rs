@@ -5,7 +5,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::NonNull;
 
-pub use droidloom_denial_ipc::{IpcError, PeerCredentials, SeqPacket, SeqPacketListener};
+pub use droidloom_denial_ipc::{IpcError, PeerCredentials, SeqPacket, SeqPacketListener, identity};
 
 /// Fixed record size; neither control packets nor ancillary metadata contain PCM.
 pub const RECORD_BYTES: usize = 64;

@@ -13,18 +13,19 @@ use std::ffi::CString;
 use std::fs;
 use std::future::Future;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use async_io::{Async, Timer};
+use droidloom_denial_ipc::identity::{self, AndroidIds, aid};
 use futures_lite::{StreamExt, future};
 use zbus::zvariant::OwnedObjectPath;
 use zbus::{Connection, Proxy};
 
-use super::{android_init_pid, framework_control, framework_wire, peer_credentials};
+use super::{android_init_pid, framework_control, framework_wire};
 use crate::CellSpec;
 
 const LOGIN1: &str = "org.freedesktop.login1";
@@ -382,13 +383,13 @@ fn give_credential(spec: &CellSpec) -> Result<(u32, u64), String> {
 }
 
 /// The credential goes to `system_server` alone: a process of Android's system
-/// user forked by the cell's zygote, which runs as root. Android's system user
-/// is the host user and could listen on the framework's socket itself, but
-/// zygote's children are closed to it.
-pub(super) fn system_server(stream: &UnixStream) -> Result<(), String> {
-    let peer = peer_credentials(stream).map_err(|error| error.to_string())?;
+/// user forked by the cell's zygote, which runs as root. While Android's users
+/// have the host's numbers, its system user is the host user, who could listen
+/// on the framework's socket itself, but zygote's children are closed to it.
+pub(super) fn system_server(socket: &impl AsFd) -> Result<(), String> {
+    let peer = identity::peer_credentials(socket).map_err(|error| error.to_string())?;
     let pid = peer.pid;
-    let field = |pid: i32, name: &str| -> Option<String> {
+    let field = |pid: u32, name: &str| -> Option<String> {
         fs::read_to_string(format!("/proc/{pid}/status"))
             .ok()?
             .lines()
@@ -397,20 +398,19 @@ pub(super) fn system_server(stream: &UnixStream) -> Result<(), String> {
             .map(str::to_owned)
     };
     let name = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    let zygote: i32 = field(pid, "PPid:")
+    let zygote: u32 = field(pid, "PPid:")
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     let zygote_program = fs::read_link(format!("/proc/{zygote}/exe")).unwrap_or_default();
-    let forked_by_zygote = field(zygote, "Uid:").as_deref() == Some("0")
+    let ids = AndroidIds::of_cell();
+    let forked_by_zygote = field(zygote, "Uid:") == Some(ids.host(aid::ROOT).to_string())
         && zygote_program
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("app_process"));
-    if peer.uid == 1000 && name.trim_end() == "system_server" && forked_by_zygote {
+    if peer.uid == ids.host(aid::SYSTEM) && name.trim_end() == "system_server" && forked_by_zygote {
         Ok(())
     } else {
-        Err(format!(
-            "the framework's socket is held by PID {pid}, not system_server"
-        ))
+        Err(format!("the socket's peer is PID {pid}, not system_server"))
     }
 }

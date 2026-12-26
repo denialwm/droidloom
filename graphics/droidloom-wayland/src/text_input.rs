@@ -6,6 +6,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
+use droidloom_denial_ipc::identity::{aid, is_android};
 use serde::{Deserialize, Serialize};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::text_input::zv3::client::{
@@ -220,7 +221,7 @@ impl TextInput {
     pub fn pump(&mut self) -> io::Result<()> {
         match self.listener.accept() {
             Ok((client, _)) => {
-                if !framework_peer(&client)? {
+                if !is_android(&client, aid::SYSTEM)? {
                     return Ok(());
                 }
                 self.disconnect();
@@ -413,30 +414,6 @@ impl Drop for TextInput {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
-}
-
-fn framework_peer(client: &UnixStream) -> io::Result<bool> {
-    let mut credentials = libc::ucred {
-        pid: 0,
-        uid: u32::MAX,
-        gid: u32::MAX,
-    };
-    let mut length = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    // SAFETY: the socket and writable credential/length storage live for the call.
-    let result = unsafe {
-        libc::getsockopt(
-            client.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            std::ptr::from_mut(&mut credentials).cast(),
-            &raw mut length,
-        )
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(credentials.uid == 1000)
 }
 
 fn valid_surrounding(text: &str, cursor: i32, anchor: i32) -> bool {

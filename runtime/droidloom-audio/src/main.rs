@@ -2,6 +2,7 @@
 //! media volume on another ([`droidloom_audio::volume`]).
 use clap::Parser;
 use droidloom_audio::{Options, serve_connection, volume::serve_volume};
+use droidloom_audio_protocol::identity::{AndroidIds, aid, check_visible};
 use droidloom_audio_protocol::{IpcError, SeqPacket, SeqPacketListener};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -19,14 +20,15 @@ struct Arguments {
     /// Delegated socket; parent must be owned by this user and mode 0700.
     #[arg(long)]
     socket: PathBuf,
-    /// Host-mapped Android audioserver UID (preview: 1041).
-    #[arg(long, default_value_t = 1041)]
+    /// Host UID to serve, Android's audioserver by default.
+    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::AUDIOSERVER))]
     peer_uid: u32,
     /// Media volume socket, when not started by its socket unit.
     #[arg(long)]
     volume_socket: Option<PathBuf>,
-    /// Host-mapped UID of system_server, which hands SystemUI the volume socket.
-    #[arg(long, default_value_t = 1000)]
+    /// Host UID to give the media volume, by default Android's system_server,
+    /// which hands SystemUI the socket.
+    #[arg(long, default_value_t = AndroidIds::of_cell().host(aid::SYSTEM))]
     volume_peer_uid: u32,
     /// Keep Android off the host microphone; also DROIDLOOM_AUDIO_CAPTURE=0.
     /// Otherwise Android's own per-app microphone permission decides.
@@ -49,10 +51,7 @@ fn run(arguments: Arguments) -> io::Result<()> {
     if uid == 0 {
         return Err(io::Error::other("audio must run as the host user"));
     }
-    check_peer_uid_mapping(
-        &std::fs::read_to_string("/proc/self/uid_map")?,
-        arguments.peer_uid,
-    )?;
+    check_visible(&[arguments.peer_uid])?;
     let parent = arguments
         .socket
         .parent()
@@ -117,10 +116,7 @@ fn run(arguments: Arguments) -> io::Result<()> {
         std::fs::set_permissions(&arguments.socket, std::fs::Permissions::from_mode(0o666))?;
     }
     if let Some(listener) = volume {
-        check_peer_uid_mapping(
-            &std::fs::read_to_string("/proc/self/uid_map")?,
-            arguments.volume_peer_uid,
-        )?;
+        check_visible(&[arguments.volume_peer_uid])?;
         let (peer_uid, remote) = (arguments.volume_peer_uid, arguments.remote.clone());
         std::thread::Builder::new()
             .name("volume".into())
@@ -213,52 +209,9 @@ fn bound_path(fd: &OwnedFd) -> io::Result<PathBuf> {
     Ok(Path::new(std::ffi::OsStr::from_bytes(&path)).to_path_buf())
 }
 
-fn check_peer_uid_mapping(mapping: &str, peer_uid: u32) -> io::Result<()> {
-    for line in mapping.lines() {
-        let fields = line
-            .split_whitespace()
-            .map(str::parse::<u32>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| io::Error::other("invalid audio broker UID mapping"))?;
-        if fields.len() != 3 {
-            return Err(io::Error::other("invalid audio broker UID mapping"));
-        }
-        if peer_uid
-            .checked_sub(fields[0])
-            .is_some_and(|offset| offset < fields[2])
-        {
-            return Ok(());
-        }
-    }
-    Err(io::Error::other(format!(
-        "Android peer UID {peer_uid} is not mapped in the audio broker's user namespace; \
-         remove filesystem/user namespacing from its user service"
-    )))
-}
-
 fn main() {
     if let Err(error) = run(Arguments::parse()) {
         eprintln!("droidloom-audio: {error}");
         std::process::exit(1);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::check_peer_uid_mapping;
-
-    #[test]
-    fn cross_uid_endpoint_requires_a_visible_peer_uid() {
-        assert!(check_peer_uid_mapping("0 0 4294967295\n", 1041).is_ok());
-        assert!(check_peer_uid_mapping("1000 1000 1\n", 1041).is_err());
-        assert!(check_peer_uid_mapping("1000 1000 1\n1041 1041 1\n", 1041).is_ok());
-        assert!(check_peer_uid_mapping("1041 1041 1\n", 1042).is_err());
-    }
-
-    #[test]
-    fn malformed_uid_mappings_are_rejected() {
-        for mapping in ["", "1000 1000", "0 0 4294967296", "0 0 invalid"] {
-            assert!(check_peer_uid_mapping(mapping, 1041).is_err());
-        }
     }
 }
