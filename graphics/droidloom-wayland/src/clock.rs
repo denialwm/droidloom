@@ -72,7 +72,7 @@ pub(super) struct Audit {
     /// Their cadences in refreshes, the same way.
     lane_cadences: [u64; 6],
     lane_held: u64,
-    /// Lane frames that came with every buffer of their app's with us.
+    /// Lane frames whose app waited for the buffer they are in.
     lane_starved: u64,
     /// Lane frames their cadence would show, held for their fence.
     lane_fence_held: u64,
@@ -258,10 +258,10 @@ impl App {
         }
     }
 
-    /// A lane frame came with every buffer of its app's with us. Audit only.
-    pub(super) fn lane_starved_audit(&mut self) {
+    /// `frames` lane frames waited for a buffer to come back. Audit only.
+    pub(super) fn lane_starved_audit(&mut self, frames: u64) {
         if let Some(audit) = self.clock.audit.as_mut() {
-            audit.lane_starved += 1;
+            audit.lane_starved += frames;
         }
     }
 
