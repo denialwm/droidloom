@@ -988,11 +988,12 @@ const MESA_PATCHES: &[&str] = &[
     "0028-mesa-android-app-shader-cache.patch",
 ];
 // Applied after them and left out of the shader cache identity: they change no
-// shader of an Adreno (Mali models, a register Turnip sets), and games must not
-// compile theirs again for them.
+// shader of an Adreno (Mali models, a register Turnip sets, how much of its
+// pipeline cache HWUI gets), and games must not compile theirs again for them.
 const MESA_PATCHES_OUTSIDE_IDENTITY: &[&str] = &[
     "0042-mesa-panfrost-g78-g710.patch",
     "0048-mesa-freedreno-a740-sp-dbg-eco.patch",
+    "0051-mesa-hwui-pipeline-cache-size.patch",
 ];
 /// `work` holds what every product shares (the source projection journal,
 /// Mesa's source and Python modules, ccache and the host Mesa tools);

@@ -78,6 +78,11 @@ Runtime patches under `android/aosp-patches/`:
   phones' host Mesa (Phonewave recipe `mesa-denial`). No shader depends on it,
   so it stays out of the shader cache identity too. Drop it when the pinned
   Mesa moves to 26.3.1 or later.
+- `0051-mesa-hwui-pipeline-cache-size.patch`: HWUI gets at most 1 MiB of an
+  app's pipeline cache. Its cache file takes less than 2 MiB from one entry,
+  and until it takes the data HWUI asks again after every frame. The disk
+  cache of `0028` holds every compiled shader. It changes none, so it stays
+  out of the shader cache identity.
 
 Validate a new host using real Android allocations, raw DMA-BUF and native
 Android EGL imports, GPU rendering/readback, native fences and synchronized CPU

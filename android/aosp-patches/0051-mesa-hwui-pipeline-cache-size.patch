@@ -1,0 +1,65 @@
+vulkan: HWUI gets a pipeline cache its file can take
+
+Android's HWUI keeps each app's VkPipelineCache data in its shader cache
+file, which takes less than 2 MiB from one entry. Until the file takes the
+data, HWUI asks for it again after every frame. An app that draws many
+effects, such as Telegram, grows past that, and each frame then serialized
+and copied the whole cache twice.
+
+HWUI now gets at most 1 MiB, a part of the cache, and a complete answer. The
+file holds 4 MiB in all, so this leaves room for HWUI's own shaders. The
+compiled shaders that are left out come from Mesa's disk cache in the app's
+cache directory. Other applications get what they ask for, as before.
+
+diff --git a/src/vulkan/runtime/vk_pipeline_cache.c b/src/vulkan/runtime/vk_pipeline_cache.c
+--- a/src/vulkan/runtime/vk_pipeline_cache.c
++++ b/src/vulkan/runtime/vk_pipeline_cache.c
+@@ -726,6 +726,21 @@
+    vk_pipeline_cache_destroy(cache, pAllocator);
+ }
+ 
++/* Android's HWUI keeps an app's pipeline cache in a file that takes 4 MiB in
++ * all and less than 2 MiB from one entry. It asks for the data after every
++ * frame until the file takes it, so a larger cache is copied frame after
++ * frame. HWUI gets the part that fits in 1 MiB, which leaves room for its
++ * shaders; the disk cache in the app's cache directory holds all of them.
++ */
++#define HWUI_PIPELINE_CACHE_SIZE (1024 * 1024)
++
++static bool
++vk_device_is_hwui(const struct vk_device *device)
++{
++   const char *app_name = device->physical->instance->app_info.app_name;
++   return app_name != NULL && strcmp(app_name, "android framework") == 0;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vk_common_GetPipelineCacheData(VkDevice _device,
+                                VkPipelineCache pipelineCache,
+@@ -735,11 +750,14 @@
+    VK_FROM_HANDLE(vk_device, device, _device);
+    VK_FROM_HANDLE(vk_pipeline_cache, cache, pipelineCache);
+ 
++   const bool hwui = vk_device_is_hwui(device);
++   const size_t max_size = hwui ? HWUI_PIPELINE_CACHE_SIZE : SIZE_MAX;
++
+    struct blob blob;
+    if (pData) {
+-      blob_init_fixed(&blob, pData, *pDataSize);
++      blob_init_fixed(&blob, pData, MIN2(*pDataSize, max_size));
+    } else {
+-      blob_init_fixed(&blob, NULL, SIZE_MAX);
++      blob_init_fixed(&blob, NULL, max_size);
+    }
+ 
+    blob_write_bytes(&blob, &cache->header, sizeof(cache->header));
+@@ -806,7 +824,8 @@
+ 
+    blob_finish(&blob);
+ 
+-   return result;
++   /* HWUI drops the data unless the answer is complete. */
++   return hwui ? VK_SUCCESS : result;
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
