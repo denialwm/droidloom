@@ -17,6 +17,8 @@ import com.android.systemui.compat.EmptyKeyguard;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.ArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
 /**
  * Native desktop owns locking. The Android credential Droidloom manages is verified by the
@@ -26,6 +28,12 @@ import java.util.ArrayList;
  */
 public final class KeyguardService extends Service {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    /**
+     * Trust answers only once system_server's main thread is free, and at boot Telecom holds that
+     * thread for a second. The window manager's calls come one at a time: one that waited for
+     * trust would hold back the next, the screen turning on, and Android's start with it.
+     */
+    private static final Executor TRUST = Executors.newSingleThreadExecutor();
     private volatile int userId;
     private LockPatternUtils locks;
     private final ArrayList<IKeyguardStateCallback> callbacks = new ArrayList<>();
@@ -110,8 +118,9 @@ public final class KeyguardService extends Service {
             if (Boolean.valueOf(locked).equals(reported)) return;
             reported = locked;
         }
-        // Trust works out whether the device is locked and tells Keystore.
-        getSystemService(TrustManager.class).reportKeyguardShowingChanged();
+        // The window manager has the state by now. Trust reads it there, works out whether the
+        // device is locked and tells Keystore.
+        TRUST.execute(() -> getSystemService(TrustManager.class).reportKeyguardShowingChanged());
     }
     @Override public IBinder onBind(Intent intent) { return binder; }
     @Override protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
