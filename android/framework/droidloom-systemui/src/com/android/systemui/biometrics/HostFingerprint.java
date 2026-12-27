@@ -3,7 +3,7 @@ package com.android.systemui.biometrics;
 
 import android.hardware.biometrics.BiometricConstants;
 import android.hardware.biometrics.BiometricPrompt;
-import android.hardware.biometrics.IBiometricSysuiReceiver;
+import android.hardware.biometrics.IBiometricSysuiCallback;
 import android.os.RemoteException;
 import android.util.Log;
 
@@ -19,18 +19,18 @@ public final class HostFingerprint {
 
     private static final class Request {
         final long id;
-        final IBiometricSysuiReceiver receiver;
+        final IBiometricSysuiCallback receiver;
         final boolean confirm;
         /** The host also asks for the screen lock, which stays a way through. */
         final boolean credential;
-        Request(long id, IBiometricSysuiReceiver receiver, boolean confirm, boolean credential) {
+        Request(long id, IBiometricSysuiCallback receiver, boolean confirm, boolean credential) {
             this.id = id; this.receiver = receiver; this.confirm = confirm;
             this.credential = credential;
         }
     }
 
     /** The dialog is "in" at once: the sensor starts listening. */
-    public static void show(IBiometricSysuiReceiver receiver, boolean requireConfirmation,
+    public static void show(IBiometricSysuiCallback receiver, boolean requireConfirmation,
             long requestId, boolean credential) {
         Request request = new Request(requestId, receiver, requireConfirmation, credential);
         synchronized (LOCK) { current = request; }

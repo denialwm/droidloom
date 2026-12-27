@@ -14,10 +14,10 @@ and the extension flag are written by hand in the generated files:
 Android's ANGLE source has no Khronos registry to run the generators on.
 
 diff --git a/src/common/entry_points_enum_autogen.cpp b/src/common/entry_points_enum_autogen.cpp
-index 4f876c5..db385e2 100644
+index aa274ae..1911435 100644
 --- a/src/common/entry_points_enum_autogen.cpp
 +++ b/src/common/entry_points_enum_autogen.cpp
-@@ -1868,6 +1868,10 @@ const char *GetEntryPointName(EntryPoint ep)
+@@ -1864,6 +1864,10 @@ const char *GetEntryPointName(EntryPoint ep)
              return "glSignalSemaphoreEXT";
          case EntryPoint::GLStartTilingQCOM:
              return "glStartTilingQCOM";
@@ -29,10 +29,10 @@ index 4f876c5..db385e2 100644
              return "glStencilFunc";
          case EntryPoint::GLStencilFuncSeparate:
 diff --git a/src/common/entry_points_enum_autogen.h b/src/common/entry_points_enum_autogen.h
-index d9cbda0..0beaf3c 100644
+index af08060..ce7e04a 100644
 --- a/src/common/entry_points_enum_autogen.h
 +++ b/src/common/entry_points_enum_autogen.h
-@@ -940,6 +940,8 @@ enum class EntryPoint
+@@ -938,6 +938,8 @@ enum class EntryPoint
      GLShadingRateQCOM,
      GLSignalSemaphoreEXT,
      GLStartTilingQCOM,
@@ -42,10 +42,10 @@ index d9cbda0..0beaf3c 100644
      GLStencilFuncSeparate,
      GLStencilMask,
 diff --git a/src/libANGLE/Caps.h b/src/libANGLE/Caps.h
-index 7bcf391..bc630e7 100644
+index 27df744..02bb4a7 100644
 --- a/src/libANGLE/Caps.h
 +++ b/src/libANGLE/Caps.h
-@@ -245,6 +245,9 @@ struct Caps
+@@ -235,6 +235,9 @@ struct Caps
      GLint maxViewportWidth       = 0;
      GLint maxViewportHeight      = 0;
      GLint maxSampleMaskWords     = 0;
@@ -56,10 +56,10 @@ index 7bcf391..bc630e7 100644
      GLint maxDepthTextureSamples = 0;
      GLint maxIntegerSamples      = 0;
 diff --git a/src/libANGLE/Context.cpp b/src/libANGLE/Context.cpp
-index 5bb6d0f..5c33179 100644
+index 511c080..046df08 100644
 --- a/src/libANGLE/Context.cpp
 +++ b/src/libANGLE/Context.cpp
-@@ -2209,6 +2209,10 @@ void Context::getIntegervImpl(GLenum pname, GLint *params) const
+@@ -2325,6 +2325,10 @@ void Context::getIntegervImpl(GLenum pname, GLint *params) const
          case GL_MAX_SAMPLE_MASK_WORDS:
              *params = mState.getCaps().maxSampleMaskWords;
              break;
@@ -70,7 +70,7 @@ index 5bb6d0f..5c33179 100644
          case GL_MAX_COLOR_TEXTURE_SAMPLES:
              *params = mState.getCaps().maxColorTextureSamples;
              break;
-@@ -9938,6 +9942,25 @@ void Context::endTiling(GLbitfield preserveMask)
+@@ -10135,6 +10139,25 @@ void Context::endTiling(GLbitfield preserveMask)
      getMutablePrivateState()->setTiledRendering(false);
  }
  
@@ -97,10 +97,10 @@ index 5bb6d0f..5c33179 100644
  {
      ANGLE_CONTEXT_TRY(syncDirtyObjects(mTilingDirtyObjects, Command::Other));
 diff --git a/src/libANGLE/Context_gles_ext_autogen.h b/src/libANGLE/Context_gles_ext_autogen.h
-index 0d05aed..bcdb017 100644
+index 9f11356..cb7d152 100644
 --- a/src/libANGLE/Context_gles_ext_autogen.h
 +++ b/src/libANGLE/Context_gles_ext_autogen.h
-@@ -389,6 +389,11 @@
+@@ -373,6 +373,11 @@
      /* GL_QCOM_tiled_rendering */                                                                  \
      void endTiling(GLbitfield preserveMask);                                                       \
      void startTiling(GLuint x, GLuint y, GLuint width, GLuint height, GLbitfield preserveMask);    \
@@ -109,14 +109,14 @@ index 0d05aed..bcdb017 100644
 +                           TextureID outputPacked);                                                \
 +    void texEstimateMotionRegions(TextureID refPacked, TextureID targetPacked,                     \
 +                                  TextureID outputPacked, TextureID maskPacked);                   \
-     /* GL_WEBGL_video_texture */                                                                   \
                                                                                                     \
      /* ANGLE Extensions */                                                                         \
+                                                                                                    \
 diff --git a/src/libANGLE/ErrorStrings.h b/src/libANGLE/ErrorStrings.h
-index 5fc0d6e..9fefa2c 100644
+index e0b7934..5dafb86 100644
 --- a/src/libANGLE/ErrorStrings.h
 +++ b/src/libANGLE/ErrorStrings.h
-@@ -451,6 +451,7 @@ inline constexpr const char *kMismatchedVariableProgram = "Variable is not part
+@@ -459,6 +459,7 @@ inline constexpr const char *kMismatchedVariableProgram = "Variable is not part
  inline constexpr const char *kMissingName = "No name given.";
  inline constexpr const char *kMissingReadAttachment = "Missing read attachment.";
  inline constexpr const char *kMissingTexture = "No Texture is bound to the specified target.";
@@ -125,10 +125,10 @@ index 5fc0d6e..9fefa2c 100644
  inline constexpr const char *kMultisampleArrayExtensionOrES32Required = "GL_OES_texture_storage_multisample_2d_array or GLES 3.2 required.";
  inline constexpr const char *kMultisampleTextureExtensionOrES31Required = "GL_ANGLE_texture_multisample or GLES 3.1 required.";
 diff --git a/src/libANGLE/gles_extensions_autogen.cpp b/src/libANGLE/gles_extensions_autogen.cpp
-index d1df5a8..fad9dbb 100644
+index 436b738..3e5eeca 100644
 --- a/src/libANGLE/gles_extensions_autogen.cpp
 +++ b/src/libANGLE/gles_extensions_autogen.cpp
-@@ -220,6 +220,7 @@ const ExtensionInfoMap &GetExtensionInfoMap()
+@@ -210,6 +210,7 @@ const ExtensionInfoMap &GetExtensionInfoMap()
          map["GL_ARM_texture_unnormalized_coordinates"] = enableableExtension(&Extensions::textureUnnormalizedCoordinatesARM);
          map["GL_ANGLE_texture_usage"] = enableableExtension(&Extensions::textureUsageANGLE);
          map["GL_QCOM_tiled_rendering"] = enableableExtension(&Extensions::tiledRenderingQCOM);
@@ -137,10 +137,10 @@ index d1df5a8..fad9dbb 100644
          map["GL_EXT_unpack_subimage"] = enableableExtension(&Extensions::unpackSubimageEXT);
          map["GL_OES_vertex_array_object"] = enableableExtension(&Extensions::vertexArrayObjectOES);
 diff --git a/src/libANGLE/gles_extensions_autogen.h b/src/libANGLE/gles_extensions_autogen.h
-index b527f5c..dc9658d 100644
+index 7fb06ac..d42f623 100644
 --- a/src/libANGLE/gles_extensions_autogen.h
 +++ b/src/libANGLE/gles_extensions_autogen.h
-@@ -644,6 +644,9 @@ struct Extensions
+@@ -615,6 +615,9 @@ struct Extensions
      // GL_QCOM_tiled_rendering
      bool tiledRenderingQCOM = false;
  
@@ -151,10 +151,10 @@ index b527f5c..dc9658d 100644
      bool translatedShaderSourceANGLE = false;
  
 diff --git a/src/libANGLE/queryutils.cpp b/src/libANGLE/queryutils.cpp
-index 679e716..91a9386 100644
+index 9b05dc7..460b649 100644
 --- a/src/libANGLE/queryutils.cpp
 +++ b/src/libANGLE/queryutils.cpp
-@@ -3616,6 +3616,15 @@ bool GetQueryParameterInfo(const State &glState,
+@@ -3646,6 +3646,15 @@ bool GetQueryParameterInfo(const State &glState,
              *type      = GL_INT;
              *numParams = 1;
              return true;
@@ -171,10 +171,10 @@ index 679e716..91a9386 100644
              if (!extensions.fragmentShadingRateEXT)
              {
 diff --git a/src/libANGLE/renderer/ContextImpl.cpp b/src/libANGLE/renderer/ContextImpl.cpp
-index a50cc11..9e40d8f 100644
+index ec521e0..a2eec0c 100644
 --- a/src/libANGLE/renderer/ContextImpl.cpp
 +++ b/src/libANGLE/renderer/ContextImpl.cpp
-@@ -33,6 +33,16 @@ angle::Result ContextImpl::startTiling(const gl::Context *context,
+@@ -28,6 +28,16 @@ angle::Result ContextImpl::startTiling(const gl::Context *context,
      return angle::Result::Stop;
  }
  
@@ -192,10 +192,10 @@ index a50cc11..9e40d8f 100644
  {
      UNREACHABLE();
 diff --git a/src/libANGLE/renderer/ContextImpl.h b/src/libANGLE/renderer/ContextImpl.h
-index 5b1cf26..98e0995 100644
+index 0ebad53..0b991c5 100644
 --- a/src/libANGLE/renderer/ContextImpl.h
 +++ b/src/libANGLE/renderer/ContextImpl.h
-@@ -210,6 +210,13 @@ class ContextImpl : public GLImplFactory
+@@ -207,6 +207,13 @@ class ContextImpl : public GLImplFactory
                                        GLbitfield preserveMask);
      virtual angle::Result endTiling(const gl::Context *context, GLbitfield preserveMask);
  
@@ -210,10 +210,10 @@ index 5b1cf26..98e0995 100644
      virtual angle::Result syncState(const gl::Context *context,
                                      const gl::state::DirtyBits dirtyBits,
 diff --git a/src/libANGLE/renderer/vulkan/ContextVk.cpp b/src/libANGLE/renderer/vulkan/ContextVk.cpp
-index c6c1eeb..e0cc61a 100644
+index a51214a..1cf8455 100644
 --- a/src/libANGLE/renderer/vulkan/ContextVk.cpp
 +++ b/src/libANGLE/renderer/vulkan/ContextVk.cpp
-@@ -6005,6 +6005,44 @@ angle::Result ContextVk::onMakeCurrent(const gl::Context *context)
+@@ -6078,6 +6078,45 @@ angle::Result ContextVk::onMakeCurrent(const gl::Context *context)
      return angle::Result::Continue;
  }
  
@@ -224,10 +224,12 @@ index c6c1eeb..e0cc61a 100644
 +                                           gl::Texture *mask)
 +{
 +    auto baseLevel = [](gl::Texture *texture) {
-+        return gl::LevelIndex(texture->getTextureState().getEffectiveBaseLevel());
++        const gl::TextureState &state = texture->getTextureState();
++        return state.toOwnerLevel(gl::LevelIndex(state.getEffectiveBaseLevel()));
 +    };
 +    auto ready = [this](gl::Texture *texture) -> angle::Result {
-+        return vk::GetImpl(texture)->ensureImageInitialized(this, ImageMipLevels::EnabledLevels);
++        return vk::GetImpl(texture)->ensureImageAndReadViewsInitialized(
++            this, ImageMipLevels::EnabledLevels);
 +    };
 +
 +    ANGLE_TRY(ready(ref));
@@ -241,10 +243,9 @@ index c6c1eeb..e0cc61a 100644
 +    params.targetLevel = baseLevel(target);
 +    params.output      = &vk::GetImpl(output)->getImage();
 +    params.outputLevel = baseLevel(output);
-+    params.width =
-+        static_cast<uint32_t>(ref->getWidth(gl::TextureTarget::_2D, params.refLevel.get()));
-+    params.height =
-+        static_cast<uint32_t>(ref->getHeight(gl::TextureTarget::_2D, params.refLevel.get()));
++    const GLuint sizeLevel = ref->getTextureState().getEffectiveBaseLevel();
++    params.width  = static_cast<uint32_t>(ref->getWidth(gl::TextureTarget::_2D, sizeLevel));
++    params.height = static_cast<uint32_t>(ref->getHeight(gl::TextureTarget::_2D, sizeLevel));
 +    if (mask != nullptr)
 +    {
 +        ANGLE_TRY(ready(mask));
@@ -259,10 +260,10 @@ index c6c1eeb..e0cc61a 100644
  {
      ANGLE_TRY(flushAndSubmitCommands(nullptr, nullptr, QueueSubmitReason::ContextChange));
 diff --git a/src/libANGLE/renderer/vulkan/ContextVk.h b/src/libANGLE/renderer/vulkan/ContextVk.h
-index cd73e3c..cc942e4 100644
+index 49c2654..bd23cc2 100644
 --- a/src/libANGLE/renderer/vulkan/ContextVk.h
 +++ b/src/libANGLE/renderer/vulkan/ContextVk.h
-@@ -324,6 +324,13 @@ class ContextVk : public ContextImpl, public vk::Context, public MultisampleText
+@@ -340,6 +340,13 @@ class ContextVk : public ContextImpl, public vk::Context, public MultisampleText
      angle::Result onSurfaceUnMakeCurrent(WindowSurfaceVk *surface);
      angle::Result onSurfaceUnMakeCurrent(OffscreenSurfaceVk *surface);
  
@@ -277,10 +278,10 @@ index cd73e3c..cc942e4 100644
      gl::Caps getNativeCaps() const override;
      const gl::TextureCapsMap &getNativeTextureCaps() const override;
 diff --git a/src/libANGLE/renderer/vulkan/UtilsVk.cpp b/src/libANGLE/renderer/vulkan/UtilsVk.cpp
-index c94c3ff..627573f 100644
+index d18adaf..e4c78db 100644
 --- a/src/libANGLE/renderer/vulkan/UtilsVk.cpp
 +++ b/src/libANGLE/renderer/vulkan/UtilsVk.cpp
-@@ -33,6 +33,7 @@ namespace CopyImageToBuffer_comp            = vk::InternalShader::CopyImageToBuf
+@@ -30,6 +30,7 @@ namespace CopyImageToBuffer_comp            = vk::InternalShader::CopyImageToBuf
  namespace BlitResolve_frag                  = vk::InternalShader::BlitResolve_frag;
  namespace Blit3DSrc_frag                    = vk::InternalShader::Blit3DSrc_frag;
  namespace BlitResolveStencilNoExport_comp   = vk::InternalShader::BlitResolveStencilNoExport_comp;
@@ -288,7 +289,7 @@ index c94c3ff..627573f 100644
  namespace ExportStencil_frag                = vk::InternalShader::ExportStencil_frag;
  namespace ConvertIndexIndirectLineLoop_comp = vk::InternalShader::ConvertIndexIndirectLineLoop_comp;
  namespace GenerateMipmap_comp               = vk::InternalShader::GenerateMipmap_comp;
-@@ -72,6 +73,11 @@ constexpr uint32_t kGenerateMipmapSourceBinding      = 1;
+@@ -65,6 +66,11 @@ constexpr uint32_t kGenerateMipmapSourceBinding      = 1;
  
  constexpr uint32_t kGenerateFragmentShadingRateAttachmentBinding = 0;
  
@@ -300,7 +301,7 @@ index c94c3ff..627573f 100644
  bool ValidateFloatOneAsUint()
  {
      union
-@@ -1406,6 +1412,11 @@ void UtilsVk::destroy(ContextVk *contextVk)
+@@ -1553,6 +1559,11 @@ void UtilsVk::destroy(ContextVk *contextVk)
  
      mGenerateFragmentShadingRateAttachment.program.destroy(renderer);
      mGenerateFragmentShadingRateAttachment.pipelines.destroy(contextVk);
@@ -312,7 +313,7 @@ index c94c3ff..627573f 100644
  }
  
  angle::Result UtilsVk::ensureResourcesInitialized(ContextVk *contextVk,
-@@ -1817,6 +1828,24 @@ angle::Result UtilsVk::ensureGenerateFragmentShadingRateResourcesInitialized(Con
+@@ -1943,6 +1954,24 @@ angle::Result UtilsVk::ensureGenerateFragmentShadingRateResourcesInitialized(Con
                                        sizeof(GenerateFragmentShadingRateParameters));
  }
  
@@ -337,7 +338,7 @@ index c94c3ff..627573f 100644
  angle::Result UtilsVk::setupComputeProgram(
      ContextVk *contextVk,
      Function function,
-@@ -5162,6 +5191,157 @@ angle::Result UtilsVk::generateFragmentShadingRate(
+@@ -5191,6 +5220,157 @@ angle::Result UtilsVk::generateFragmentShadingRate(
      return angle::Result::Continue;
  }
  
@@ -355,12 +356,12 @@ index c94c3ff..627573f 100644
 +    }
 +
 +    // Views of the base level each input is read from.
-+    auto initView = [contextVk](vk::ImageHelper *image, gl::LevelIndex level,
++    auto initView = [contextVk](vk::ImageHelper *image, gl::OwnerLevel level,
 +                                vk::ImageView *viewOut) {
 +        return image->initReinterpretedLayerImageView(
 +            contextVk, gl::TextureType::_2D, VK_IMAGE_ASPECT_COLOR_BIT, gl::SwizzleState(),
-+            viewOut, image->toVkLevel(level), 1, 0, 1, VK_IMAGE_USAGE_SAMPLED_BIT,
-+            image->getActualFormatID(), GL_NONE);
++            viewOut, image->toVkLevel(level), 1, vk::LayerIndex(0), 1,
++            VK_IMAGE_USAGE_SAMPLED_BIT, image->getActualFormatID(), GL_NONE);
 +    };
 +    vk::DeviceScoped<vk::ImageView> refView(contextVk->getDevice());
 +    vk::DeviceScoped<vk::ImageView> targetView(contextVk->getDevice());
@@ -391,8 +392,8 @@ index c94c3ff..627573f 100644
 +    {
 +        resources.onImageComputeShaderRead(VK_IMAGE_ASPECT_COLOR_BIT, params.mask);
 +    }
-+    resources.onImageTransferWrite(params.outputLevel, 1, 0, 1, VK_IMAGE_ASPECT_COLOR_BIT,
-+                                   params.output);
++    resources.onImageTransferWrite(params.outputLevel, 1, gl::OwnerLayer(0), 1,
++                                   VK_IMAGE_ASPECT_COLOR_BIT, params.output);
 +    resources.onBufferComputeShaderWrite(&vectorBuffer.get());
 +
 +    vk::OutsideRenderPassCommandBufferHelper *commandBufferHelper;
@@ -496,11 +497,11 @@ index c94c3ff..627573f 100644
      ContextVk *contextVk,
      vk::CommandBufferHelperCommon *commandBufferHelper,
 diff --git a/src/libANGLE/renderer/vulkan/UtilsVk.h b/src/libANGLE/renderer/vulkan/UtilsVk.h
-index 5c7ec30..7674112 100644
+index 933c63b..655da1c 100644
 --- a/src/libANGLE/renderer/vulkan/UtilsVk.h
 +++ b/src/libANGLE/renderer/vulkan/UtilsVk.h
-@@ -234,6 +234,24 @@ class UtilsVk : angle::NonCopyable
-         gl::FocalPoint focalPoints[gl::IMPLEMENTATION_MAX_FOCAL_POINTS];
+@@ -229,6 +229,24 @@ class UtilsVk : angle::NonCopyable
+         std::array<gl::FocalPoint, gl::IMPLEMENTATION_MAX_FOCAL_POINTS> focalPoints;
      };
  
 +    // GL_QCOM_motion_estimation: one motion vector per block of this many pixels on each axis.
@@ -509,14 +510,14 @@ index 5c7ec30..7674112 100644
 +    struct EstimateMotionParameters
 +    {
 +        vk::ImageHelper *ref = nullptr;
-+        gl::LevelIndex refLevel{0};
++        gl::OwnerLevel refLevel;
 +        vk::ImageHelper *target = nullptr;
-+        gl::LevelIndex targetLevel{0};
++        gl::OwnerLevel targetLevel;
 +        vk::ImageHelper *output = nullptr;
-+        gl::LevelIndex outputLevel{0};
++        gl::OwnerLevel outputLevel;
 +        // Optional: blocks whose mask texel is zero get no motion.
 +        vk::ImageHelper *mask = nullptr;
-+        gl::LevelIndex maskLevel{0};
++        gl::OwnerLevel maskLevel;
 +        uint32_t width  = 0;
 +        uint32_t height = 0;
 +    };
@@ -524,7 +525,7 @@ index 5c7ec30..7674112 100644
      // Based on the maximum number of levels in GenerateMipmap.comp.
      static constexpr uint32_t kGenerateMipmapMaxLevels = 6;
      static uint32_t GetGenerateMipmapMaxLevels(ContextVk *contextVk);
-@@ -383,6 +401,9 @@ class UtilsVk : angle::NonCopyable
+@@ -368,6 +386,9 @@ class UtilsVk : angle::NonCopyable
          vk::ImageViewHelper *shadingRateAttachmentImageViewHelper,
          const GenerateFragmentShadingRateParameters &shadingRateParameters);
  
@@ -534,7 +535,7 @@ index 5c7ec30..7674112 100644
    private:
      ANGLE_ENABLE_STRUCT_PADDING_WARNINGS
  
-@@ -505,6 +526,14 @@ class UtilsVk : angle::NonCopyable
+@@ -490,6 +511,14 @@ class UtilsVk : angle::NonCopyable
          uint32_t rotateXY        = 0;
      };
  
@@ -549,7 +550,7 @@ index 5c7ec30..7674112 100644
      struct BlitResolveStencilNoExportShaderParams
      {
          // Structure matching PushConstants in BlitResolveStencilNoExport.comp
-@@ -591,6 +620,7 @@ class UtilsVk : angle::NonCopyable
+@@ -568,6 +597,7 @@ class UtilsVk : angle::NonCopyable
          TransCodeEtcToBc,
          CopyImageToBuffer,
          GenerateFragmentShadingRate,
@@ -557,7 +558,7 @@ index 5c7ec30..7674112 100644
  
          InvalidEnum,
          EnumCount = InvalidEnum,
-@@ -678,6 +708,7 @@ class UtilsVk : angle::NonCopyable
+@@ -654,6 +684,7 @@ class UtilsVk : angle::NonCopyable
      angle::Result ensureSamplersInitialized(ContextVk *context);
  
      angle::Result ensureGenerateFragmentShadingRateResourcesInitialized(ContextVk *contextVk);
@@ -565,7 +566,7 @@ index 5c7ec30..7674112 100644
  
      angle::Result startRenderPass(ContextVk *contextVk,
                                    const vk::ImageView *imageView,
-@@ -772,6 +803,8 @@ class UtilsVk : angle::NonCopyable
+@@ -756,6 +787,8 @@ class UtilsVk : angle::NonCopyable
      std::unordered_map<uint32_t, GraphicsShaderProgramAndPipelines> mUnresolve;
  
      ComputeShaderProgramAndPipelines mGenerateFragmentShadingRateAttachment;
@@ -1298,10 +1299,10 @@ index 0000000..ad38441
 +    ]
 +}
 diff --git a/src/libANGLE/renderer/vulkan/vk_caps_utils.cpp b/src/libANGLE/renderer/vulkan/vk_caps_utils.cpp
-index 3aaa0d2..d3e538d 100644
+index 45ad108..13cf426 100644
 --- a/src/libANGLE/renderer/vulkan/vk_caps_utils.cpp
 +++ b/src/libANGLE/renderer/vulkan/vk_caps_utils.cpp
-@@ -21,6 +21,7 @@
+@@ -18,6 +18,7 @@
  #include "libANGLE/formatutils.h"
  #include "libANGLE/renderer/driver_utils.h"
  #include "libANGLE/renderer/vulkan/DisplayVk.h"
@@ -1309,7 +1310,7 @@ index 3aaa0d2..d3e538d 100644
  #include "libANGLE/renderer/vulkan/vk_cache_utils.h"
  #include "libANGLE/renderer/vulkan/vk_renderer.h"
  #include "vk_format_utils.h"
-@@ -1365,6 +1366,10 @@ void Renderer::ensureCapsInitialized() const
+@@ -1364,6 +1365,10 @@ void Renderer::ensureCapsInitialized() const
      // GL_QCOM_shading_rate
      mNativeExtensions.shadingRateQCOM = mFeatures.supportsFragmentShadingRate.enabled;
  
@@ -1321,7 +1322,7 @@ index 3aaa0d2..d3e538d 100644
      if (mFeatures.supportFragmentShadingRateExtExtensions.enabled)
      {
 diff --git a/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.cpp b/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.cpp
-index 7b54f01..9b1b6ec 100644
+index b761038..f2c579c 100644
 --- a/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.cpp
 +++ b/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.cpp
 @@ -68,6 +68,8 @@ namespace
@@ -1333,7 +1334,7 @@ index 7b54f01..9b1b6ec 100644
  #include "libANGLE/renderer/vulkan/shaders/gen/ExportStencil.frag.00000000.inc"
  #include "libANGLE/renderer/vulkan/shaders/gen/FullScreenTri.vert.00000000.inc"
  #include "libANGLE/renderer/vulkan/shaders/gen/GenerateFragmentShadingRate.comp.00000000.inc"
-@@ -238,6 +240,10 @@ constexpr CompressedShaderBlob kEtcToBc_comp_shaders[] = {
+@@ -236,6 +238,10 @@ constexpr CompressedShaderBlob kEtcToBc_comp_shaders[] = {
      {kEtcToBc_comp_00000000, sizeof(kEtcToBc_comp_00000000)},
      {kEtcToBc_comp_00000001, sizeof(kEtcToBc_comp_00000001)},
  };
@@ -1344,7 +1345,7 @@ index 7b54f01..9b1b6ec 100644
  constexpr CompressedShaderBlob kExportStencil_frag_shaders[] = {
      {kExportStencil_frag_00000000, sizeof(kExportStencil_frag_00000000)},
  };
-@@ -494,6 +500,14 @@ angle::Result ShaderLibrary::getEtcToBc_comp(ErrorContext *context,
+@@ -484,6 +490,14 @@ angle::Result ShaderLibrary::getEtcToBc_comp(ErrorContext *context,
                       ArraySize(kEtcToBc_comp_shaders), shaderFlags, shaderOut);
  }
  
@@ -1360,7 +1361,7 @@ index 7b54f01..9b1b6ec 100644
                                                     uint32_t shaderFlags,
                                                     ShaderModulePtr *shaderOut)
 diff --git a/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.gni b/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.gni
-index c686521..eb3bb22 100644
+index e69636b..fad273d 100644
 --- a/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.gni
 +++ b/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.gni
 @@ -58,6 +58,8 @@ angle_vulkan_internal_shaders = [
@@ -1373,7 +1374,7 @@ index c686521..eb3bb22 100644
    "shaders/gen/FullScreenTri.vert.00000000.inc",
    "shaders/gen/GenerateFragmentShadingRate.comp.00000000.inc",
 diff --git a/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.h b/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.h
-index a14f9ce..b882039 100644
+index 0a3adec..2dd5109 100644
 --- a/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.h
 +++ b/src/libANGLE/renderer/vulkan/vk_internal_shaders_autogen.h
 @@ -124,6 +124,15 @@ enum OutputFormat
@@ -1392,7 +1393,7 @@ index a14f9ce..b882039 100644
  namespace ExportStencil_frag
  {
  constexpr size_t kArrayLen = 0x00000001;
-@@ -263,6 +272,9 @@ class ShaderLibrary final : angle::NonCopyable
+@@ -253,6 +262,9 @@ class ShaderLibrary final : angle::NonCopyable
      angle::Result getEtcToBc_comp(ErrorContext *context,
                                    uint32_t shaderFlags,
                                    ShaderModulePtr *shaderOut);
@@ -1402,7 +1403,7 @@ index a14f9ce..b882039 100644
      angle::Result getExportStencil_frag(ErrorContext *context,
                                          uint32_t shaderFlags,
                                          ShaderModulePtr *shaderOut);
-@@ -305,6 +317,7 @@ class ShaderLibrary final : angle::NonCopyable
+@@ -289,6 +301,7 @@ class ShaderLibrary final : angle::NonCopyable
      ShaderModulePtr
          mCopyImageToBuffer_comp_shaders[InternalShader::CopyImageToBuffer_comp::kArrayLen];
      ShaderModulePtr mEtcToBc_comp_shaders[InternalShader::EtcToBc_comp::kArrayLen];
@@ -1411,11 +1412,11 @@ index a14f9ce..b882039 100644
      ShaderModulePtr mFullScreenTri_vert_shaders[InternalShader::FullScreenTri_vert::kArrayLen];
      ShaderModulePtr mGenerateFragmentShadingRate_comp_shaders
 diff --git a/src/libANGLE/validationESEXT.cpp b/src/libANGLE/validationESEXT.cpp
-index 7a8f835..f753a50 100644
+index 4a053e0..64d4370 100644
 --- a/src/libANGLE/validationESEXT.cpp
 +++ b/src/libANGLE/validationESEXT.cpp
-@@ -4231,4 +4231,96 @@ bool ValidateTexStorageAttribs3DEXT(const Context *context,
-                                              levels, internalformat, width, height, depth);
+@@ -4155,4 +4155,96 @@ bool ValidateTexStorageAttribs3DEXT(const Context *context,
+     return true;
  }
  
 +namespace
@@ -1512,10 +1513,10 @@ index 7a8f835..f753a50 100644
 +
  }  // namespace gl
 diff --git a/src/libANGLE/validationESEXT_autogen.h b/src/libANGLE/validationESEXT_autogen.h
-index b2cbc53..50add76 100644
+index 05ba4c1..d7b9969 100644
 --- a/src/libANGLE/validationESEXT_autogen.h
 +++ b/src/libANGLE/validationESEXT_autogen.h
-@@ -2830,6 +2830,19 @@ bool ValidateStartTilingQCOM(const Context *context,
+@@ -2736,6 +2736,19 @@ bool ValidateStartTilingQCOM(const Context *context,
                               GLuint width,
                               GLuint height,
                               GLbitfield preserveMask);
@@ -1536,23 +1537,23 @@ index b2cbc53..50add76 100644
  
  #endif  // LIBANGLE_VALIDATION_ESEXT_AUTOGEN_H_
 diff --git a/src/libGLESv2/egl_stubs_getprocaddress_autogen.cpp b/src/libGLESv2/egl_stubs_getprocaddress_autogen.cpp
-index 73c6879..824ab5b 100644
+index 249ad32..3c888bd 100644
 --- a/src/libGLESv2/egl_stubs_getprocaddress_autogen.cpp
 +++ b/src/libGLESv2/egl_stubs_getprocaddress_autogen.cpp
-@@ -868,6 +868,8 @@ const ProcEntry g_procTable[] = {
-     {"glTexEnviv", P(GL_TexEnviv)},
-     {"glTexEnvx", P(GL_TexEnvx)},
-     {"glTexEnvxv", P(GL_TexEnvxv)},
+@@ -2987,6 +2987,8 @@ const ProcEntry g_procTable[] = {
+ #if defined(ANGLE_ENABLE_EXPLICIT_CONTEXT)
+     {"glTexEnvxvContextANGLE", P(GL_TexEnvxvContextANGLE)},
+ #endif // defined(ANGLE_ENABLE_EXPLICIT_CONTEXT)
 +    {"glTexEstimateMotionQCOM", P(GL_TexEstimateMotionQCOM)},
 +    {"glTexEstimateMotionRegionsQCOM", P(GL_TexEstimateMotionRegionsQCOM)},
      {"glTexGenfOES", P(GL_TexGenfOES)},
-     {"glTexGenfvOES", P(GL_TexGenfvOES)},
-     {"glTexGeniOES", P(GL_TexGeniOES)},
+ #if defined(ANGLE_ENABLE_EXPLICIT_CONTEXT)
+     {"glTexGenfOESContextANGLE", P(GL_TexGenfOESContextANGLE)},
 diff --git a/src/libGLESv2/entry_points_gles_ext_autogen.cpp b/src/libGLESv2/entry_points_gles_ext_autogen.cpp
-index 427ec08..c0fb603 100644
+index b6c0c0c..192b5f6 100644
 --- a/src/libGLESv2/entry_points_gles_ext_autogen.cpp
 +++ b/src/libGLESv2/entry_points_gles_ext_autogen.cpp
-@@ -20289,4 +20289,92 @@ GL_StartTilingQCOM(GLuint x, GLuint y, GLuint width, GLuint height, GLbitfield p
+@@ -20118,4 +20118,92 @@ GL_StartTilingQCOM(GLuint x, GLuint y, GLuint width, GLuint height, GLbitfield p
      ASSERT(!egl::Display::GetCurrentThreadUnlockedTailCall()->any());
  }
  
@@ -1646,10 +1647,10 @@ index 427ec08..c0fb603 100644
 +
  }  // extern "C"
 diff --git a/src/libGLESv2/entry_points_gles_ext_autogen.h b/src/libGLESv2/entry_points_gles_ext_autogen.h
-index c9bf095..6b51481 100644
+index 0551441..96e75ce 100644
 --- a/src/libGLESv2/entry_points_gles_ext_autogen.h
 +++ b/src/libGLESv2/entry_points_gles_ext_autogen.h
-@@ -1892,6 +1892,13 @@ ANGLE_EXPORT void GL_APIENTRY GL_TextureFoveationParametersQCOM(GLuint texture,
+@@ -1882,6 +1882,13 @@ ANGLE_EXPORT void GL_APIENTRY GL_TextureFoveationParametersQCOM(GLuint texture,
  ANGLE_EXPORT void GL_APIENTRY GL_EndTilingQCOM(GLbitfield preserveMask);
  ANGLE_EXPORT void GL_APIENTRY
  GL_StartTilingQCOM(GLuint x, GLuint y, GLuint width, GLuint height, GLbitfield preserveMask);

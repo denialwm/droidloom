@@ -400,10 +400,6 @@ pub fn assemble_artifacts(
             "vendor/bin/droidloom-classpath-wrapper",
             "compat/classpath-compat/bin/droidloom-classpath-wrapper",
         ),
-        (
-            "system/lib64/libandroid_net_connectivity_com_android_net_module_util_jni.so",
-            "compat/classpath-compat/lib64/libandroid_net_connectivity_com_android_net_module_util_jni.so",
-        ),
     ] {
         copy(&product.join(src), &runtime.join(dst))?;
     }
@@ -420,12 +416,20 @@ pub fn assemble_artifacts(
     for (name, destination) in [
         ("netbpfload", "compat/classpath-compat/bin/netbpfload"),
         (
+            "libandroid_net_connectivity_com_android_net_module_util_jni",
+            "compat/classpath-compat/lib64/libandroid_net_connectivity_com_android_net_module_util_jni.so",
+        ),
+        (
             "libnetd_updatable",
             "compat/classpath-compat/lib64/libnetd_updatable.so",
         ),
         (
             "libservice-connectivity",
             "compat/classpath-compat/lib64/libservice-connectivity.so",
+        ),
+        (
+            "libnet_utils_device_common_bpfjni",
+            "compat/classpath-compat/lib64/libnet_utils_device_common_bpfjni.so",
         ),
         ("netd.o", "compat/classpath-compat/bpf/netd.o"),
         ("netd@funcs.o", "compat/classpath-compat/bpf/netd@funcs.o"),
@@ -526,8 +530,9 @@ pub fn assemble_artifacts(
         &inputs.join("init.rc"),
         &runtime.join("compat/init-classpath-first-pixels.rc"),
     )?;
-    // Mounted over the base image's apps that Denial replaces or the cell
-    // cannot use (no camera): Android finds no APK there and drops them.
+    // Mounted over an app of the pinned system image, which phones keep as it
+    // is: Android finds no APK there and drops it. The image policy leaves the
+    // unused apps of the other partitions out.
     // Releases install files, so the folder holds one that is not an APK.
     write(
         &runtime.join("compat/removed-app/README"),
@@ -555,13 +560,10 @@ pub fn assemble_artifacts(
         )?;
     }
     let images = payload.join("var/lib/droidloom/images/images");
-    copy(&base.join("product.img"), &images.join("product.img"))?;
     if arm64 {
-        // Native ARM apps need neither an ISA translator nor the desktop-only
-        // system_ext projection. Keep both pinned input partitions intact.
-        for name in ["system.img", "system_ext.img"] {
-            copy(&base.join(name), &images.join(name))?;
-        }
+        // Native ARM apps need no ISA translator: the pinned system stays as
+        // it is.
+        copy(&base.join("system.img"), &images.join("system.img"))?;
     } else {
         crate::native_bridge::stage_image(
             repo,
@@ -569,9 +571,13 @@ pub fn assemble_artifacts(
             &images.join("system.img"),
             product,
         )?;
+    }
+    for partition in ["system_ext", "product"] {
+        let name = format!("{partition}.img");
         crate::image_policy::stage(
-            &base.join("system_ext.img"),
-            &images.join("system_ext.img"),
+            partition,
+            &base.join(&name),
+            &images.join(&name),
             &product.join("vendor/build.prop"),
         )?;
     }

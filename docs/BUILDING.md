@@ -751,16 +751,20 @@ packages, caches and local test artifacts must stay out of Git.
 
 Build logs should accompany reports of failures.
 
-## Desktop image policy
+## Image policy
 
-The Android 17 x86_64 package omits legacy VNDK 31–34 APEXes from its derived
-`system_ext.img`. The pinned upstream inputs remain unchanged. The policy rejects
-other vendor products, SDK versions, or an explicit legacy VNDK selection. `adbd`
+Both packages derive `system_ext.img` and `product.img` from the pinned images
+without what no cell uses: the VNDK 31 to 34 compatibility APEXes and the base
+image's demo apps (Browser2, Calendar, Camera2, Contacts, DeskClock, Dialer,
+Gallery2, messaging, QuickSearchBox, ThreadNetworkDemoApp). The list is in
+`tools/droidloom-update/src/image_policy.rs`. The pinned upstream inputs remain
+unchanged, and phones keep `system.img` as it is. The policy rejects other
+vendor products, SDK versions, or an explicit legacy VNDK selection. `adbd`
 is retained. Image derivation runs in one fakeroot session to preserve Android
 ownership and security xattrs. Before staging, it re-extracts the rebuilt image
-and compares every retained file’s contents, permissions, ownership, timestamps,
-symlink target and extended attributes. Missing expected VNDK files or any other
-content/metadata change fails the build. A full package build is required.
+and compares every retained file's contents, permissions, ownership, timestamps,
+symlink target and extended attributes. A missing listed file or any other
+content or metadata change fails the build. A full package build is required.
 
 ## Automatic app compilation
 

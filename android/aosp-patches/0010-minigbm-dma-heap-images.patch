@@ -1,3 +1,47 @@
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index a483fa6..eacdfd0 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -120,6 +120,20 @@ static struct driver *init_try_node(int idx, char const *str)
+ 
+ static struct driver *init_try_nodes()
+ {
++	// Explicitly selected by the enclosing cell after validating its GPU and
++	// DMA-heap sharing path. Never silently replace a native DRM allocator.
++	const char *allocator = drv_get_os_option("vendor.minigbm.allocator");
++	if (allocator && !strcmp(allocator, "dma_heap_images")) {
++		int fd = open("/dev/dma_heap/system", O_RDWR | O_CLOEXEC);
++		if (fd < 0)
++			return nullptr;
++		struct driver *drv = drv_create(fd, &backend_dma_heap_images);
++		if (!drv)
++			close(fd);
++		else
++			ALOGI("Using explicit linear DMA-heap image allocator");
++		return drv;
++	}
+ 	/*
+ 	 * Create a driver from render nodes first, then try card
+ 	 * nodes.
+@@ -235,6 +249,16 @@ bool cros_gralloc_driver::is_supported(const struct cros_gralloc_buffer_descript
+ 	if (!get_resolved_format_and_use_flags(descriptor, &resolved_format, &resolved_use_flags))
+ 		return false;
+ 
++	if (!strcmp(drv_get_name(drv_.get()), "dma_heap_images")) {
++		// Match allocation's dimension/size checks without allocating memory.
++		struct bo *test = drv_bo_create(drv_.get(), descriptor->width, descriptor->height,
++			resolved_format, resolved_use_flags | BO_USE_TEST_ALLOC);
++		if (!test)
++			return false;
++		drv_bo_destroy(test);
++		return true;
++	}
++
+ 	// Allow blob buffers to go beyond the limit.
+ 	if (descriptor->droid_format == HAL_PIXEL_FORMAT_BLOB)
+ 		return true;
+diff --git a/dma_heap.c b/dma_heap.c
+index b3f9395..3ea461f 100644
 --- a/dma_heap.c
 +++ b/dma_heap.c
 @@ -11,6 +11,7 @@
@@ -8,14 +52,10 @@
  #include <unistd.h>
  
  #include "drv_helpers.h"
-@@ -163,6 +164,126 @@
- 	.bo_export = dma_heap_bo_export,
- 	.bo_map = dma_heap_bo_map,
- 	.bo_unmap = drv_bo_munmap,
-+	.bo_invalidate = dma_heap_bo_invalidate,
-+	.bo_flush = dma_heap_bo_flush,
-+	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
-+};
+@@ -167,3 +168,123 @@ const struct backend backend_dma_heap = {
+ 	.bo_flush = dma_heap_bo_flush,
+ 	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
+ };
 +
 +/* Opt-in image allocator for renderers importing standard linear DMA-BUFs.
 + * Keep the existing blob backend unchanged for its native sub-driver users.
@@ -132,12 +172,15 @@
 +	.bo_export = dma_heap_bo_export,
 +	.bo_map = dma_heap_bo_map,
 +	.bo_unmap = drv_bo_munmap,
- 	.bo_invalidate = dma_heap_bo_invalidate,
- 	.bo_flush = dma_heap_bo_flush,
- 	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
++	.bo_invalidate = dma_heap_bo_invalidate,
++	.bo_flush = dma_heap_bo_flush,
++	.resolve_format_and_use_flags = drv_resolve_format_and_use_flags_helper,
++};
+diff --git a/drv_helpers.h b/drv_helpers.h
+index 6ecf4ec..40a2326 100644
 --- a/drv_helpers.h
 +++ b/drv_helpers.h
-@@ -19,6 +19,7 @@
+@@ -19,6 +19,7 @@ extern "C" {
  struct format_metadata;
  
  extern const struct backend backend_dma_heap;
@@ -145,43 +188,3 @@
  
  uint32_t drv_height_from_format(uint32_t format, uint32_t height, size_t plane);
  uint32_t drv_vertical_subsampling_from_format(uint32_t format, size_t plane);
---- a/cros_gralloc/cros_gralloc_driver.cc
-+++ b/cros_gralloc/cros_gralloc_driver.cc
-@@ -118,6 +118,20 @@
- 
- static struct driver *init_try_nodes()
- {
-+	// Explicitly selected by the enclosing cell after validating its GPU and
-+	// DMA-heap sharing path. Never silently replace a native DRM allocator.
-+	const char *allocator = drv_get_os_option("vendor.minigbm.allocator");
-+	if (allocator && !strcmp(allocator, "dma_heap_images")) {
-+		int fd = open("/dev/dma_heap/system", O_RDWR | O_CLOEXEC);
-+		if (fd < 0)
-+			return nullptr;
-+		struct driver *drv = drv_create(fd, &backend_dma_heap_images);
-+		if (!drv)
-+			close(fd);
-+		else
-+			ALOGI("Using explicit linear DMA-heap image allocator");
-+		return drv;
-+	}
- 	/*
- 	 * Create a driver from render nodes first, then try card
- 	 * nodes.
-@@ -231,6 +245,16 @@
- 	if (!get_resolved_format_and_use_flags(descriptor, &resolved_format, &resolved_use_flags))
- 		return false;
- 
-+	if (!strcmp(drv_get_name(drv_.get()), "dma_heap_images")) {
-+		// Match allocation's dimension/size checks without allocating memory.
-+		struct bo *test = drv_bo_create(drv_.get(), descriptor->width, descriptor->height,
-+			resolved_format, resolved_use_flags | BO_USE_TEST_ALLOC);
-+		if (!test)
-+			return false;
-+		drv_bo_destroy(test);
-+		return true;
-+	}
-+
- 	// Allow blob buffers to go beyond the limit.
- 	if (descriptor->droid_format == HAL_PIXEL_FORMAT_BLOB)
- 		return true;

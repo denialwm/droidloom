@@ -3,9 +3,11 @@ Subject: [PATCH] soong: keep the analysis within GOMEMLIMIT
 soong_build starts with an empty environment, so a limit set for the build never
 reached it and the analysis took 13 GB.
 
+diff --git a/ui/build/soong.go b/ui/build/soong.go
+index 2da78f0..df89ce2 100644
 --- a/ui/build/soong.go
 +++ b/ui/build/soong.go
-@@ -231,6 +231,12 @@
+@@ -340,6 +340,12 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
  		invocationEnv["GODEBUG"] = "asyncpreemptoff=1"
  	}
  

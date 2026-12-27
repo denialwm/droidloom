@@ -1,5 +1,5 @@
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index 5e5bb74..653a3a0 100644
+index ce0d45e..417c565 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -48,7 +48,7 @@ void put64(std::vector<uint8_t>& p, uint64_t v) {
@@ -133,7 +133,7 @@ index 5e5bb74..653a3a0 100644
          mScene = std::move(scene);
          return true;
 diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
-index bb90397..baf692b 100644
+index 14fd76e..dd4ce77 100644
 --- a/services/surfaceflinger/DroidloomLayers.h
 +++ b/services/surfaceflinger/DroidloomLayers.h
 @@ -41,6 +41,8 @@ class DroidloomLayers {

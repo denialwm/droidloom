@@ -1,284 +1,18 @@
 diff --git a/services/surfaceflinger/Android.bp b/services/surfaceflinger/Android.bp
-index 40718bc..ad2b6ce 100644
+index c6aa2b3..b373378 100644
 --- a/services/surfaceflinger/Android.bp
 +++ b/services/surfaceflinger/Android.bp
-@@ -271,6 +271,7 @@ filegroup {
-         "Display/DisplayModeController.cpp",
+@@ -282,6 +282,7 @@ filegroup {
          "Display/DisplaySnapshot.cpp",
          "DisplayDevice.cpp",
+         "DisplayEventListenerInvoker.cpp",
 +        "DroidloomNativeWindow.cpp",
          "Effects/Daltonizer.cpp",
          "FpsReporter.cpp",
          "FrameTracer/FrameTracer.cpp",
-diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 7565080..e7a69e6 100644
---- a/services/surfaceflinger/SurfaceFlinger.cpp
-+++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -138,6 +138,7 @@
- #include "Display/DisplayIdentification.h"
- #include "Display/PhysicalDisplay.h"
- #include "DisplayDevice.h"
-+#include "DroidloomNativeWindow.h"
- #include "DisplayHardware/ComposerHal.h"
- #include "DisplayHardware/FramebufferSurface.h"
- #include "DisplayHardware/Hal.h"
-@@ -2844,8 +2845,10 @@ bool SurfaceFlinger::updateLayerSnapshots(VsyncId vsyncId, nsecs_t frameTimeNs,
-                  .forceUpdate = FlagManager::getInstance().frontend_caching_v0()
-                          ? frontend::LayerSnapshotBuilder::ForceUpdateFlags::ALL
-                          : frontend::LayerSnapshotBuilder::ForceUpdateFlags::NONE,
--                 .includeMetadata = mCompositionEngine->getFeatureFlags().test(
--                         compositionengine::Feature::kSnapshotLayerMetadata),
-+                 .includeMetadata =
-+                         base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_tasks", false) ||
-+                         mCompositionEngine->getFeatureFlags().test(
-+                                 compositionengine::Feature::kSnapshotLayerMetadata),
-                  .displays = mFrontEndDisplayInfos,
-                  .displayChanges = mFrontEndDisplayInfosChanged,
-                  .globalShadowSettings = mDrawingState.globalShadowSettings,
-@@ -3445,6 +3448,219 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
-         offloadedCompositionFuture =
-                 offloadGpuCompositedDisplays(std::move(*optionalOffloadedRefreshArgs));
-     }
-+
-+    // WindowManager tags every task root with METADATA_TASK_ID, and the
-+    // snapshot builder inherits it through the complete task layer subtree.
-+    // Render each such subtree into its own Denial-owned target. The physical
-+    // output remains active during bring-up so Android keeps its ordinary
-+    // scheduling and release-fence path while this split is validated.
-+    if (base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_tasks", false)) {
-+        struct DirectTaskFrame {
-+            std::vector<std::pair<Layer*, sp<LayerFE>>> layers;
-+            Rect sourceCrop;
-+            bool hasCrop = false;
-+            bool hasBuffer = false;
-+        };
-+        struct DirectTaskOutput {
-+            sp<DroidloomNativeWindow> window;
-+            std::unordered_map<uint64_t, std::shared_ptr<renderengine::ExternalTexture>> textures;
-+            nsecs_t retryAfter = 0;
-+            uint32_t retryAttempts = 0;
-+            bool retired = false;
-+            nsecs_t missingSince = 0;
-+        };
-+        static std::unordered_map<int32_t, DirectTaskOutput> taskOutputs;
-+        std::unordered_map<int32_t, DirectTaskFrame> taskFrames;
-+        std::unordered_map<int32_t, bool> liveTasks;
-+
-+        Rect displayBounds;
-+        for (const auto& output : refreshArgs.outputs) {
-+            if (output->getDisplayIdVariant().and_then(asPhysicalDisplayId) == pacesetterId) {
-+                displayBounds = output->getState().layerStackSpace.getContent();
-+                break;
-+            }
-+        }
-+
-+        for (const auto& [owner, layerFE] : layers) {
-+            const auto* snapshot = layerFE->mSnapshot.get();
-+            if (snapshot == nullptr) continue;
-+            int32_t task = layerFE->getMetadata()->getInt32(gui::METADATA_TASK_ID, -1);
-+            if (task <= 0) {
-+                task = layerFE->getRelativeMetadata()->getInt32(gui::METADATA_TASK_ID, -1);
-+            }
-+            if (task <= 0) continue;
-+            liveTasks[task] = true;
-+            if (!snapshot->isVisible) continue;
-+
-+            auto& frame = taskFrames[task];
-+            Rect bounds{snapshot->transformedBounds};
-+            Rect clipped;
-+            if (!displayBounds.isEmpty() && bounds.intersect(displayBounds, &clipped)) {
-+                bounds = clipped;
-+            }
-+            if (!bounds.isEmpty()) {
-+                if (!frame.hasCrop) {
-+                    frame.sourceCrop = bounds;
-+                    frame.hasCrop = true;
-+                } else {
-+                    frame.sourceCrop.left = std::min(frame.sourceCrop.left, bounds.left);
-+                    frame.sourceCrop.top = std::min(frame.sourceCrop.top, bounds.top);
-+                    frame.sourceCrop.right = std::max(frame.sourceCrop.right, bounds.right);
-+                    frame.sourceCrop.bottom = std::max(frame.sourceCrop.bottom, bounds.bottom);
-+                }
-+            }
-+            frame.hasBuffer |= snapshot->externalTexture != nullptr;
-+            sp<LayerFE> copy = getFactory().createLayerFE(snapshot->name, owner);
-+            copy->mSnapshot = std::make_unique<frontend::LayerSnapshot>(*snapshot);
-+            frame.layers.emplace_back(owner, std::move(copy));
-+        }
-+
-+        // A task output owns exactly one Denial window. Keep it across short
-+        // transition gaps, but retire it when WindowManager has actually
-+        // removed the task subtree. Destroying the native window sends an
-+        // explicit retirement transaction to Composer, which destroys the
-+        // ordinary Denial window through its normal lifecycle.
-+        const nsecs_t taskNow = systemTime();
-+        for (auto output = taskOutputs.begin(); output != taskOutputs.end();) {
-+            if (liveTasks.find(output->first) != liveTasks.end()) {
-+                output->second.missingSince = 0;
-+                ++output;
-+                continue;
-+            }
-+            if (output->second.missingSince == 0) {
-+                output->second.missingSince = taskNow;
-+                ++output;
-+                continue;
-+            }
-+            if (taskNow - output->second.missingSince < 250'000'000) {
-+                ++output;
-+                continue;
-+            }
-+            ALOGI("Retiring Denial-native output for destroyed Android task %d", output->first);
-+            output = taskOutputs.erase(output);
-+        }
-+
-+        for (auto& [task, frame] : taskFrames) {
-+            if (!frame.hasCrop || !frame.hasBuffer || frame.layers.empty()) continue;
-+            auto& taskOutput = taskOutputs[task];
-+            if (taskOutput.retired) continue;
-+            if (!taskOutput.window) {
-+                if (systemTime() < taskOutput.retryAfter) continue;
-+                status_t initializationStatus = NO_ERROR;
-+                taskOutput.window =
-+                        DroidloomNativeWindow::createForTask(task, &initializationStatus);
-+                if (!taskOutput.window) {
-+                    if (initializationStatus == NAME_NOT_FOUND &&
-+                        ++taskOutput.retryAttempts >= 24) {
-+                        // WindowManager also tags hidden HOME/system tasks. They are
-+                        // deliberately absent from Composer's explicit task allowlist;
-+                        // permanently retire them after a six-second window that still
-+                        // covers the launcher-to-SurfaceFlinger registration race.
-+                        taskOutput.retired = true;
-+                        ALOGI("Retired unregistered Android task %d from Denial output", task);
-+                    } else {
-+                        if (initializationStatus != NAME_NOT_FOUND) {
-+                            taskOutput.retryAttempts = 0;
-+                        }
-+                        const nsecs_t delay =
-+                                initializationStatus == NAME_NOT_FOUND ||
-+                                        initializationStatus == WOULD_BLOCK
-+                                ? 250'000'000
-+                                : 5'000'000'000;
-+                        taskOutput.retryAfter = systemTime() + delay;
-+                    }
-+                    continue;
-+                }
-+                taskOutput.retryAttempts = 0;
-+                ALOGI("Created Denial-native output for Android task %d", task);
-+            }
-+
-+            ANativeWindow* nativeWindow = taskOutput.window.get();
-+            ANativeWindowBuffer* nativeBuffer = nullptr;
-+            int acquireFence = -1;
-+            status_t status = nativeWindow->dequeueBuffer(nativeWindow, &nativeBuffer,
-+                                                           &acquireFence);
-+            base::unique_fd targetAcquireFence(acquireFence);
-+            if (status != NO_ERROR || nativeBuffer == nullptr) {
-+                ALOGE("Failed to acquire target for Android task %d: %d", task, status);
-+                continue;
-+            }
-+
-+            sp<GraphicBuffer> graphicBuffer = GraphicBuffer::from(nativeBuffer);
-+            auto& texture = taskOutput.textures[graphicBuffer->getId()];
-+            if (!texture) {
-+                texture = std::make_shared<renderengine::impl::ExternalTexture>(
-+                        graphicBuffer, getRenderEngine(),
-+                        renderengine::impl::ExternalTexture::Usage::WRITEABLE);
-+            }
-+
-+            std::unique_ptr<compositionengine::CompositionEngine> compositionEngine =
-+                    mFactory.createCompositionEngine();
-+            compositionEngine->setRenderEngine(mRenderEngine.get());
-+            compositionEngine->setHwComposer(mHWComposer.get());
-+            // Denial consumes the exported dma-buf as ordinary SDR sRGB.
-+            // Leaving this UNKNOWN lets RenderEngine choose a capture profile
-+            // that does not describe the pixels handed to Wayland, visibly
-+            // lifting dark colors and reducing saturation.
-+            compositionengine::Output::ColorProfile colorProfile{
-+                    .dataspace = ui::Dataspace::V0_SRGB,
-+                    .renderIntent = ui::RenderIntent::TONE_MAP_COLORIMETRIC,
-+            };
-+            const ui::Size targetSize{nativeBuffer->width, nativeBuffer->height};
-+            const Rect compositionCrop{
-+                    frame.sourceCrop.left,
-+                    frame.sourceCrop.top,
-+                    frame.sourceCrop.left + targetSize.width,
-+                    frame.sourceCrop.top + targetSize.height,
-+            };
-+            auto output = createScreenCaptureOutput(
-+                    ScreenCaptureOutputArgs{.compositionEngine = *compositionEngine,
-+                                            .colorProfile = colorProfile,
-+                                            .layerStack = frame.layers.back()
-+                                                                  .second->getCompositionState()
-+                                                                  ->outputFilter.layerStack,
-+                                            // Preserve 1:1 pixels. The Android task and the
-+                                            // Denial-owned target share physical-pixel bounds;
-+                                            // never hide a producer-size mismatch by scaling the
-+                                            // last frame into a differently sized target.
-+                                            .sourceCrop = compositionCrop,
-+                                            .buffer = texture,
-+                                            .displayIdVariant = DisplayIdVariant{pacesetterId},
-+                                            .reqBufferSize = targetSize,
-+                                            .sdrWhitePointNits = 500.0f,
-+                                            .displayBrightnessNits = 500.0f,
-+                                            .targetBrightness = 1.0f,
-+                                            .layerAlpha = 0.0f,
-+                                            .disableBlur = false,
-+                                            .treat170mAsSrgb = mTreat170mAsSrgb,
-+                                            .dimInGammaSpaceForEnhancedScreenshots = false,
-+                                            // This is a trusted, direct composition target
-+                                            // owned by Droidloom/Denial, not an app-visible
-+                                            // capture. Secure layers must retain their real
-+                                            // contents on this output.
-+                                            .isSecure = true,
-+                                            .enableLocalTonemapping = false,
-+                                            .debugName = base::StringPrintf(
-+                                                    "Droidloom task %d", task)});
-+            std::vector<sp<compositionengine::LayerFE>> taskLayers;
-+            taskLayers.reserve(frame.layers.size());
-+            for (auto& [_, layer] : frame.layers) taskLayers.push_back(std::move(layer));
-+            compositionengine::CompositionRefreshArgs taskRefresh{
-+                    .outputs = {output},
-+                    .layers = std::move(taskLayers),
-+                    .updatingOutputGeometryThisFrame = true,
-+                    .updatingGeometryThisFrame = true,
-+            };
-+            compositionEngine->present(taskRefresh);
-+            const sp<Fence>& renderFence =
-+                    output->getRenderSurface()->getClientTargetAcquireFence();
-+            const int readyFence = renderFence != Fence::NO_FENCE ? renderFence->dup() : -1;
-+            status = nativeWindow->queueBuffer(nativeWindow, nativeBuffer, readyFence);
-+            if (status != NO_ERROR) {
-+                ALOGE("Failed to present Android task %d: %d", task, status);
-+            }
-+        }
-+    }
- 
-     mCompositionEngine->present(refreshArgs);
- 
-@@ -4404,8 +4620,18 @@ sp<DisplayDevice> SurfaceFlinger::setupNewDisplayDeviceInternal(
-         creationArgs.supportedPerFrameMetadata = getHwComposer().getSupportedPerFrameMetadata(*id);
-     }
- 
--    compositionSurface->allocateBuffers();
--    sp<ANativeWindow> nativeWindow = compositionSurface;
-+    sp<ANativeWindow> nativeWindow;
-+    if (state.isPhysical() &&
-+        base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_direct", false)) {
-+        const auto& physical = state.getPhysical();
-+        const ui::Size resolution = physical.activeMode->getResolution();
-+        nativeWindow = DroidloomNativeWindow::create(resolution.width, resolution.height);
-+        LOG_ALWAYS_FATAL_IF(!nativeWindow,
-+                            "Droidloom direct SurfaceFlinger render window is unavailable");
-+    } else {
-+        compositionSurface->allocateBuffers();
-+        nativeWindow = compositionSurface;
-+    }
-     creationArgs.nativeWindow = nativeWindow;
- 
-     // Make sure that composition can never be stalled by a virtual display
 diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfaceflinger/DroidloomNativeWindow.cpp
 new file mode 100644
-index 0000000..668d264
+index 0000000..3c53df2
 --- /dev/null
 +++ b/services/surfaceflinger/DroidloomNativeWindow.cpp
 @@ -0,0 +1,679 @@
@@ -963,7 +697,7 @@ index 0000000..668d264
 +} // namespace android
 diff --git a/services/surfaceflinger/DroidloomNativeWindow.h b/services/surfaceflinger/DroidloomNativeWindow.h
 new file mode 100644
-index 0000000..99a0070
+index 0000000..220474d
 --- /dev/null
 +++ b/services/surfaceflinger/DroidloomNativeWindow.h
 @@ -0,0 +1,82 @@
@@ -1049,3 +783,269 @@ index 0000000..99a0070
 +};
 +
 +} // namespace android
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 9ca23b8..56cc66b 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -140,6 +140,7 @@
+ #include "Display/DisplayIdentification.h"
+ #include "Display/PhysicalDisplay.h"
+ #include "DisplayDevice.h"
++#include "DroidloomNativeWindow.h"
+ #include "DisplayHardware/ComposerHal.h"
+ #include "DisplayHardware/FramebufferSurface.h"
+ #include "DisplayHardware/Hal.h"
+@@ -3076,8 +3077,10 @@ bool SurfaceFlinger::updateLayerSnapshots(VsyncId vsyncId, nsecs_t frameTimeNs,
+                  .forceUpdate = FlagManager::getInstance().frontend_caching_v0()
+                          ? frontend::LayerSnapshotBuilder::ForceUpdateFlags::ALL
+                          : frontend::LayerSnapshotBuilder::ForceUpdateFlags::NONE,
+-                 .includeMetadata = mCompositionEngine->getFeatureFlags().test(
+-                         compositionengine::Feature::kSnapshotLayerMetadata),
++                 .includeMetadata =
++                         base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_tasks", false) ||
++                         mCompositionEngine->getFeatureFlags().test(
++                                 compositionengine::Feature::kSnapshotLayerMetadata),
+                  .displays = mFrontEndDisplayInfos,
+                  .displayChanges = mFrontEndDisplayInfosChanged,
+                  .globalShadowSettings = mDrawingState.globalShadowSettings,
+@@ -3761,6 +3764,219 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+                 offloadGpuCompositedDisplays(std::move(*optionalOffloadedRefreshArgs));
+     }
+ 
++    // WindowManager tags every task root with METADATA_TASK_ID, and the
++    // snapshot builder inherits it through the complete task layer subtree.
++    // Render each such subtree into its own Denial-owned target. The physical
++    // output remains active during bring-up so Android keeps its ordinary
++    // scheduling and release-fence path while this split is validated.
++    if (base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_tasks", false)) {
++        struct DirectTaskFrame {
++            std::vector<std::pair<Layer*, sp<LayerFE>>> layers;
++            Rect sourceCrop;
++            bool hasCrop = false;
++            bool hasBuffer = false;
++        };
++        struct DirectTaskOutput {
++            sp<DroidloomNativeWindow> window;
++            std::unordered_map<uint64_t, std::shared_ptr<renderengine::ExternalTexture>> textures;
++            nsecs_t retryAfter = 0;
++            uint32_t retryAttempts = 0;
++            bool retired = false;
++            nsecs_t missingSince = 0;
++        };
++        static std::unordered_map<int32_t, DirectTaskOutput> taskOutputs;
++        std::unordered_map<int32_t, DirectTaskFrame> taskFrames;
++        std::unordered_map<int32_t, bool> liveTasks;
++
++        Rect displayBounds;
++        for (const auto& output : refreshArgs.outputs) {
++            if (output->getDisplayIdVariant().and_then(asPhysicalDisplayId) == pacesetterId) {
++                displayBounds = output->getState().layerStackSpace.getContent();
++                break;
++            }
++        }
++
++        for (const auto& [owner, layerFE] : layers) {
++            const auto* snapshot = layerFE->mSnapshot.get();
++            if (snapshot == nullptr) continue;
++            int32_t task = layerFE->getMetadata()->getInt32(gui::METADATA_TASK_ID, -1);
++            if (task <= 0) {
++                task = layerFE->getRelativeMetadata()->getInt32(gui::METADATA_TASK_ID, -1);
++            }
++            if (task <= 0) continue;
++            liveTasks[task] = true;
++            if (!snapshot->isVisible) continue;
++
++            auto& frame = taskFrames[task];
++            Rect bounds{snapshot->transformedBounds};
++            Rect clipped;
++            if (!displayBounds.isEmpty() && bounds.intersect(displayBounds, &clipped)) {
++                bounds = clipped;
++            }
++            if (!bounds.isEmpty()) {
++                if (!frame.hasCrop) {
++                    frame.sourceCrop = bounds;
++                    frame.hasCrop = true;
++                } else {
++                    frame.sourceCrop.left = std::min(frame.sourceCrop.left, bounds.left);
++                    frame.sourceCrop.top = std::min(frame.sourceCrop.top, bounds.top);
++                    frame.sourceCrop.right = std::max(frame.sourceCrop.right, bounds.right);
++                    frame.sourceCrop.bottom = std::max(frame.sourceCrop.bottom, bounds.bottom);
++                }
++            }
++            frame.hasBuffer |= snapshot->externalTexture != nullptr;
++            sp<LayerFE> copy = getFactory().createLayerFE(snapshot->name, owner);
++            copy->mSnapshot = std::make_unique<frontend::LayerSnapshot>(*snapshot);
++            frame.layers.emplace_back(owner, std::move(copy));
++        }
++
++        // A task output owns exactly one Denial window. Keep it across short
++        // transition gaps, but retire it when WindowManager has actually
++        // removed the task subtree. Destroying the native window sends an
++        // explicit retirement transaction to Composer, which destroys the
++        // ordinary Denial window through its normal lifecycle.
++        const nsecs_t taskNow = systemTime();
++        for (auto output = taskOutputs.begin(); output != taskOutputs.end();) {
++            if (liveTasks.find(output->first) != liveTasks.end()) {
++                output->second.missingSince = 0;
++                ++output;
++                continue;
++            }
++            if (output->second.missingSince == 0) {
++                output->second.missingSince = taskNow;
++                ++output;
++                continue;
++            }
++            if (taskNow - output->second.missingSince < 250'000'000) {
++                ++output;
++                continue;
++            }
++            ALOGI("Retiring Denial-native output for destroyed Android task %d", output->first);
++            output = taskOutputs.erase(output);
++        }
++
++        for (auto& [task, frame] : taskFrames) {
++            if (!frame.hasCrop || !frame.hasBuffer || frame.layers.empty()) continue;
++            auto& taskOutput = taskOutputs[task];
++            if (taskOutput.retired) continue;
++            if (!taskOutput.window) {
++                if (systemTime() < taskOutput.retryAfter) continue;
++                status_t initializationStatus = NO_ERROR;
++                taskOutput.window =
++                        DroidloomNativeWindow::createForTask(task, &initializationStatus);
++                if (!taskOutput.window) {
++                    if (initializationStatus == NAME_NOT_FOUND &&
++                        ++taskOutput.retryAttempts >= 24) {
++                        // WindowManager also tags hidden HOME/system tasks. They are
++                        // deliberately absent from Composer's explicit task allowlist;
++                        // permanently retire them after a six-second window that still
++                        // covers the launcher-to-SurfaceFlinger registration race.
++                        taskOutput.retired = true;
++                        ALOGI("Retired unregistered Android task %d from Denial output", task);
++                    } else {
++                        if (initializationStatus != NAME_NOT_FOUND) {
++                            taskOutput.retryAttempts = 0;
++                        }
++                        const nsecs_t delay =
++                                initializationStatus == NAME_NOT_FOUND ||
++                                        initializationStatus == WOULD_BLOCK
++                                ? 250'000'000
++                                : 5'000'000'000;
++                        taskOutput.retryAfter = systemTime() + delay;
++                    }
++                    continue;
++                }
++                taskOutput.retryAttempts = 0;
++                ALOGI("Created Denial-native output for Android task %d", task);
++            }
++
++            ANativeWindow* nativeWindow = taskOutput.window.get();
++            ANativeWindowBuffer* nativeBuffer = nullptr;
++            int acquireFence = -1;
++            status_t status = nativeWindow->dequeueBuffer(nativeWindow, &nativeBuffer,
++                                                           &acquireFence);
++            base::unique_fd targetAcquireFence(acquireFence);
++            if (status != NO_ERROR || nativeBuffer == nullptr) {
++                ALOGE("Failed to acquire target for Android task %d: %d", task, status);
++                continue;
++            }
++
++            sp<GraphicBuffer> graphicBuffer = GraphicBuffer::from(nativeBuffer);
++            auto& texture = taskOutput.textures[graphicBuffer->getId()];
++            if (!texture) {
++                texture = std::make_shared<renderengine::impl::ExternalTexture>(
++                        graphicBuffer, getRenderEngine(),
++                        renderengine::impl::ExternalTexture::Usage::WRITEABLE);
++            }
++
++            std::unique_ptr<compositionengine::CompositionEngine> compositionEngine =
++                    mFactory.createCompositionEngine();
++            compositionEngine->setRenderEngine(mRenderEngine.get());
++            compositionEngine->setHwComposer(mHWComposer.get());
++            // Denial consumes the exported dma-buf as ordinary SDR sRGB.
++            // Leaving this UNKNOWN lets RenderEngine choose a capture profile
++            // that does not describe the pixels handed to Wayland, visibly
++            // lifting dark colors and reducing saturation.
++            compositionengine::Output::ColorProfile colorProfile{
++                    .dataspace = ui::Dataspace::V0_SRGB,
++                    .renderIntent = ui::RenderIntent::TONE_MAP_COLORIMETRIC,
++            };
++            const ui::Size targetSize{nativeBuffer->width, nativeBuffer->height};
++            const Rect compositionCrop{
++                    frame.sourceCrop.left,
++                    frame.sourceCrop.top,
++                    frame.sourceCrop.left + targetSize.width,
++                    frame.sourceCrop.top + targetSize.height,
++            };
++            auto output = createScreenCaptureOutput(
++                    ScreenCaptureOutputArgs{.compositionEngine = *compositionEngine,
++                                            .colorProfile = colorProfile,
++                                            .layerStack = frame.layers.back()
++                                                                  .second->getCompositionState()
++                                                                  ->outputFilter.layerStack,
++                                            // Preserve 1:1 pixels. The Android task and the
++                                            // Denial-owned target share physical-pixel bounds;
++                                            // never hide a producer-size mismatch by scaling the
++                                            // last frame into a differently sized target.
++                                            .sourceCrop = compositionCrop,
++                                            .buffer = texture,
++                                            .displayIdVariant = DisplayIdVariant{pacesetterId},
++                                            .reqBufferSize = targetSize,
++                                            .sdrWhitePointNits = 500.0f,
++                                            .displayBrightnessNits = 500.0f,
++                                            .targetBrightness = 1.0f,
++                                            .layerAlpha = 0.0f,
++                                            .disableBlur = false,
++                                            .treat170mAsSrgb = mTreat170mAsSrgb,
++                                            .dimInGammaSpaceForEnhancedScreenshots = false,
++                                            // This is a trusted, direct composition target
++                                            // owned by Droidloom/Denial, not an app-visible
++                                            // capture. Secure layers must retain their real
++                                            // contents on this output.
++                                            .isSecure = true,
++                                            .enableLocalTonemapping = false,
++                                            .debugName = base::StringPrintf(
++                                                    "Droidloom task %d", task)});
++            std::vector<sp<compositionengine::LayerFE>> taskLayers;
++            taskLayers.reserve(frame.layers.size());
++            for (auto& [_, layer] : frame.layers) taskLayers.push_back(std::move(layer));
++            compositionengine::CompositionRefreshArgs taskRefresh{
++                    .outputs = {output},
++                    .layers = std::move(taskLayers),
++                    .updatingOutputGeometryThisFrame = true,
++                    .updatingGeometryThisFrame = true,
++            };
++            compositionEngine->present(taskRefresh);
++            const sp<Fence>& renderFence =
++                    output->getRenderSurface()->getClientTargetAcquireFence();
++            const int readyFence = renderFence != Fence::NO_FENCE ? renderFence->dup() : -1;
++            status = nativeWindow->queueBuffer(nativeWindow, nativeBuffer, readyFence);
++            if (status != NO_ERROR) {
++                ALOGE("Failed to present Android task %d: %d", task, status);
++            }
++        }
++    }
++
+     mCompositionEngine->present(refreshArgs);
+ 
+     finalizeReadback(refreshArgs.outputs);
+@@ -4833,8 +5049,18 @@ sp<DisplayDevice> SurfaceFlinger::setupNewDisplayDeviceInternal(
+         creationArgs.supportedPerFrameMetadata = getHwComposer().getSupportedPerFrameMetadata(*id);
+     }
+ 
+-    compositionSurface->allocateBuffers();
+-    sp<ANativeWindow> nativeWindow = compositionSurface;
++    sp<ANativeWindow> nativeWindow;
++    if (state.isPhysical() &&
++        base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_direct", false)) {
++        const auto& physical = state.getPhysical();
++        const ui::Size resolution = physical.activeMode->getResolution();
++        nativeWindow = DroidloomNativeWindow::create(resolution.width, resolution.height);
++        LOG_ALWAYS_FATAL_IF(!nativeWindow,
++                            "Droidloom direct SurfaceFlinger render window is unavailable");
++    } else {
++        compositionSurface->allocateBuffers();
++        nativeWindow = compositionSurface;
++    }
+     creationArgs.nativeWindow = nativeWindow;
+ 
+     // Make sure that composition can never be stalled by a virtual display

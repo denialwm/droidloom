@@ -13,7 +13,7 @@ the capabilities of 0039 stay as they are.
 From Gibbz's patch in denialwm/droidloom#67, checked on barbet.
 
 diff --git a/health/aidl/default/android.hardware.health-service.example.rc b/health/aidl/default/android.hardware.health-service.example.rc
-index 0e99c47..0f91dbe 100644
+index eeb87a1..a050b0f 100644
 --- a/health/aidl/default/android.hardware.health-service.example.rc
 +++ b/health/aidl/default/android.hardware.health-service.example.rc
 @@ -1,4 +1,5 @@

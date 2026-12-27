@@ -1,5 +1,5 @@
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index d1d289d..9e7311f 100644
+index fcb4ce6..a57ceee 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -248,12 +248,12 @@ bool configurationEvent(ConfigCache& cache, const std::vector<uint32_t>& words,
@@ -48,7 +48,7 @@ index d1d289d..9e7311f 100644
      const bool accepted = presentFrame(output, width, height);
      if (!accepted) invalidate();
 diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
-index 9dc4ec8..e5f3151 100644
+index 6831be6..bb9f7f2 100644
 --- a/services/surfaceflinger/DroidloomLayers.h
 +++ b/services/surfaceflinger/DroidloomLayers.h
 @@ -3,6 +3,7 @@
@@ -128,7 +128,7 @@ index a7214de..3466c07 100644
      const uint32_t mExpectedWidth;
      const uint32_t mExpectedHeight;
 diff --git a/services/surfaceflinger/ScreenCaptureOutput.cpp b/services/surfaceflinger/ScreenCaptureOutput.cpp
-index 53f755c..54c0207 100644
+index 7936ad9..00979ae 100644
 --- a/services/surfaceflinger/ScreenCaptureOutput.cpp
 +++ b/services/surfaceflinger/ScreenCaptureOutput.cpp
 @@ -21,6 +21,7 @@
@@ -139,9 +139,9 @@ index 53f755c..54c0207 100644
  #include <compositionengine/CompositionEngine.h>
  #include <compositionengine/OutputLayer.h>
  #include <compositionengine/LayerFECompositionState.h>
-@@ -43,11 +44,14 @@ std::shared_ptr<ScreenCaptureOutput> createScreenCaptureOutput(ScreenCaptureOutp
-                                     args.dimInGammaSpaceForEnhancedScreenshots,
-                                     args.enableLocalTonemapping);
+@@ -45,11 +46,14 @@ std::shared_ptr<ScreenCaptureOutput> createScreenCaptureOutput(ScreenCaptureOutp
+                                          args.dimInGammaSpaceForEnhancedScreenshots,
+                                          args.enableLocalTonemapping);
      output->editState().isSecure = args.isSecure;
 -    output->editState().isProtected = args.buffer->getUsage() & GRALLOC_USAGE_PROTECTED;
 +    LOG_ALWAYS_FATAL_IF(!args.buffer && !args.droidloomGeometryOnly,
@@ -157,10 +157,10 @@ index 53f755c..54c0207 100644
      output->editState().clientTargetBrightness = args.targetBrightness;
      output->editState().treat170mAsSrgb = args.treat170mAsSrgb;
 diff --git a/services/surfaceflinger/ScreenCaptureOutput.h b/services/surfaceflinger/ScreenCaptureOutput.h
-index 67292f3..a335a97 100644
+index bc01f21..57172a8 100644
 --- a/services/surfaceflinger/ScreenCaptureOutput.h
 +++ b/services/surfaceflinger/ScreenCaptureOutput.h
-@@ -43,6 +43,8 @@ struct ScreenCaptureOutputArgs {
+@@ -46,6 +46,8 @@ struct ScreenCaptureOutputArgs {
      bool isSecure = false;
      bool enableLocalTonemapping = false;
      std::string debugName;
@@ -170,7 +170,7 @@ index 67292f3..a335a97 100644
  
  // ScreenCaptureOutput is used to compose a set of layers into a preallocated buffer.
 diff --git a/services/surfaceflinger/ScreenCaptureRenderSurface.h b/services/surfaceflinger/ScreenCaptureRenderSurface.h
-index 8c7db91..ee4f68a 100644
+index 25008f9..bdd3e2c 100644
 --- a/services/surfaceflinger/ScreenCaptureRenderSurface.h
 +++ b/services/surfaceflinger/ScreenCaptureRenderSurface.h
 @@ -29,8 +29,9 @@ namespace android {
@@ -185,7 +185,7 @@ index 8c7db91..ee4f68a 100644
  
      // Droidloom rotates host targets without rebuilding the output/layer state.
      void setBuffer(std::shared_ptr<renderengine::ExternalTexture> buffer) {
-@@ -57,7 +58,7 @@ public:
+@@ -59,7 +60,7 @@ public:
  
      const ui::Size& getSize() const override { return mSize; }
  
@@ -195,10 +195,10 @@ index 8c7db91..ee4f68a 100644
      void setDisplaySize(const ui::Size&) override {}
  
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 980d71c..160afef 100644
+index f107adb..3759c33 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3637,30 +3637,12 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3953,30 +3953,12 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  ALOGI("Created Denial-native output for Android task %d", task);
              }
  
@@ -230,7 +230,7 @@ index 980d71c..160afef 100644
              const Rect compositionCrop{
                      frame.sourceCrop.left,
                      frame.sourceCrop.top,
-@@ -3675,13 +3657,6 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3991,13 +3973,6 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                      taskOutput.output->getState().layerFilter.layerStack != layerStack ||
                      taskOutput.pacesetter != pacesetterId;
              if (taskOutput.targetSize != targetSize) taskOutput.textures.clear();
@@ -244,7 +244,7 @@ index 980d71c..160afef 100644
              if (resetOutput) {
                  taskOutput.pacesetter = pacesetterId;
                  taskOutput.compositionCrop = compositionCrop;
-@@ -3695,7 +3670,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4011,7 +3986,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                                              // never hide a producer-size mismatch by scaling the
                                              // last frame into a differently sized target.
                                              .sourceCrop = compositionCrop,
@@ -253,7 +253,7 @@ index 980d71c..160afef 100644
                                              .displayIdVariant = DisplayIdVariant{pacesetterId},
                                              .reqBufferSize = targetSize,
                                              .sdrWhitePointNits = 500.0f,
-@@ -3712,10 +3687,11 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4028,10 +4003,11 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                                              .isSecure = true,
                                              .enableLocalTonemapping = false,
                                              .debugName = base::StringPrintf(
@@ -267,7 +267,7 @@ index 980d71c..160afef 100644
              const bool forceGeometry = resetOutput || layersChanged || taskOutput.invalidated;
              std::vector<sp<compositionengine::LayerFE>> taskLayers;
              taskLayers.reserve(frame.layers.size());
-@@ -3738,11 +3714,44 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4054,11 +4030,44 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  output->updateColorProfile(taskRefresh);
                  output->updateCompositionState(taskRefresh);
                  if (taskOutput.window->presentLayers(*output, targetSize.width, targetSize.height, *this)) {

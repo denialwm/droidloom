@@ -1,20 +1,8 @@
-diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
---- a/services/surfaceflinger/SurfaceFlinger.cpp
-+++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3655,6 +3655,9 @@
-                     .updatingGeometryThisFrame = true,
-             };
-             compositionEngine->present(taskRefresh);
-+            // Reuse CompositionEngine's transformed/clipped opaque coverage.
-+            // A gap keeps real task transparency; never infer opacity from the app ID.
-+            taskOutput.window->setContentOpaque(output->getState().undefinedRegion.isEmpty());
-             const sp<Fence>& renderFence =
-                     output->getRenderSurface()->getClientTargetAcquireFence();
-             if (renderFence->isValid()) {
 diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfaceflinger/DroidloomNativeWindow.cpp
+index 3c53df2..016ffd9 100644
 --- a/services/surfaceflinger/DroidloomNativeWindow.cpp
 +++ b/services/surfaceflinger/DroidloomNativeWindow.cpp
-@@ -86,6 +86,7 @@
+@@ -86,6 +86,7 @@ enum class Opcode : uint16_t {
      Ack = 7,
      Error = 8,
      Retire = 9,
@@ -22,7 +10,7 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfac
  };
  
  struct ReceivedRecord {
-@@ -344,6 +345,11 @@
+@@ -344,6 +345,11 @@ status_t DroidloomNativeWindow::initialize() {
      return NO_ERROR;
  }
  
@@ -34,7 +22,7 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfac
  int DroidloomNativeWindow::dequeueBuffer(ANativeWindowBuffer** output, int* fenceFd) {
      if (output == nullptr || fenceFd == nullptr) return BAD_VALUE;
      std::lock_guard lock(mMutex);
-@@ -485,7 +491,7 @@
+@@ -485,7 +491,7 @@ int DroidloomNativeWindow::queueBuffer(ANativeWindowBuffer* buffer, int fenceFd)
      const auto found = mBufferIds.find(buffer);
      if (found == mBufferIds.end() || mDequeued.count(found->second) == 0) return BAD_VALUE;
      const uint64_t id = found->second;
@@ -43,7 +31,7 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfac
      if (status == NO_ERROR) status = receiveAck();
      mDequeued.erase(id);
      ALOGV("Queued Denial target %" PRIu64 "; status=%d, %zu buffers remain dequeued", id,
-@@ -596,9 +602,14 @@
+@@ -596,9 +602,14 @@ status_t DroidloomNativeWindow::sendRequest(uint16_t opcode, uint64_t buffer, in
      std::vector<uint8_t> payload;
      appendU64(payload, mDisplay);
      if (static_cast<Opcode>(opcode) == Opcode::Present ||
@@ -59,9 +47,10 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfac
      return sendRecord(mSocket.get(), makeRecord(static_cast<Opcode>(opcode), payload, descriptors),
                        fenceFd);
 diff --git a/services/surfaceflinger/DroidloomNativeWindow.h b/services/surfaceflinger/DroidloomNativeWindow.h
+index 220474d..27a85ad 100644
 --- a/services/surfaceflinger/DroidloomNativeWindow.h
 +++ b/services/surfaceflinger/DroidloomNativeWindow.h
-@@ -35,6 +35,7 @@
+@@ -35,6 +35,7 @@ public:
  
      DroidloomNativeWindow(uint64_t task, uint32_t expectedWidth, uint32_t expectedHeight);
      ~DroidloomNativeWindow() override;
@@ -69,7 +58,7 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.h b/services/surfacef
  
  private:
      struct Target {
-@@ -72,6 +73,7 @@
+@@ -72,6 +73,7 @@ private:
      int mFormat = HAL_PIXEL_FORMAT_RGBA_8888;
      ui::Dataspace mDataspace = ui::Dataspace::UNKNOWN;
      bool mConnected = false;
@@ -77,3 +66,17 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.h b/services/surfacef
      android::base::unique_fd mSocket;
      std::unordered_map<uint64_t, Target> mTargets;
      std::unordered_map<const ANativeWindowBuffer*, uint64_t> mBufferIds;
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index d3d1238..1feff2a 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -3987,6 +3987,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+                     .updatingGeometryThisFrame = true,
+             };
+             compositionEngine->present(taskRefresh);
++            // Reuse CompositionEngine's transformed/clipped opaque coverage.
++            // A gap keeps real task transparency; never infer opacity from the app ID.
++            taskOutput.window->setContentOpaque(output->getState().undefinedRegion.isEmpty());
+             const sp<Fence>& renderFence =
+                     output->getRenderSurface()->getClientTargetAcquireFence();
+             if (renderFence->isValid()) {

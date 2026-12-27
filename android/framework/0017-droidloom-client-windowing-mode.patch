@@ -11,13 +11,13 @@ Translate WINDOWING_MODE_FREEFORM to WINDOWING_MODE_FULLSCREEN on client-facing
 Configuration copies while keeping system_server's own state and embedded
 MULTI_WINDOW or PINNED modes untouched. Gated by DroidloomTaskBackend.ENABLED.
 
-Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+Baseline: frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451.
 
 diff --git a/services/core/java/com/android/server/wm/ActivityRecord.java b/services/core/java/com/android/server/wm/ActivityRecord.java
-index bd5c72a6e..76b799f5c 100644
+index 7e0ef6e..b5d8245 100644
 --- a/services/core/java/com/android/server/wm/ActivityRecord.java
 +++ b/services/core/java/com/android/server/wm/ActivityRecord.java
-@@ -1392,7 +1392,8 @@ final class ActivityRecord extends WindowToken {
+@@ -1439,7 +1439,8 @@ final class ActivityRecord extends WindowToken {
                  config);
  
          final MoveToDisplayItem item =
@@ -27,7 +27,7 @@ index bd5c72a6e..76b799f5c 100644
          mAtmService.getLifecycleManager().scheduleTransactionItem(app.getThread(), item);
      }
  
-@@ -1407,7 +1408,8 @@ final class ActivityRecord extends WindowToken {
+@@ -1454,7 +1455,8 @@ final class ActivityRecord extends WindowToken {
                  + "config: %s", this, config);
  
          final ActivityConfigurationChangeItem item = new ActivityConfigurationChangeItem(token,
@@ -37,7 +37,7 @@ index bd5c72a6e..76b799f5c 100644
          mAtmService.getLifecycleManager().scheduleTransactionItem(app.getThread(), item);
      }
  
-@@ -8968,8 +8970,9 @@ final class ActivityRecord extends WindowToken {
+@@ -9189,8 +9191,9 @@ final class ActivityRecord extends WindowToken {
                  (andResume ? "RESUMED" : "PAUSED"), this, Debug.getCallers(6));
          final ClientTransactionItem callbackItem = new ActivityRelaunchItem(token,
                  pendingResults, pendingNewIntents, configChangeFlags,
@@ -50,10 +50,10 @@ index bd5c72a6e..76b799f5c 100644
          final ActivityLifecycleItem lifecycleItem;
          if (andResume) {
 diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
-index 81f96768b..458c53e88 100644
+index 4edc129..8eeaefc 100644
 --- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
 +++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
-@@ -7655,7 +7655,8 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
+@@ -8015,7 +8015,8 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
                          wpc.mName, wpc.getConfiguration());
                  // The "info" can be the target of instrumentation.
                  return new PreBindInfo(compatibilityInfoForPackageLocked(info),
@@ -64,11 +64,11 @@ index 81f96768b..458c53e88 100644
          }
  
 diff --git a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
-index 5556bad5a..d6c93739f 100644
+index 7bebb35..79fd729 100644
 --- a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
 +++ b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
-@@ -1051,7 +1051,8 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks {
-                         : mService.mPackageUpdateManager.getPersistentStateForTask(task);
+@@ -1078,7 +1078,8 @@ public class ActivityTaskSupervisor implements RecentTasks.Callbacks, OnRoleHold
+                         : mService.mPackageUpdateManager.getPersistentStateForTask(task, r);
          final LaunchActivityItem launchActivityItem = new LaunchActivityItem(r.token,
                  r.intent, System.identityHashCode(r), r.info,
 -                procConfig, overrideConfig, deviceId,
@@ -78,7 +78,7 @@ index 5556bad5a..d6c93739f 100644
                  proc.getReportedProcState(), r.getSavedState(), persistentState,
                  results, newIntents, r.takeSceneTransitionInfo(), isTransitionForward,
 diff --git a/services/core/java/com/android/server/wm/WindowContextListenerController.java b/services/core/java/com/android/server/wm/WindowContextListenerController.java
-index eb090ffe5..2d81b2e2b 100644
+index 6d5d08d..04a9f67 100644
 --- a/services/core/java/com/android/server/wm/WindowContextListenerController.java
 +++ b/services/core/java/com/android/server/wm/WindowContextListenerController.java
 @@ -390,7 +390,8 @@ class WindowContextListenerController {
@@ -92,10 +92,10 @@ index eb090ffe5..2d81b2e2b 100644
          }
  
 diff --git a/services/core/java/com/android/server/wm/WindowProcessController.java b/services/core/java/com/android/server/wm/WindowProcessController.java
-index 845d861d6..efdffd325 100644
+index d54b075..169261e 100644
 --- a/services/core/java/com/android/server/wm/WindowProcessController.java
 +++ b/services/core/java/com/android/server/wm/WindowProcessController.java
-@@ -492,7 +492,8 @@ public class WindowProcessController extends ConfigurationContainer<Configuratio
+@@ -521,7 +521,8 @@ public class WindowProcessController extends ConfigurationContainer<Configuratio
              synchronized (mLastReportedConfiguration) {
                  onConfigurationChangePreScheduled(mLastReportedConfiguration);
                  configurationChangeItem = new ConfigurationChangeItem(
@@ -105,7 +105,7 @@ index 845d861d6..efdffd325 100644
              }
              // Schedule immediately to make sure the app component (e.g. receiver, service) can get
              // the latest configuration in their lifecycle callbacks (e.g. onReceive, onCreate).
-@@ -1974,7 +1975,9 @@ public class WindowProcessController extends ConfigurationContainer<Configuratio
+@@ -2056,7 +2057,9 @@ public class WindowProcessController extends ConfigurationContainer<Configuratio
  
          onConfigurationChangePreScheduled(config);
          scheduleClientTransactionItem(
@@ -117,10 +117,10 @@ index 845d861d6..efdffd325 100644
  
      private void onConfigurationChangePreScheduled(@NonNull Configuration config) {
 diff --git a/services/core/java/com/android/server/wm/WindowState.java b/services/core/java/com/android/server/wm/WindowState.java
-index c48530eff..b6318b992 100644
+index 7a40622..a528ab9 100644
 --- a/services/core/java/com/android/server/wm/WindowState.java
 +++ b/services/core/java/com/android/server/wm/WindowState.java
-@@ -3833,8 +3833,10 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
+@@ -4136,8 +4136,10 @@ class WindowState extends WindowContainer<WindowState> implements WindowManagerP
          // activity restart. We instead hand back the last reported {@link MergedConfiguration}.
          if (useLatestConfig || (relayoutVisible && (mActivityRecord == null
                  || mActivityRecord.isVisibleRequested()))) {

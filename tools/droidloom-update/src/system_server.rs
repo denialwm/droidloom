@@ -17,7 +17,7 @@ use std::{
 
 const SERVICES: &str = "/system/framework/services.jar";
 // The header layout read below is that of this version (art/runtime/oat/oat.h).
-const OAT_VERSION: &[u8; 4] = b"275\0";
+const OAT_VERSION: &[u8; 4] = b"281\0";
 
 /// What an oat file says about how it was compiled.
 #[derive(Debug)]
@@ -69,16 +69,18 @@ fn read_oat(path: &Path) -> Result<Oat> {
         .find(|&offset| at(offset + 32) == Some(offset))
         .ok_or_else(|| format!("{} has no oat header", path.display()))?;
     if bytes.get(header + 4..header + 8) != Some(OAT_VERSION) {
-        return fail(format!("{} is not an oat version 275 file", path.display()));
+        return fail(format!("{} is not an oat version 281 file", path.display()));
     }
     let malformed = || format!("{} has a malformed oat header", path.display());
-    let store_size = at(header + 68).ok_or_else(malformed)?;
+    let store_size = at(header + 72).ok_or_else(malformed)?;
     let store = bytes
-        .get(header + 72..header + 72 + store_size)
+        .get(header + 76..header + 76 + store_size)
         .ok_or_else(malformed)?;
     let mut fields = store.split(|&b| b == 0).map(String::from_utf8_lossy);
     let mut keys = BTreeMap::new();
-    while let (Some(key), Some(value)) = (fields.next(), fields.next()) {
+    // Some values are padded with zeros.
+    while let Some(key) = fields.find(|field| !field.is_empty()) {
+        let value = fields.next().ok_or_else(malformed)?;
         keys.insert(key.into_owned(), value.into_owned());
     }
     let dex_files = header + at(header + 24).ok_or_else(malformed)?;
@@ -401,8 +403,8 @@ mod tests {
         let mut bytes = vec![0; header];
         // An earlier "oat\n" that is not the header must be skipped.
         bytes[8..12].copy_from_slice(b"oat\n");
-        let mut fields = [0u32; 17];
-        fields[6] = (72 + store.len()) as u32;
+        let mut fields = [0u32; 18];
+        fields[6] = (76 + store.len()) as u32;
         fields[8] = header as u32;
         bytes.extend_from_slice(b"oat\n");
         bytes.extend_from_slice(OAT_VERSION);

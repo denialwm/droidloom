@@ -7,10 +7,10 @@ gets the fill now; any other keeps a transparent target and its frames are
 not marked opaque. The fill appearing or going damages the whole target.
 
 diff --git a/services/surfaceflinger/ScreenCaptureOutput.cpp b/services/surfaceflinger/ScreenCaptureOutput.cpp
-index 303c8e2..b7b7420 100644
+index 6e98b46..ff433c2 100644
 --- a/services/surfaceflinger/ScreenCaptureOutput.cpp
 +++ b/services/surfaceflinger/ScreenCaptureOutput.cpp
-@@ -96,6 +96,7 @@ ftl::Future<std::monostate> ScreenCaptureOutput::present(
+@@ -100,6 +100,7 @@ ftl::Future<std::monostate> ScreenCaptureOutput::present(
          const auto& state = getState();
          Region damage = getDirtyRegion();
          bool samplesBehind = false;
@@ -18,7 +18,7 @@ index 303c8e2..b7b7420 100644
          for (const auto* outputLayer : getOutputLayersOrderedByZ()) {
              const auto* layer = outputLayer->getLayerFE().getCompositionState();
              // Normal physical displays receive buffer invalidation through
-@@ -129,8 +130,12 @@ ftl::Future<std::monostate> ScreenCaptureOutput::present(
+@@ -133,8 +134,12 @@ ftl::Future<std::monostate> ScreenCaptureOutput::present(
              samplesBehind |= snapshot.drawShadows() || snapshot.hasBlur() ||
                      snapshot.hasBorderSettings() || snapshot.hasBoxShadowSettings() ||
                      snapshot.postProcessShader != nullptr || layer->isTextureSamplingBehind;
@@ -32,7 +32,7 @@ index 303c8e2..b7b7420 100644
                  ? Region(state.displaySpace.getBoundsAsRect())
                  : state.transform.transform(damage).intersect(state.displaySpace.getBoundsAsRect());
      }
-@@ -274,6 +279,10 @@ ScreenCaptureOutput::generateClientCompositionRequests(
+@@ -289,6 +294,10 @@ ScreenCaptureOutput::generateClientCompositionRequests(
          }
      }
  
@@ -44,10 +44,10 @@ index 303c8e2..b7b7420 100644
      fillLayer.name = "ScreenCaptureFillLayer";
      fillLayer.source.buffer.buffer = nullptr;
 diff --git a/services/surfaceflinger/ScreenCaptureOutput.h b/services/surfaceflinger/ScreenCaptureOutput.h
-index a335a97..ac9849d 100644
+index 57172a8..a967e32 100644
 --- a/services/surfaceflinger/ScreenCaptureOutput.h
 +++ b/services/surfaceflinger/ScreenCaptureOutput.h
-@@ -60,6 +60,8 @@ public:
+@@ -63,6 +63,8 @@ public:
  
      void setDroidloomTarget(std::shared_ptr<renderengine::ExternalTexture> buffer);
      const Region& getDroidloomDamage() const { return mDroidloomDamage; }
@@ -56,7 +56,7 @@ index a335a97..ac9849d 100644
      ftl::Future<std::monostate> present(
              const compositionengine::CompositionRefreshArgs&) override;
  
-@@ -79,6 +81,7 @@ protected:
+@@ -82,6 +84,7 @@ protected:
  private:
      std::unordered_map<int32_t, aidl::android::hardware::graphics::composer3::Luts> generateLuts();
      bool mDroidloomTarget = false;
@@ -65,10 +65,10 @@ index a335a97..ac9849d 100644
      const Rect mSourceCrop;
      const ftl::Optional<DisplayIdVariant> mDisplayIdVariant;
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 380eb86..12cfa73 100644
+index b034031..2fecb88 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3886,9 +3886,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4202,9 +4202,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              taskOutput.window->setContentDamage(fullDamage
                              ? Rect(targetSize.width, targetSize.height)
                              : output->getDroidloomDamage().getBounds());

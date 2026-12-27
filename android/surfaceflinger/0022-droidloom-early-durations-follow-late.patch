@@ -1,28 +1,33 @@
 diff --git a/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp b/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
-index 8cbb17c..47f957f 100644
+index 31fa054..1ce629d 100644
 --- a/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
 +++ b/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
-@@ -351,13 +351,19 @@ VsyncConfigSet WorkDuration::constructOffsets(nsecs_t vsyncDuration) const {
+@@ -362,15 +362,24 @@ VsyncConfigSet WorkDuration::constructOffsets(nsecs_t vsyncDuration) const {
      };
  }
  
 +// Unset early durations follow the late ones. The members are not initialized
 +// while the delegated arguments are evaluated, so read the late properties again.
  WorkDuration::WorkDuration(Fps currentRefreshRate)
-       : WorkDuration(currentRefreshRate, getProperty("debug.sf.late.sf.duration").value_or(-1),
-                      getProperty("debug.sf.late.app.duration").value_or(-1),
--                     getProperty("debug.sf.early.sf.duration").value_or(mSfDuration),
--                     getProperty("debug.sf.early.app.duration").value_or(mAppDuration),
--                     getProperty("debug.sf.earlyGl.sf.duration").value_or(mSfDuration),
--                     getProperty("debug.sf.earlyGl.app.duration").value_or(mAppDuration),
-+                     getProperty("debug.sf.early.sf.duration")
-+                             .value_or(getProperty("debug.sf.late.sf.duration").value_or(-1)),
-+                     getProperty("debug.sf.early.app.duration")
-+                             .value_or(getProperty("debug.sf.late.app.duration").value_or(-1)),
-+                     getProperty("debug.sf.earlyGl.sf.duration")
-+                             .value_or(getProperty("debug.sf.late.sf.duration").value_or(-1)),
-+                     getProperty("debug.sf.earlyGl.app.duration")
-+                             .value_or(getProperty("debug.sf.late.app.duration").value_or(-1)),
-                      getProperty("debug.sf.hwc.min.duration").value_or(0)) {
+       : WorkDuration(currentRefreshRate,
+                      getWorkDurationProperty("debug.sf.late.sf.duration").value_or(-1),
+                      getWorkDurationProperty("debug.sf.late.app.duration").value_or(-1),
+-                     getWorkDurationProperty("debug.sf.early.sf.duration").value_or(mSfDuration),
+-                     getWorkDurationProperty("debug.sf.early.app.duration").value_or(mAppDuration),
+-                     getWorkDurationProperty("debug.sf.earlyGl.sf.duration").value_or(mSfDuration),
++                     getWorkDurationProperty("debug.sf.early.sf.duration")
++                             .value_or(getWorkDurationProperty("debug.sf.late.sf.duration")
++                                               .value_or(-1)),
++                     getWorkDurationProperty("debug.sf.early.app.duration")
++                             .value_or(getWorkDurationProperty("debug.sf.late.app.duration")
++                                               .value_or(-1)),
++                     getWorkDurationProperty("debug.sf.earlyGl.sf.duration")
++                             .value_or(getWorkDurationProperty("debug.sf.late.sf.duration")
++                                               .value_or(-1)),
+                      getWorkDurationProperty("debug.sf.earlyGl.app.duration")
+-                             .value_or(mAppDuration),
++                             .value_or(getWorkDurationProperty("debug.sf.late.app.duration")
++                                               .value_or(-1)),
+                      getWorkDurationProperty("debug.sf.hwc.min.duration").value_or(0)) {
      validateSysprops();
  }

@@ -1,5 +1,5 @@
 diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
-index 469a616..57f28dc 100644
+index 3a66426..078420b 100644
 --- a/services/inputflinger/InputManager.cpp
 +++ b/services/inputflinger/InputManager.cpp
 @@ -18,7 +18,11 @@
@@ -75,7 +75,7 @@ index 469a616..57f28dc 100644
  // Convert a binder interface into a raw pointer to an AIBinder.
  using IInputFlingerRustBootstrapCallback = aidl::com::android::server::inputflinger::
          IInputFlingerRust::IInputFlingerRustBootstrapCallback;
-@@ -182,6 +233,62 @@ InputManager::~InputManager() {
+@@ -191,6 +242,62 @@ InputManager::~InputManager() {
      stop();
  }
  
@@ -139,10 +139,10 @@ index 469a616..57f28dc 100644
      status_t result = mDispatcher->start();
      if (result) {
 diff --git a/services/inputflinger/InputManager.h b/services/inputflinger/InputManager.h
-index b1133fd..02c0cb7 100644
+index ec0591f..ce8f05e 100644
 --- a/services/inputflinger/InputManager.h
 +++ b/services/inputflinger/InputManager.h
-@@ -142,6 +142,8 @@ public:
+@@ -152,6 +152,8 @@ public:
      void monitor() override;
      void dump(std::string& dump) override;
  
@@ -152,10 +152,10 @@ index b1133fd..02c0cb7 100644
      binder::Status createInputChannel(const std::string& name,
                                        android::os::InputChannelCore* outChannel) override;
 diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
-index 2ac37b6..cb56f03 100644
+index d4673ba..eaec8c7 100644
 --- a/services/inputflinger/reader/EventHub.cpp
 +++ b/services/inputflinger/reader/EventHub.cpp
-@@ -2967,6 +2967,27 @@ void EventHub::createVirtualKeyboardLocked() {
+@@ -3114,6 +3114,27 @@ void EventHub::createVirtualKeyboardLocked() {
              InputDeviceClass::DPAD | InputDeviceClass::VIRTUAL;
      device->loadKeyMapLocked();
      addDeviceLocked(std::move(device));

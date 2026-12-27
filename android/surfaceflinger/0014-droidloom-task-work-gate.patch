@@ -1,5 +1,5 @@
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index 9e7311f..5e5bb74 100644
+index a57ceee..ce0d45e 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -15,6 +15,7 @@
@@ -106,7 +106,7 @@ index 9e7311f..5e5bb74 100644
                                     uint32_t height) {
      if (!droidloomAsyncReleasesEnabled()) return false;
 diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
-index e5f3151..bb90397 100644
+index bb9f7f2..14fd76e 100644
 --- a/services/surfaceflinger/DroidloomLayers.h
 +++ b/services/surfaceflinger/DroidloomLayers.h
 @@ -32,6 +32,7 @@ class DroidloomLayers {
@@ -177,10 +177,10 @@ index 0000000..bb8d04d
 +};
 +} // namespace android
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 160afef..2c7f44c 100644
+index 3759c33..3a2895a 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -139,6 +139,7 @@
+@@ -141,6 +141,7 @@
  #include "Display/PhysicalDisplay.h"
  #include "DisplayDevice.h"
  #include "DroidloomNativeWindow.h"
@@ -188,7 +188,7 @@ index 160afef..2c7f44c 100644
  #include "DisplayHardware/ComposerHal.h"
  #include "DisplayHardware/FramebufferSurface.h"
  #include "DisplayHardware/Hal.h"
-@@ -3463,9 +3464,11 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3779,9 +3780,11 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              Rect sourceCrop;
              bool hasCrop = false;
              bool hasBuffer = false;
@@ -200,7 +200,7 @@ index 160afef..2c7f44c 100644
              sp<DroidloomNativeWindow> window;
              std::unordered_map<uint64_t, std::shared_ptr<renderengine::ExternalTexture>> textures;
              std::unique_ptr<compositionengine::CompositionEngine> engine;
-@@ -3509,6 +3512,14 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3825,6 +3828,14 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              if (!snapshot->isVisible) continue;
  
              auto& frame = taskFrames[task];
@@ -215,7 +215,7 @@ index 160afef..2c7f44c 100644
              if (snapshot->inputInfo.applicationInfo.token != nullptr) {
                  // Layers are traversed in Z order, so the topmost visible activity wins.
                  frame.applicationToken = snapshot->inputInfo.applicationInfo.token;
-@@ -3530,16 +3541,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3846,16 +3857,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  }
              }
              frame.hasBuffer |= snapshot->externalTexture != nullptr;
@@ -235,7 +235,7 @@ index 160afef..2c7f44c 100644
          }
  
          std::unordered_map<int32_t, sp<IBinder>> taskInputTokens;
-@@ -3587,19 +3591,6 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3903,19 +3907,6 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  taskOutput.invalidated = true;
                  continue;
              }
@@ -255,7 +255,7 @@ index 160afef..2c7f44c 100644
              if (!taskOutput.window) {
                  if (systemTime() < taskOutput.retryAfter) continue;
                  status_t initializationStatus = NO_ERROR;
-@@ -3643,6 +3634,14 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3959,6 +3950,14 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  taskOutput.engine->setHwComposer(mHWComposer.get());
              }
              const ui::Size targetSize = taskOutput.window->getTargetSize(*this);
@@ -270,7 +270,7 @@ index 160afef..2c7f44c 100644
              const Rect compositionCrop{
                      frame.sourceCrop.left,
                      frame.sourceCrop.top,
-@@ -3656,6 +3655,43 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3972,6 +3971,43 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                      taskOutput.targetSize != targetSize ||
                      taskOutput.output->getState().layerFilter.layerStack != layerStack ||
                      taskOutput.pacesetter != pacesetterId;
@@ -314,7 +314,7 @@ index 160afef..2c7f44c 100644
              if (taskOutput.targetSize != targetSize) taskOutput.textures.clear();
              if (resetOutput) {
                  taskOutput.pacesetter = pacesetterId;
-@@ -3707,7 +3743,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4023,7 +4059,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              // Resolve the same occlusion, clipping and HWC geometry used by
              // normal composition, but export the original producer buffers
              // before invoking RenderEngine. This policy is application-neutral.
@@ -323,7 +323,7 @@ index 160afef..2c7f44c 100644
                  droidloomAsyncReleasesEnabled()) {
                  compositionengine::LayerFESet snapshots;
                  output->prepare(taskRefresh, snapshots);
-@@ -3715,6 +3751,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4031,6 +4067,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  output->updateCompositionState(taskRefresh);
                  if (taskOutput.window->presentLayers(*output, targetSize.width, targetSize.height, *this)) {
                      taskOutput.invalidated = false;
@@ -331,7 +331,7 @@ index 160afef..2c7f44c 100644
                      continue;
                  }
              }
-@@ -3779,6 +3816,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4095,6 +4132,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              const int readyFence = renderFence != Fence::NO_FENCE ? renderFence->dup() : -1;
              status = nativeWindow->queueBuffer(nativeWindow, nativeBuffer, readyFence);
              taskOutput.invalidated = status != NO_ERROR;

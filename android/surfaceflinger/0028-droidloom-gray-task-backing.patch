@@ -7,10 +7,10 @@ read as the window's background, not as black flashes. Screenshots keep
 their black fill.
 
 diff --git a/services/surfaceflinger/ScreenCaptureOutput.cpp b/services/surfaceflinger/ScreenCaptureOutput.cpp
-index 54c0207..303c8e2 100644
+index 00979ae..6e98b46 100644
 --- a/services/surfaceflinger/ScreenCaptureOutput.cpp
 +++ b/services/surfaceflinger/ScreenCaptureOutput.cpp
-@@ -277,7 +277,14 @@ ScreenCaptureOutput::generateClientCompositionRequests(
+@@ -292,7 +292,14 @@ ScreenCaptureOutput::generateClientCompositionRequests(
      compositionengine::LayerFE::LayerSettings fillLayer;
      fillLayer.name = "ScreenCaptureFillLayer";
      fillLayer.source.buffer.buffer = nullptr;
@@ -27,10 +27,10 @@ index 54c0207..303c8e2 100644
              FloatRect(static_cast<float>(mSourceCrop.left), static_cast<float>(mSourceCrop.top),
                        static_cast<float>(mSourceCrop.right),
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 661d9db..8159f4c 100644
+index 054c2a6..9130300 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3886,7 +3886,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4202,7 +4202,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              taskOutput.window->setContentDamage(fullDamage
                              ? Rect(targetSize.width, targetSize.height)
                              : output->getDroidloomDamage().getBounds());

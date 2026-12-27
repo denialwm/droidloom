@@ -1,7 +1,7 @@
 From: Droidloom <droidloom@localhost>
 Subject: [PATCH] battery: a Droidloom cell never shuts down for a flat battery
 
-Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+Baseline: frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451.
 
 BatteryService shuts Android down at 0 % unless the battery reports
 charging, and at a critical capacity level even while it charges. A cell
@@ -11,10 +11,10 @@ the host ran on, as on a charger too slow to show as charging
 (droidloom#120). The read-only Droidloom product marker confines this to
 Droidloom cells.
 diff --git a/services/core/java/com/android/server/BatteryService.java b/services/core/java/com/android/server/BatteryService.java
-index e0b36ab69..526b3c405 100644
+index 8da933f..e22cf0d 100644
 --- a/services/core/java/com/android/server/BatteryService.java
 +++ b/services/core/java/com/android/server/BatteryService.java
-@@ -612,7 +612,17 @@ public final class BatteryService extends SystemService {
+@@ -669,7 +669,17 @@ public final class BatteryService extends SystemService {
                      || mHealthInfo.batteryLevel > mLastLowBatteryWarningLevel);
      }
  

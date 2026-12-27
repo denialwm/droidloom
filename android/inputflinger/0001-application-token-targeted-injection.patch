@@ -34,10 +34,10 @@ index 8225dec..49740f3 100644
  
  } // namespace inputdispatcher
 diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
-index 0d27a09..014d301 100644
+index 8f2571f..4edfe78 100644
 --- a/services/inputflinger/dispatcher/InputDispatcher.cpp
 +++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
-@@ -611,16 +611,24 @@ bool isWindowOwnedBy(const sp<WindowInfoHandle>& windowHandle, gui::Pid pid, gui
+@@ -642,16 +642,23 @@ bool isWindowOwnedBy(const sp<WindowInfoHandle>& windowHandle, gui::Pid pid, gui
  // entry is a targeted injection whose uid target doesn't match the window owner.
  std::optional<std::string> verifyTargetedInjection(const sp<WindowInfoHandle>& window,
                                                     const EventEntry& entry) {
@@ -50,24 +50,23 @@ index 0d27a09..014d301 100644
      }
 -    const auto uid = *entry.injectionState->targetUid;
      if (window == nullptr) {
--        return StringPrintf("No valid window target for injection into uid %s.",
--                            uid.toString().c_str());
+-        return "No valid window target for injection into uid " + uid.toString() + ".";
 +        return "No valid window target for targeted injection.";
      }
 -    if (entry.injectionState->targetUid != window->getInfo()->ownerUid) {
+-        return "Injected event targeted at uid " + uid.toString() +
 +    if (entry.injectionState->targetApplicationToken != nullptr &&
 +        window->getApplicationToken() != entry.injectionState->targetApplicationToken) {
-+        return StringPrintf("Injected event targeted at an application token would be dispatched "
-+                            "to window '%s' belonging to another application token.",
-+                            window->getName().c_str());
++        return "Injected event targeted at an application token would be dispatched to window '" +
++                window->getName() + "' belonging to another application token.";
 +    }
 +    if (entry.injectionState->targetUid &&
 +        entry.injectionState->targetUid != window->getInfo()->ownerUid) {
-+        const auto uid = *entry.injectionState->targetUid;
-         return StringPrintf("Injected event targeted at uid %s would be dispatched to window '%s' "
-                             "owned by uid %s.",
-                             uid.toString().c_str(), window->getName().c_str(),
-@@ -1513,13 +1521,18 @@ void InputDispatcher::addRecentEventLocked(std::shared_ptr<const EventEntry> ent
++        return "Injected event targeted at uid " + entry.injectionState->targetUid->toString() +
+                 " would be dispatched to window '" + window->getName() + "' owned by uid " +
+                 window->getInfo()->ownerUid.toString() + ".";
+     }
+@@ -1672,13 +1679,18 @@ void InputDispatcher::addRecentEventLocked(std::shared_ptr<const EventEntry> ent
  
  sp<WindowInfoHandle> InputDispatcher::DispatcherWindowInfo::findTouchedWindowAt(
          ui::LogicalDisplayId displayId, float x, float y, bool isStylus,
@@ -87,7 +86,7 @@ index 0d27a09..014d301 100644
  
          const WindowInfo& info = *windowHandle->getInfo();
          if (!info.isSpy() && windowAcceptsTouchAt(info, displayId, x, y, isStylus)) {
-@@ -1529,6 +1542,20 @@ sp<WindowInfoHandle> InputDispatcher::DispatcherWindowInfo::findTouchedWindowAt(
+@@ -1688,6 +1700,20 @@ sp<WindowInfoHandle> InputDispatcher::DispatcherWindowInfo::findTouchedWindowAt(
      return nullptr;
  }
  
@@ -108,7 +107,7 @@ index 0d27a09..014d301 100644
  std::vector<InputTarget> InputDispatcher::DispatcherTouchState::findOutsideTargets(
          ui::LogicalDisplayId displayId, const sp<gui::WindowInfoHandle>& touchedWindow,
          int32_t pointerId, std::function<void()> dump) {
-@@ -2442,9 +2469,23 @@ Result<sp<WindowInfoHandle>, InputEventInjectionResult>
+@@ -2676,9 +2702,23 @@ std::expected<sp<WindowInfoHandle>, InputEventInjectionResult>
  InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventEntry& entry,
                                                 nsecs_t& nextWakeupTime) {
      ui::LogicalDisplayId displayId = getTargetDisplayId(entry);
@@ -129,12 +128,12 @@ index 0d27a09..014d301 100644
 +        ALOGW("Dropping targeted injected event because its application has no input window on "
 +              "display %s.",
 +              displayId.toString().c_str());
-+        return injectionError(InputEventInjectionResult::TARGET_MISMATCH);
++        return std::unexpected(InputEventInjectionResult::TARGET_MISMATCH);
 +    }
  
      // If there is no currently focused window and no focused application
      // then drop the event.
-@@ -2520,7 +2561,7 @@ InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventE
+@@ -2754,7 +2794,7 @@ InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventE
      // often anticipate pending UI changes when typing on a keyboard.
      // To obtain this behavior, we must serialize key events with respect to all
      // prior input events.
@@ -142,8 +141,8 @@ index 0d27a09..014d301 100644
 +    if (entry.type == EventEntry::Type::KEY && targetApplicationToken == nullptr) {
          if (shouldWaitToSendKeyLocked(currentTime, focusedWindowHandle->getName().c_str())) {
              nextWakeupTime = std::min(nextWakeupTime, *mKeyIsWaitingForEventsTimeout);
-             return injectionError(InputEventInjectionResult::PENDING);
-@@ -2592,10 +2633,14 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+             return std::unexpected(InputEventInjectionResult::PENDING);
+@@ -2826,10 +2866,14 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
          // Outside targets should be added upon first dispatched DOWN event. That means, this should
          // be a pointer that would generate ACTION_DOWN, *and* touch should not already be down.
          const bool isStylus = isPointerFromStylus(entry, pointerIndex);
@@ -160,7 +159,7 @@ index 0d27a09..014d301 100644
              targets += findOutsideTargets(displayId, newTouchedWindowHandle, pointer.id, dump);
          }
          LOG_IF(INFO, newTouchedWindowHandle == nullptr)
-@@ -2626,8 +2671,11 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+@@ -2860,8 +2904,11 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
              }
          }
  
@@ -174,7 +173,7 @@ index 0d27a09..014d301 100644
          if (newTouchedWindowHandle != nullptr) {
              // Process the foreground window first so that it is the first to receive the event.
              newTouchedWindows.insert(newTouchedWindows.begin(), newTouchedWindowHandle);
-@@ -2679,7 +2727,8 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+@@ -2913,7 +2960,8 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
                  // SCROLL because the wallpaper engine only supports touch events.  We would need to
                  // add a mechanism similar to View.onGenericMotionEvent to enable wallpapers to
                  // handle these events.
@@ -184,7 +183,7 @@ index 0d27a09..014d301 100644
                      windowHandle->getInfo()->inputConfig.test(
                              gui::WindowInfo::InputConfig::DUPLICATE_TOUCH_TO_WALLPAPER)) {
                      sp<WindowInfoHandle> wallpaper =
-@@ -2752,8 +2801,13 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+@@ -2986,8 +3034,13 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
              sp<WindowInfoHandle> oldTouchedWindowHandle =
                      tempTouchState.getFirstForegroundWindowHandle(entry.deviceId);
              LOG_ALWAYS_FATAL_IF(oldTouchedWindowHandle == nullptr);
@@ -199,7 +198,7 @@ index 0d27a09..014d301 100644
  
              // Verify targeted injection.
              if (const auto err = verifyTargetedInjection(newTouchedWindowHandle, entry); err) {
-@@ -2846,9 +2900,9 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
+@@ -3093,9 +3146,9 @@ InputDispatcher::DispatcherTouchState::findTouchedWindowTargets(
              if (err) errs += "\n  - " + *err;
          }
          if (!errs.empty()) {
@@ -209,26 +208,26 @@ index 0d27a09..014d301 100644
 +            ALOGW("Dropping targeted injection because a touched window does not match its "
 +                  "declared target:%s",
 +                  errs.c_str());
-             return injectionError(InputEventInjectionResult::TARGET_MISMATCH);
+             return std::unexpected(InputEventInjectionResult::TARGET_MISMATCH);
          }
      }
-@@ -4948,6 +5002,14 @@ InputEventInjectionResult InputDispatcher::injectInputEvent(const InputEvent* ev
+@@ -5280,6 +5333,14 @@ InputEventInjectionResult InputDispatcher::injectInputEvent(const InputEvent* ev
                                                              InputEventInjectionSync syncMode,
                                                              std::chrono::milliseconds timeout,
-                                                             uint32_t policyFlags) {
-+    return injectInputEventToApplication(event, targetUid, syncMode, timeout, policyFlags,
+                                                             uint32_t rawPolicyFlags) {
++    return injectInputEventToApplication(event, targetUid, syncMode, timeout, rawPolicyFlags,
 +                                         nullptr);
 +}
 +
 +InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
 +        const InputEvent* event, std::optional<gui::Uid> targetUid,
-+        InputEventInjectionSync syncMode, std::chrono::milliseconds timeout, uint32_t policyFlags,
-+        const sp<IBinder>& targetApplicationToken) {
++        InputEventInjectionSync syncMode, std::chrono::milliseconds timeout,
++        uint32_t rawPolicyFlags, const sp<IBinder>& targetApplicationToken) {
      Result<void> eventValidation = validateInputEvent(*event);
-     if (!eventValidation.ok()) {
+     if (!eventValidation.has_value()) {
          LOG(INFO) << "Injection failed: invalid event: " << eventValidation.error();
-@@ -4972,9 +5034,17 @@ InputEventInjectionResult InputDispatcher::injectInputEvent(const InputEvent* ev
-     if (policyFlags & POLICY_FLAG_FILTERED) {
+@@ -5306,9 +5367,17 @@ InputEventInjectionResult InputDispatcher::injectInputEvent(const InputEvent* ev
+     if (policyFlags.test(PolicyFlag::FILTERED)) {
          resolvedDeviceId = event->getDeviceId();
      }
 +    // A Droidloom key names the host keyboard it was typed on. Apps read its
@@ -246,7 +245,7 @@ index 0d27a09..014d301 100644
  
      std::queue<std::unique_ptr<EventEntry>> injectedEntries;
      switch (event->getType()) {
-@@ -5593,20 +5663,31 @@ bool InputDispatcher::DispatcherTouchState::canWindowReceiveMotion(
+@@ -5942,20 +6011,31 @@ bool InputDispatcher::DispatcherTouchState::canWindowReceiveMotion(
          return false;
      }
  
@@ -291,12 +290,12 @@ index 0d27a09..014d301 100644
  
      // Drop touch events if requested by input feature
 diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
-index a53f492..6be2824 100644
+index 89c5b3a..d203c7c 100644
 --- a/services/inputflinger/dispatcher/InputDispatcher.h
 +++ b/services/inputflinger/dispatcher/InputDispatcher.h
-@@ -116,6 +116,11 @@ public:
+@@ -120,6 +120,11 @@ public:
              android::os::InputEventInjectionSync syncMode, std::chrono::milliseconds timeout,
-             uint32_t policyFlags) override;
+             uint32_t rawPolicyFlags) override;
  
 +    android::os::InputEventInjectionResult injectInputEventToApplication(
 +            const InputEvent* event, std::optional<gui::Uid> targetUid,
@@ -306,7 +305,7 @@ index a53f492..6be2824 100644
      std::unique_ptr<VerifiedInputEvent> verifyInputEvent(const InputEvent& event) override;
  
      void setFocusedApplication(
-@@ -341,7 +346,12 @@ private:
+@@ -349,7 +354,12 @@ private:
          // Returns the touched window at the given location, excluding the ignoreWindow if provided.
          sp<android::gui::WindowInfoHandle> findTouchedWindowAt(
                  ui::LogicalDisplayId displayId, float x, float y, bool isStylus = false,

@@ -5,10 +5,10 @@ The shared host folders are mounts below the emulated volume, so uninstall
 cleaned Movies, and the app data stayed on disk.
 
 diff --git a/cmds/installd/InstalldNativeService.cpp b/cmds/installd/InstalldNativeService.cpp
-index 21dbf89..3b4921a 100644
+index d9479f1..152b974 100644
 --- a/cmds/installd/InstalldNativeService.cpp
 +++ b/cmds/installd/InstalldNativeService.cpp
-@@ -4239,7 +4239,13 @@ binder::Status InstalldNativeService::invalidateMounts() {
+@@ -4054,7 +4054,13 @@ binder::Status InstalldNativeService::invalidateMounts() {
          if (android::base::GetBoolProperty(kFuseProp, false)) {
              const std::regex kMntFuseRe =
                      std::regex(R"(^/mnt/pass_through/(0|[0-9]+/[A-Z0-9]{4}-[A-Z0-9]{4}).*)");

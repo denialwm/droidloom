@@ -1,13 +1,44 @@
+diff --git a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
+index 9e8adba..86c5eb1 100644
+--- a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
++++ b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
+@@ -2180,6 +2180,14 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
+                 editorInfo.hintLocales = hintsFromVirtualDevice;
+             }
+         }
++        if (android.os.SystemProperties.getBoolean(
++                "ro.vendor.droidloom.surfaceflinger_tasks", false)) {
++            editorInfo.extras = editorInfo.extras == null ? new android.os.Bundle()
++                    : new android.os.Bundle(editorInfo.extras);
++            editorInfo.extras.putInt("com.android.droidloom.ime.task",
++                    mWindowManagerInternal.getDroidloomImeTaskId(
++                            userData.mImeBindingState.mFocusedWindow, cs.mUid));
++        }
+         userData.mCurEditorInfo = editorInfo;
+ 
+         // Notify input manager if the connection state changes.
+diff --git a/services/core/java/com/android/server/wm/WindowManagerInternal.java b/services/core/java/com/android/server/wm/WindowManagerInternal.java
+index a483cce..6c2c5dd 100644
 --- a/services/core/java/com/android/server/wm/WindowManagerInternal.java
 +++ b/services/core/java/com/android/server/wm/WindowManagerInternal.java
-@@ -517,1 +517,4 @@
+@@ -522,6 +522,9 @@ public abstract class WindowManagerInternal {
+      *
+      * @return The token.
+      */
 +    /** Resolve the already validated IME client's exact window, without task enumeration. */
 +    public abstract int getDroidloomImeTaskId(IBinder window, int uid);
 +
      public abstract IBinder getFocusedWindowToken();
+ 
+     /**
+diff --git a/services/core/java/com/android/server/wm/WindowManagerService.java b/services/core/java/com/android/server/wm/WindowManagerService.java
+index 9ebefe8..1ff66dc 100644
 --- a/services/core/java/com/android/server/wm/WindowManagerService.java
 +++ b/services/core/java/com/android/server/wm/WindowManagerService.java
-@@ -8412,2 +8412,12 @@
+@@ -8658,6 +8658,16 @@ public class WindowManagerService extends IWindowManager.Stub
+             mInputManager.setInputFilter(filter);
+         }
+ 
 +        @Override
 +        public int getDroidloomImeTaskId(IBinder window, int uid) {
 +            synchronized (mGlobalLock) {
@@ -20,15 +51,4 @@
 +
          @Override
          public IBinder getFocusedWindowToken() {
---- a/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
-+++ b/services/core/java/com/android/server/inputmethod/InputMethodManagerService.java
-@@ -2267,1 +2267,9 @@
-+        if (android.os.SystemProperties.getBoolean(
-+                "ro.vendor.droidloom.surfaceflinger_tasks", false)) {
-+            editorInfo.extras = editorInfo.extras == null ? new android.os.Bundle()
-+                    : new android.os.Bundle(editorInfo.extras);
-+            editorInfo.extras.putInt("com.android.droidloom.ime.task",
-+                    mWindowManagerInternal.getDroidloomImeTaskId(
-+                            userData.mImeBindingState.mFocusedWindow, cs.mUid));
-+        }
-         userData.mCurEditorInfo = editorInfo;
+             synchronized (mGlobalLock) {

@@ -1,6 +1,8 @@
+diff --git a/services/inputflinger/Android.bp b/services/inputflinger/Android.bp
+index 15a4213..d9d4002 100644
 --- a/services/inputflinger/Android.bp
 +++ b/services/inputflinger/Android.bp
-@@ -192,6 +192,13 @@
+@@ -195,6 +195,13 @@ cc_library_shared {
      export_header_lib_headers: [
          "libinputflinger_headers",
      ],

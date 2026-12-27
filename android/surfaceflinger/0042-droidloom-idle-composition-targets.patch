@@ -71,10 +71,10 @@ index 7886437..8beb191 100644
  };
  
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 52b3d5f..2b1e9c2 100644
+index 36086e6..8ac897e 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3608,6 +3608,12 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3924,6 +3924,12 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
          // read the requested layer state rather than the snapshot list.
          std::optional<std::unordered_set<int32_t>> attachedTasks;
          for (auto output = taskOutputs.begin(); output != taskOutputs.end();) {

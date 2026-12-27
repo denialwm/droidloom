@@ -28,7 +28,7 @@ index e052024..eeb87a1 100644
  
  service vendor.charger /vendor/bin/hw/android.hardware.health-service.example --charger
 diff --git a/health/utils/libhealthloop/HealthLoop.cpp b/health/utils/libhealthloop/HealthLoop.cpp
-index 8501f33..ec99837 100644
+index 4ba1390..903d4a0 100644
 --- a/health/utils/libhealthloop/HealthLoop.cpp
 +++ b/health/utils/libhealthloop/HealthLoop.cpp
 @@ -69,7 +69,11 @@ int HealthLoop::RegisterEvent(int fd, BoundFunction func, EventWakeup wakeup) {

@@ -11,10 +11,12 @@ parser.add_argument('--source', type=pathlib.Path, default=repo / '.work/arch/bu
 parser.add_argument('--check', action='store_true')
 args = parser.parse_args()
 for interface, path, adapter in [
-    ('IStatusBar', 'statusbar/IStatusBar.aidl', 'EmptyStatusBar'),
-    ('IKeyguardService', 'policy/IKeyguardService.aidl', 'EmptyKeyguard'),
+    ('IStatusBar', 'com/android/internal/statusbar/IStatusBar.aidl', 'EmptyStatusBar'),
+    ('IKeyguardService', 'com/android/internal/policy/IKeyguardService.aidl', 'EmptyKeyguard'),
+    ('IBiometricSysuiEvents', 'android/hardware/biometrics/IBiometricSysuiEvents.aidl',
+     'EmptyBiometricEvents'),
 ]:
-    source = args.source / 'frameworks/base/core/java/com/android/internal' / path
+    source = args.source / 'frameworks/base/core/java' / path
     original = source.read_text()
     text = re.sub(r'/\*.*?\*/|//[^\n]*', '', original, flags=re.S)
     imports = re.findall(r'^import ([\w.]+);', text, flags=re.M)

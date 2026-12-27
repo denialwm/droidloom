@@ -1,6 +1,8 @@
+diff --git a/services/core/java/com/android/server/am/ActivityManagerShellCommand.java b/services/core/java/com/android/server/am/ActivityManagerShellCommand.java
+index 287ac5b..179c4e4 100644
 --- a/services/core/java/com/android/server/am/ActivityManagerShellCommand.java
 +++ b/services/core/java/com/android/server/am/ActivityManagerShellCommand.java
-@@ -228,6 +228,7 @@
+@@ -229,6 +229,7 @@ final class ActivityManagerShellCommand extends ShellCommand {
      private int mDisplayId;
      private int mTaskDisplayAreaFeatureId;
      private int mWindowingMode;
@@ -8,7 +10,7 @@
      private int mActivityType;
      private int mTaskId;
      private boolean mIsTaskOverlay;
-@@ -619,6 +620,7 @@
+@@ -625,6 +626,7 @@ final class ActivityManagerShellCommand extends ShellCommand {
          mDisplayId = INVALID_DISPLAY;
          mTaskDisplayAreaFeatureId = FEATURE_UNDEFINED;
          mWindowingMode = WINDOWING_MODE_UNDEFINED;
@@ -16,7 +18,7 @@
          mActivityType = ACTIVITY_TYPE_UNDEFINED;
          mTaskId = INVALID_TASK_ID;
          mIsTaskOverlay = false;
-@@ -688,6 +690,22 @@
+@@ -694,6 +696,22 @@ final class ActivityManagerShellCommand extends ShellCommand {
                      mTaskDisplayAreaFeatureId = Integer.parseInt(getNextArgRequired());
                  } else if (opt.equals("--windowingMode")) {
                      mWindowingMode = Integer.parseInt(getNextArgRequired());
@@ -39,7 +41,7 @@
                  } else if (opt.equals("--activityType")) {
                      mActivityType = Integer.parseInt(getNextArgRequired());
                  } else if (opt.equals("--task")) {
-@@ -840,8 +858,14 @@
+@@ -846,8 +864,14 @@ final class ActivityManagerShellCommand extends ShellCommand {
              int res;
              final long startTime = SystemClock.uptimeMillis();
              ActivityOptions options = null;
@@ -55,7 +57,7 @@
                  options.setLaunchDisplayId(mDisplayId);
              }
              if (mTaskDisplayAreaFeatureId != FEATURE_UNDEFINED) {
-@@ -5010,6 +5034,7 @@
+@@ -4985,6 +5009,7 @@ final class ActivityManagerShellCommand extends ShellCommand {
              pw.println("      --user <USER_ID> | current: Specify which user to run as; if not");
              pw.println("          specified then run as the current user.");
              pw.println("      --windowingMode <WINDOWING_MODE>: The windowing mode to launch the activity into.");

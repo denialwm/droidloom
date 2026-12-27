@@ -10,10 +10,10 @@ lane takes sixteen buffers. The layer keeps the colour description
 SurfaceFlinger gave it; a dataspace change still ends the lane.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index 868e759..ed8fbee 100644
+index d12a60f..1e07666 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
-@@ -253,7 +253,7 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+@@ -395,7 +395,7 @@ status_t BLASTBufferQueue::setAsRemoteFor(const sp<gui::IBLASTBufferQueue>& host
  // Frame lanes (Droidloom). While the compositor shows this queue's layer
  // directly on the host, it may grant the layer a lane through the buffer
  // release channel: a socket to the host. A plain frame (only the buffer
@@ -22,7 +22,7 @@ index 868e759..ed8fbee 100644
  // straight to the host, which shows it in the layer's place and releases it
  // through the same release channel, marked shown or refused instead of an
  // acquired-buffer count. While a lane is open or the host holds its frames,
-@@ -328,7 +328,8 @@ BBQLaneShape laneShape(const BufferItem& item, const Rect& crop, ui::Size size)
+@@ -476,7 +476,8 @@ BBQLaneShape laneShape(const BufferItem& item, const Rect& crop, ui::Size size)
                          static_cast<int32_t>(item.mDataSpace)};
  }
  
@@ -32,7 +32,7 @@ index 868e759..ed8fbee 100644
  
  // Why a frame cannot go on the lane: the first field that differs.
  const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
-@@ -377,8 +378,15 @@ const LaneHandle* laneHandle(const sp<GraphicBuffer>& buffer) {
+@@ -525,8 +526,15 @@ const LaneHandle* laneHandle(const sp<GraphicBuffer>& buffer) {
          c->height != buffer->getHeight() || c->modifier == UINT64_MAX || (c->usage & kProtected)) {
          return nullptr;
      }
@@ -49,10 +49,13 @@ index 868e759..ed8fbee 100644
      return c;
  }
  
-@@ -894,11 +902,12 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -1116,12 +1124,14 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+                            bufferItem.mScalingMode, crop);
  
      BBQLane& l = laneLocked();
-     const BBQLaneShape shape = laneShape(bufferItem, crop, mSize);
+-    const BBQLaneShape shape = laneShape(bufferItem, crop, ui::Size(mState.size.width, mState.size.height));
++    const BBQLaneShape shape =
++            laneShape(bufferItem, crop, ui::Size(mState.size.width, mState.size.height));
 +    // A desired present time goes with the frame: the host holds it until then.
      const bool plain = !bufferItem.mAutoRefresh && !bufferItem.mHdrMetadata.validTypes &&
 -            !bufferItem.mPictureProfileHandle.has_value() && bufferItem.mIsAutoTimestamp;
@@ -64,7 +67,7 @@ index 868e759..ed8fbee 100644
                  : needsDisconnect            ? "producer disconnect"
                  : shape != l.shape           ? laneShapeChange(shape, l.shape)
                  : !mPendingTransactions.empty() ? "merged transaction"
-@@ -1908,7 +1917,9 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
+@@ -2286,7 +2296,9 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
      if (!l.buffers.contains(id)) {
          const LaneHandle* c = laneHandle(buffer);
          if (!c || l.buffers.size() >= kLaneBuffers) return false;

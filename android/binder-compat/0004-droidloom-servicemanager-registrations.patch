@@ -13,7 +13,7 @@ by a live service registers again only from the same process. Outside a
 marked cell nothing changes.
 
 diff --git a/cmds/servicemanager/ServiceManager.cpp b/cmds/servicemanager/ServiceManager.cpp
-index 0697c36..21ca963 100644
+index fa2b473..ce772e9 100644
 --- a/cmds/servicemanager/ServiceManager.cpp
 +++ b/cmds/servicemanager/ServiceManager.cpp
 @@ -26,6 +26,7 @@
@@ -24,7 +24,7 @@ index 0697c36..21ca963 100644
  #include <thread>
  
  #if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
-@@ -137,6 +138,29 @@ struct AidlName {
+@@ -138,6 +139,29 @@ struct AidlName {
      }
  };
  
@@ -54,7 +54,7 @@ index 0697c36..21ca963 100644
  static std::string getAidlInstanceName(const vintf::ManifestInstance& instance) {
      return instance.package() + "." + instance.interface() + "/" + instance.instance();
  }
-@@ -540,6 +564,21 @@ Status ServiceManager::addService(const std::string& name, const sp<IBinder>& bi
+@@ -530,6 +554,21 @@ Status ServiceManager::addService(const std::string& name, const sp<IBinder>& bi
      }
  #endif  // !VENDORSERVICEMANAGER
  

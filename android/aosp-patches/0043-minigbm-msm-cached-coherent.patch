@@ -1,5 +1,5 @@
 diff --git a/msm.c b/msm.c
-index 90a602c..54434e4 100644
+index 33198e5..97c40d7 100644
 --- a/msm.c
 +++ b/msm.c
 @@ -36,6 +36,14 @@
@@ -72,7 +72,7 @@ index 90a602c..54434e4 100644
 +	drv->priv = priv;
 +
  	drv_add_combinations(drv, render_target_formats, ARRAY_SIZE(render_target_formats),
- 			     &LINEAR_METADATA, render_use_flags);
+ 			     &LINEAR_METADATA, render_use_flags | BO_USE_GPU_DATA_BUFFER);
  
 @@ -298,6 +347,12 @@ static int msm_init(struct driver *drv)
  	return 0;

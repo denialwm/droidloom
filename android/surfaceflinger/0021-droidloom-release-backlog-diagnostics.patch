@@ -191,7 +191,7 @@ index 6cd6776..612bcc3 100644
  };
  } // namespace android
 diff --git a/services/surfaceflinger/TransactionCallbackInvoker.cpp b/services/surfaceflinger/TransactionCallbackInvoker.cpp
-index 6d625a5..bae0ea6 100644
+index 9dc1078..71c0fa9 100644
 --- a/services/surfaceflinger/TransactionCallbackInvoker.cpp
 +++ b/services/surfaceflinger/TransactionCallbackInvoker.cpp
 @@ -24,8 +24,15 @@
@@ -210,7 +210,7 @@ index 6d625a5..bae0ea6 100644
  
  #include <binder/IInterface.h>
  #include <common/FlagManager.h>
-@@ -231,6 +238,10 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+@@ -235,6 +242,10 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
          // A release channel only depends on this buffer, never another app.
          for (auto& release : mBufferReleases) {
              const auto id = release.callbackId;
@@ -221,7 +221,7 @@ index 6d625a5..bae0ea6 100644
              enqueueDroidloomCallback({id}, {},
                      [release = std::move(release), mergers](DroidloomReadFences reads) {
                          auto it = mergers->find(release.callbackId);
-@@ -247,7 +258,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+@@ -251,7 +262,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
                          const auto status = release.channel->writeReleaseFence(
                                  release.callbackId, fence, release.currentMaxAcquiredBufferCount);
                          if (status != OK) ALOGE("Droidloom writeReleaseFence failed: %d", status);
@@ -230,7 +230,7 @@ index 6d625a5..bae0ea6 100644
          }
          for (auto& stats : listenerStatsToSend) {
              // Commit acknowledgements unblock BLAST's synchronized frame
-@@ -274,9 +285,18 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+@@ -278,9 +289,18 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
              for (auto& transaction : completions) {
                  std::vector<ReleaseCallbackId> ids;
                  std::vector<const void*> lanes;
@@ -249,7 +249,7 @@ index 6d625a5..bae0ea6 100644
                  }
                  ListenerStats completion;
                  completion.listener = stats.listener;
-@@ -295,7 +315,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+@@ -299,7 +319,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
                              }
                              interface_cast<ITransactionCompletedListener>(stats.listener)
                                      ->onTransactionCompleted(stats);

@@ -1,5 +1,5 @@
 diff --git a/Android.bp b/Android.bp
-index 71e6c62..0a4fe84 100644
+index 8c68088..41e4d2a 100644
 --- a/Android.bp
 +++ b/Android.bp
 @@ -39,6 +39,7 @@ filegroup {
@@ -10,7 +10,7 @@ index 71e6c62..0a4fe84 100644
          "drv.c",
          "drv_array_helpers.c",
          "drv_helpers.c",
-@@ -71,8 +72,16 @@ filegroup {
+@@ -71,10 +72,18 @@ filegroup {
  }
  
  generic_cflags = ["-DHAS_DMABUF_SYSTEM_HEAP"]
@@ -27,6 +27,8 @@ index 71e6c62..0a4fe84 100644
 +droidloom_x86_cflags = amd_cflags + intel_cflags
 +
  meson_cflags = ["-DDRV_MESON"]
+ msm_cflags = [
+     "-DDRV_MSM",
 @@ -89,6 +98,11 @@ mediatek_cflags = [
  
  cc_defaults {
@@ -48,24 +50,24 @@ index 71e6c62..0a4fe84 100644
          "intel": intel_cflags,
          "meson": meson_cflags,
          "msm": msm_cflags,
-@@ -142,6 +158,7 @@ cc_defaults {
- 
+@@ -144,6 +160,7 @@ cc_defaults {
      shared_libs: [
+         "libbinder_ndk",
          "libcutils",
 +        "libdl",
          "libdmabufheap",
          "libdrm",
          "libgralloctypes",
-@@ -194,6 +211,7 @@ cc_library {
-         android: {
+@@ -197,6 +214,7 @@ cc_library {
              shared_libs: [
+                 "libbinder_ndk",
                  "libcutils",
 +                "libdl",
                  "liblog",
              ],
              static_libs: [
 diff --git a/amdgpu.c b/amdgpu.c
-index be84519..b780aa8 100644
+index be84519..41c716a 100644
 --- a/amdgpu.c
 +++ b/amdgpu.c
 @@ -365,6 +365,7 @@ static int amdgpu_init(struct driver *drv)
@@ -135,23 +137,19 @@ index be84519..b780aa8 100644
  	return dri_bo_create_with_modifiers(priv->dri, bo, width, height, format, 0, modifiers,
  					    count);
  }
-@@ -679,8 +694,14 @@ static int amdgpu_import_bo(struct bo *bo, struct drv_import_fd_data *data)
+@@ -679,6 +694,12 @@ static int amdgpu_import_bo(struct bo *bo, struct drv_import_fd_data *data)
  		dri_tiling = combo->metadata.tiling != TILE_TYPE_LINEAR;
  	}
  
--	bo->meta.num_planes =
--	    dri_num_planes_from_modifier(priv->dri, data->format, data->format_modifier);
 +	if (!priv->dri) {
 +		/* Preserve explicit modifier metadata while PRIME imports the GEM object;
 +		 * Mesa's Android EGL path consumes the modifier independently. */
 +		bo->meta.num_planes = drv_num_planes_from_format(data->format);
 +		return drv_prime_bo_import(bo, data);
 +	}
-+	bo->meta.num_planes =
-+	    dri_num_planes_from_modifier(priv->dri, data->format, data->format_modifier);
+ 	bo->meta.num_planes =
+ 	    dri_num_planes_from_modifier(priv->dri, data->format, data->format_modifier);
  
- 	if (dri_tiling)
- 		return dri_bo_import(priv->dri, bo, data);
 @@ -848,6 +869,8 @@ static size_t amdgpu_num_planes_from_modifier(struct driver *drv, uint32_t forma
  					      uint64_t modifier)
  {
@@ -162,7 +160,7 @@ index be84519..b780aa8 100644
  }
  
 diff --git a/dri.c b/dri.c
-index bf980be..c45e39c 100644
+index 28e4b85..0402867 100644
 --- a/dri.c
 +++ b/dri.c
 @@ -27,6 +27,23 @@
@@ -277,10 +275,10 @@ index bf980be..c45e39c 100644
  	return dri;
  
 diff --git a/drv.c b/drv.c
-index b74ed99..d7abfdc 100644
+index 4f5f74a..ec17b72 100644
 --- a/drv.c
 +++ b/drv.c
-@@ -100,8 +100,10 @@ static const struct backend *drv_get_backend(int fd)
+@@ -104,8 +104,10 @@ static const struct backend *drv_get_backend(int fd)
  
  	drm_version = drmGetVersion(fd);
  
@@ -292,7 +290,7 @@ index b74ed99..d7abfdc 100644
  
  	for (i = 0; i < ARRAY_SIZE(drv_backend_list); i++) {
  		const struct backend *b = drv_backend_list[i];
-@@ -111,6 +113,7 @@ static const struct backend *drv_get_backend(int fd)
+@@ -115,6 +117,7 @@ static const struct backend *drv_get_backend(int fd)
  		}
  	}
  
@@ -300,7 +298,7 @@ index b74ed99..d7abfdc 100644
  	drmFreeVersion(drm_version);
  	return NULL;
  }
-@@ -159,6 +162,8 @@ struct driver *drv_create(int fd, const struct backend *backend)
+@@ -165,6 +168,8 @@ struct driver *drv_create(int fd, const struct backend *backend)
  		/* this might update drv->backend to point to another sub-backend */
  		ret = drv->backend->init(drv);
  		if (ret) {

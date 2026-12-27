@@ -13,7 +13,7 @@ import android.content.IntentSender;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.hardware.biometrics.BiometricPrompt;
-import android.hardware.biometrics.IBiometricSysuiReceiver;
+import android.hardware.biometrics.IBiometricSysuiCallback;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -93,9 +93,9 @@ final class DroidloomCredential {
 
     /** BiometricPrompt, from SystemUI: a confirmed prompt is attested for its operation. */
     private static final class AppPrompt implements Prompt {
-        final IBiometricSysuiReceiver receiver;
+        final IBiometricSysuiCallback receiver;
         final long operation;
-        AppPrompt(IBiometricSysuiReceiver receiver, long operation) {
+        AppPrompt(IBiometricSysuiCallback receiver, long operation) {
             this.receiver = receiver; this.operation = operation;
         }
 
@@ -184,8 +184,8 @@ final class DroidloomCredential {
                 end(data.readLong());
                 return true;
             }
-            IBiometricSysuiReceiver receiver =
-                    IBiometricSysuiReceiver.Stub.asInterface(data.readStrongBinder());
+            IBiometricSysuiCallback receiver =
+                    IBiometricSysuiCallback.Stub.asInterface(data.readStrongBinder());
             long id = data.readLong();
             int user = data.readInt();
             long operation = data.readLong();

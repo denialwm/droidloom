@@ -1,7 +1,8 @@
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/CompositionRefreshArgs.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/CompositionRefreshArgs.h
+index 4fbe1a9..035b433 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/CompositionRefreshArgs.h
 +++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/CompositionRefreshArgs.h
-@@ -109,6 +109,8 @@
+@@ -109,6 +109,8 @@ struct CompositionRefreshArgs {
      // A null display leaves normal and screen-capture outputs unchanged.
      std::optional<PhysicalDisplayId> droidloomHeadlessDisplay;
      sp<Fence> droidloomHeadlessFence;
@@ -10,27 +11,15 @@ diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine
      // Diagnostic sample identity only; never affects presentation/release policy.
      uint64_t droidloomTimingFrame = 0;
  };
-diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
---- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
-+++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
-@@ -201,7 +201,10 @@
-     std::unique_ptr<HwcAsyncWorker> mHwComposerAsyncWorker;
- 
-     // Null disables the headless path; Fence::NO_FENCE is a valid empty frame.
-+    void prepareDroidloomHeadlessFrame();
-+    bool finishDroidloomHeadlessFrame();
-     sp<Fence> mDroidloomHeadlessFence;
-+    bool mDroidloomSkipBootstrapTarget = false;
-     uint64_t mDroidloomTimingFrame = 0;
- 
-     bool mPredictCompositionStrategy = false;
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/RenderSurface.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/RenderSurface.h
+index 1cb2fca..e4b4174 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/RenderSurface.h
 +++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/RenderSurface.h
-@@ -88,6 +88,15 @@
-     // which will fire when the buffer is ready for consumption.
+@@ -89,6 +89,16 @@ public:
      virtual void queueBuffer(base::unique_fd readyFence, float hdrSdrRatio) = 0;
  
+     virtual void cancelBuffer(base::unique_fd readyFence) = 0;
++
 +    // Before HWC validation (which may present early), hand off the actual
 +    // task completion fence for Droidloom's invisible bootstrap. False selects
 +    // ordinary buffer-backed completion; unsupported surfaces do nothing.
@@ -43,19 +32,35 @@ diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine
      // Called after the HWC calls are made to present the display
      virtual void onPresentDisplayCompleted() = 0;
  
+diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
+index 8cb7273..fec1181 100644
+--- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
++++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
+@@ -200,7 +200,10 @@ private:
+     std::unique_ptr<HwcAsyncWorker> mHwComposerAsyncWorker;
+ 
+     // Null disables the headless path; Fence::NO_FENCE is a valid empty frame.
++    void prepareDroidloomHeadlessFrame();
++    bool finishDroidloomHeadlessFrame();
+     sp<Fence> mDroidloomHeadlessFence;
++    bool mDroidloomSkipBootstrapTarget = false;
+     uint64_t mDroidloomTimingFrame = 0;
+ 
+     bool mPredictCompositionStrategy = false;
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/RenderSurface.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/RenderSurface.h
+index cfe95da..f3ec96e 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/RenderSurface.h
 +++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/RenderSurface.h
-@@ -61,6 +61,8 @@
-     std::shared_ptr<renderengine::ExternalTexture> dequeueBuffer(
+@@ -62,6 +62,8 @@ public:
              base::unique_fd* bufferFence) override;
      void queueBuffer(base::unique_fd readyFence, float hdrSdrRatio) override;
+     void cancelBuffer(base::unique_fd readyFence) override;
 +    bool prepareDroidloomHeadlessFrame(const sp<Fence>& readyFence) override;
 +    bool queueDroidloomHeadlessFrame(float hdrSdrRatio) override;
      void onPresentDisplayCompleted() override;
      bool supportsCompositionStrategyPrediction() const override;
  
-@@ -86,6 +88,7 @@
+@@ -87,6 +89,7 @@ private:
      ui::Size mSize;
      const size_t mMaxTextureCacheSize;
      bool mProtected{false};
@@ -64,9 +69,10 @@ diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine
  
  std::unique_ptr<compositionengine::RenderSurface> createRenderSurface(
 diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services/surfaceflinger/CompositionEngine/src/Output.cpp
+index 642519d..d140066 100644
 --- a/services/surfaceflinger/CompositionEngine/src/Output.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/Output.cpp
-@@ -457,6 +457,7 @@
+@@ -457,6 +457,7 @@ ftl::Future<std::monostate> Output::present(
          mDroidloomHeadlessFence = refreshArgs.droidloomHeadlessFence;
      }
      mDroidloomTimingFrame = refreshArgs.droidloomTimingFrame;
@@ -74,7 +80,7 @@ diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services
      DroidloomTimingSpan bootstrapTiming(DroidloomTimingStage::BootstrapPresent,
                                         mDroidloomHeadlessFence ? mDroidloomTimingFrame : 0,
                                         0, getOutputLayerCount());
-@@ -498,6 +499,7 @@
+@@ -498,6 +499,7 @@ ftl::Future<std::monostate> Output::present(
      planComposition();
      writeCompositionState(refreshArgs);
      setColorTransform(refreshArgs);
@@ -82,7 +88,7 @@ diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services
      stateTiming.stop();
      DroidloomTimingSpan beginTiming(DroidloomTimingStage::BootstrapBegin, timingFrame);
      beginFrame();
-@@ -1331,6 +1333,50 @@
+@@ -1348,6 +1350,50 @@ void Output::devOptRepaintFlash(const compositionengine::CompositionRefreshArgs&
      prepareFrame();
  }
  
@@ -133,7 +139,7 @@ diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services
  void Output::finishFrame(GpuCompositionResult&& result) {
      SFTRACE_CALL();
      ALOGV(__FUNCTION__);
-@@ -1339,6 +1385,13 @@
+@@ -1356,6 +1402,13 @@ void Output::finishFrame(GpuCompositionResult&& result) {
          return;
      }
  
@@ -144,10 +150,11 @@ diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services
 +        return;
 +    }
 +
-     std::optional<base::unique_fd> optReadyFence;
+     base::expected<base::unique_fd, status_t> readyFence;
      std::shared_ptr<renderengine::ExternalTexture> buffer;
      base::unique_fd bufferFence;
 diff --git a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp b/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
+index 196782d..0e7c1d2 100644
 --- a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
 @@ -26,6 +26,7 @@
@@ -158,8 +165,8 @@ diff --git a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp b/s
  #include <log/log.h>
  #include <renderengine/ExternalTexture.h>
  #include <renderengine/RenderEngine.h>
-@@ -247,6 +248,33 @@
-     }
+@@ -254,6 +255,33 @@ void RenderSurface::cancelBuffer(base::unique_fd readyFence) {
+     mTexture = nullptr;
  }
  
 +bool RenderSurface::prepareDroidloomHeadlessFrame(const sp<Fence>& readyFence) {
@@ -192,22 +199,11 @@ diff --git a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp b/s
  void RenderSurface::onPresentDisplayCompleted() {
      mDisplaySurface->onFrameCommitted();
  }
-diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
---- a/services/surfaceflinger/SurfaceFlinger.cpp
-+++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3854,6 +3854,8 @@
-             base::GetBoolProperty("persist.vendor.droidloom.elide_bootstrap", true)) {
-             refreshArgs.droidloomHeadlessDisplay = pacesetterId;
-             refreshArgs.droidloomHeadlessFence = taskCompletion;
-+            refreshArgs.droidloomSkipBootstrapTarget = base::GetBoolProperty(
-+                    "persist.vendor.droidloom.bootstrap_bufferless", true);
-         }
-     }
- 
 diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfaceflinger/DroidloomNativeWindow.cpp
+index 68a3c9e..6193efd 100644
 --- a/services/surfaceflinger/DroidloomNativeWindow.cpp
 +++ b/services/surfaceflinger/DroidloomNativeWindow.cpp
-@@ -39,7 +39,7 @@
+@@ -39,7 +39,7 @@ namespace {
  
  constexpr char kSocketPath[] = "/dev/socket/droidloom-surfaceflinger";
  constexpr std::array<uint8_t, 4> kMagic{'D', 'L', 'S', 'F'};
@@ -216,7 +212,7 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfac
  constexpr size_t kHeaderBytes = 16;
  constexpr size_t kMaxRecordBytes = 128;
  constexpr size_t kMaxPlanes = 4;
-@@ -89,6 +89,7 @@
+@@ -89,6 +89,7 @@ enum class Opcode : uint16_t {
      Retire = 9,
      PresentWithContent = 10,
      PresentWithDamage = 11,
@@ -224,7 +220,7 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfac
  };
  
  struct ReceivedRecord {
-@@ -610,6 +611,13 @@
+@@ -610,6 +611,13 @@ int DroidloomNativeWindow::query(int what, int* value) const {
  int DroidloomNativeWindow::perform(int operation, va_list args) {
      std::lock_guard lock(mMutex);
      switch (operation) {
@@ -239,9 +235,10 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfac
              (void)va_arg(args, int);
              if (mConnected) return -EINVAL;
 diff --git a/services/surfaceflinger/DroidloomNativeWindow.h b/services/surfaceflinger/DroidloomNativeWindow.h
+index 159a491..7886437 100644
 --- a/services/surfaceflinger/DroidloomNativeWindow.h
 +++ b/services/surfaceflinger/DroidloomNativeWindow.h
-@@ -35,6 +35,8 @@
+@@ -35,6 +35,8 @@ namespace android {
  class DroidloomNativeWindow final
        : public ANativeObjectBase<ANativeWindow, DroidloomNativeWindow, RefBase> {
  public:
@@ -249,4 +246,17 @@ diff --git a/services/surfaceflinger/DroidloomNativeWindow.h b/services/surfacef
 +    static constexpr int kCompleteHeadlessFrame = 0x444c0001;
      static sp<DroidloomNativeWindow> create(uint32_t expectedWidth, uint32_t expectedHeight);
      static sp<DroidloomNativeWindow> createForTask(uint64_t task, status_t* outStatus);
+ 
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 2f5f993..b6cd185 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -4169,6 +4169,8 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+             base::GetBoolProperty("persist.vendor.droidloom.elide_bootstrap", true)) {
+             refreshArgs.droidloomHeadlessDisplay = pacesetterId;
+             refreshArgs.droidloomHeadlessFence = taskCompletion;
++            refreshArgs.droidloomSkipBootstrapTarget = base::GetBoolProperty(
++                    "persist.vendor.droidloom.bootstrap_bufferless", true);
+         }
+     }
  

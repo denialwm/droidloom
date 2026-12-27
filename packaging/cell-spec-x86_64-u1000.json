@@ -191,47 +191,7 @@
     },
     {
       "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/app/Browser2"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/app/Calendar"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/app/Camera2"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/priv-app/Contacts"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/app/DeskClock"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/priv-app/Dialer"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/app/Gallery2"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/app/messaging"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/product/app/QuickSearchBox"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
       "target": "/system/priv-app/PrivateSpace"
-    },
-    {
-      "source": "/usr/lib/droidloom/current/compat/removed-app",
-      "target": "/system_ext/priv-app/ThreadNetworkDemoApp"
     },
     {
       "source": "/usr/lib/droidloom/current/compat/no-su",

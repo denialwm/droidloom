@@ -23,8 +23,8 @@ while still loading Android's real maps and programs. It also projects a
 the backing filesystem reports that security xattrs are unsupported or the
 host-created bpffs object has no SELinux label inside a Droidloom cell;
 ownership, modes, and real BPF object access are still checked.
-The module utility JNI library also tolerates an unavailable `AF_KEY` socket
-during development-cell bootstrap. This is a target-kernel compatibility
+The module's BPF JNI library, `libnet_utils_device_common_bpfjni.so`, also
+tolerates an unavailable `AF_KEY` socket during development-cell bootstrap. This is a target-kernel compatibility
 exception, not a fake network implementation: Android's real `netd`, DNS
 resolver, BPF programs, IpClient, and ConnectivityService remain active. The
 cell reaches the host connection through its private veth and host-owned

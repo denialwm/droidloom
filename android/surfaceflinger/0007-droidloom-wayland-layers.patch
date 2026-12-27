@@ -1,10 +1,10 @@
 diff --git a/services/surfaceflinger/Android.bp b/services/surfaceflinger/Android.bp
-index ad2b6ce..927ad66 100644
+index b373378..efc4512 100644
 --- a/services/surfaceflinger/Android.bp
 +++ b/services/surfaceflinger/Android.bp
-@@ -272,6 +272,7 @@ filegroup {
-         "Display/DisplaySnapshot.cpp",
+@@ -283,6 +283,7 @@ filegroup {
          "DisplayDevice.cpp",
+         "DisplayEventListenerInvoker.cpp",
          "DroidloomNativeWindow.cpp",
 +        "DroidloomLayers.cpp",
          "Effects/Daltonizer.cpp",
@@ -12,7 +12,7 @@ index ad2b6ce..927ad66 100644
          "FrameTracer/FrameTracer.cpp",
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
 new file mode 100644
-index 0000000..e63ddac
+index 0000000..6bfabda
 --- /dev/null
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -0,0 +1,495 @@
@@ -513,7 +513,7 @@ index 0000000..e63ddac
 +}  // namespace android
 diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
 new file mode 100644
-index 0000000..e63e823
+index 0000000..7c089ed
 --- /dev/null
 +++ b/services/surfaceflinger/DroidloomLayers.h
 @@ -0,0 +1,53 @@
@@ -571,18 +571,18 @@ index 0000000..e63e823
 +};
 +}  // namespace android
 diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfaceflinger/DroidloomNativeWindow.cpp
-index f845632..66fbfd9 100644
+index f845632..3e6f068 100644
 --- a/services/surfaceflinger/DroidloomNativeWindow.cpp
 +++ b/services/surfaceflinger/DroidloomNativeWindow.cpp
-@@ -10,6 +10,7 @@
+@@ -9,6 +9,7 @@
+  */
  
  #include "DroidloomNativeWindow.h"
 +#include "SurfaceFlinger.h"
  
  #include <cutils/native_handle.h>
  #include <log/log.h>
- #include <sync/sync.h>
-@@ -346,6 +346,26 @@ status_t DroidloomNativeWindow::initialize() {
+@@ -346,6 +347,26 @@ status_t DroidloomNativeWindow::initialize() {
      return NO_ERROR;
  }
  
@@ -609,7 +609,7 @@ index f845632..66fbfd9 100644
  void DroidloomNativeWindow::setContentOpaque(bool opaque) {
      std::lock_guard lock(mMutex);
      mContentOpaque = opaque;
-@@ -493,6 +510,7 @@ int DroidloomNativeWindow::dequeueBuffer(ANativeWindowBuffer** output, int* fenc
+@@ -493,6 +514,7 @@ int DroidloomNativeWindow::dequeueBuffer(ANativeWindowBuffer** output, int* fenc
  
  int DroidloomNativeWindow::queueBuffer(ANativeWindowBuffer* buffer, int fenceFd) {
      std::lock_guard lock(mMutex);
@@ -618,7 +618,7 @@ index f845632..66fbfd9 100644
      const auto found = mBufferIds.find(buffer);
      if (found == mBufferIds.end() || mDequeued.count(found->second) == 0) return BAD_VALUE;
 diff --git a/services/surfaceflinger/DroidloomNativeWindow.h b/services/surfaceflinger/DroidloomNativeWindow.h
-index e93ae37..2d01363 100644
+index e93ae37..a7214de 100644
 --- a/services/surfaceflinger/DroidloomNativeWindow.h
 +++ b/services/surfaceflinger/DroidloomNativeWindow.h
 @@ -11,6 +11,8 @@
@@ -630,7 +630,7 @@ index e93ae37..2d01363 100644
  #include <ui/Rect.h>
  
  #include <android-base/unique_fd.h>
-@@ -40,6 +41,7 @@ public:
+@@ -40,6 +42,7 @@ public:
      ~DroidloomNativeWindow() override;
      void setContentOpaque(bool opaque);
      void setContentDamage(const Rect& damage);
@@ -638,7 +638,7 @@ index e93ae37..2d01363 100644
  
  private:
      struct Target {
-@@ -67,6 +69,8 @@ private:
+@@ -67,6 +70,8 @@ private:
      status_t sendRequest(uint16_t opcode, uint64_t buffer, int fenceFd = -1);
      status_t receiveAck();
  
@@ -648,7 +648,7 @@ index e93ae37..2d01363 100644
      const uint32_t mExpectedWidth;
      const uint32_t mExpectedHeight;
 diff --git a/services/surfaceflinger/Layer.cpp b/services/surfaceflinger/Layer.cpp
-index 38b7c43..c02bea7 100644
+index 39189ba..58ccaff 100644
 --- a/services/surfaceflinger/Layer.cpp
 +++ b/services/surfaceflinger/Layer.cpp
 @@ -67,6 +67,8 @@
@@ -660,7 +660,7 @@ index 38b7c43..c02bea7 100644
  #include "LayerProtoHelper.h"
  #include "Scheduler/FrameTimeline.h"
  #include "SurfaceFlinger.h"
-@@ -722,6 +724,23 @@ void Layer::callReleaseBufferCallback(const sp<ITransactionCompletedListener>& l
+@@ -751,6 +753,23 @@ void Layer::callReleaseBufferCallback(const sp<ITransactionCompletedListener>& l
      uint32_t currentMaxAcquiredBufferCount =
              mFlinger->getMaxAcquiredBufferCountForCurrentRefreshRate(mOwnerUid);
  
@@ -685,10 +685,10 @@ index 38b7c43..c02bea7 100644
          buffer->getDependencyMonitor().addEgress(FenceTime::makeValid(fence), "Layer release");
      }
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 8c92dee..0160642 100644
+index be3941e..5305f38 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3722,6 +3722,21 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4038,6 +4038,21 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                      .updatingGeometryThisFrame =
                              forceGeometry || refreshArgs.updatingGeometryThisFrame,
              };
@@ -710,7 +710,7 @@ index 8c92dee..0160642 100644
              taskOutput.engine->present(taskRefresh);
              // Every rotated target is still fully rendered. Damage describes
              // differences from the last submitted frame, not target buffer age.
-@@ -3759,7 +3774,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4075,7 +4090,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
          // This switch is live so the same process supports controlled A/B tests.
          if (taskFencesValid &&
              base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_direct", false) &&
@@ -720,7 +720,7 @@ index 8c92dee..0160642 100644
              refreshArgs.droidloomHeadlessFence = taskCompletion;
          }
 diff --git a/services/surfaceflinger/TransactionCallbackInvoker.cpp b/services/surfaceflinger/TransactionCallbackInvoker.cpp
-index a2aa641..0491d53 100644
+index 04b8d21..da4ef70 100644
 --- a/services/surfaceflinger/TransactionCallbackInvoker.cpp
 +++ b/services/surfaceflinger/TransactionCallbackInvoker.cpp
 @@ -23,6 +23,7 @@
@@ -737,10 +737,10 @@ index a2aa641..0491d53 100644
                                        handle.dequeueReadyTime);
 -    if (FlagManager::getInstance().fence_handling()) {
 +    if ((FlagManager::getInstance().fence_handling() || droidloomAsyncReleasesEnabled())) {
-         if (handle.previousReleaseCallbackId != ReleaseCallbackId::INVALID_ID) {
-             transactionStats.surfaceStats.emplace_back(surfaceControl, handle.acquireTimeOrFence,
-                                                        Fence::NO_FENCE, handle.transformHint,
-@@ -156,7 +157,7 @@ void TransactionCallbackInvoker::addPresentFence(sp<Fence> presentFence) {
+         transactionStats.surfaceStats.emplace_back(surfaceControl, handle.acquireTimeOrFence,
+                                                    Fence::NO_FENCE, handle.transformHint,
+                                                    handle.currentMaxAcquiredBufferCount,
+@@ -160,7 +161,7 @@ void TransactionCallbackInvoker::addPresentFence(sp<Fence> presentFence) {
  }
  
  void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
@@ -749,7 +749,7 @@ index a2aa641..0491d53 100644
          for (const auto& bufferRelease : mBufferReleases) {
              status_t status = bufferRelease.channel->writeReleaseFence(
                  bufferRelease.callbackId, bufferRelease.fence,
-@@ -218,7 +219,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+@@ -222,7 +223,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
          mPresentFence.clear();
      }
  
@@ -757,8 +757,8 @@ index a2aa641..0491d53 100644
 +    if ((FlagManager::getInstance().fence_handling() || droidloomAsyncReleasesEnabled())) {
          // Use a shared_ptr as FenceMerger is not copyable, but std::function requires the lambda
          // to be copyable.
-         auto fenceMergers =
-@@ -233,6 +234,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+ 
+@@ -244,6 +245,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
                      for (auto& listenerStats : listenerStatsToSend) {
                          for (auto& transactionStats : listenerStats.transactionStats) {
                              for (auto& surfaceStats : transactionStats.surfaceStats) {
@@ -766,7 +766,7 @@ index a2aa641..0491d53 100644
                                  auto it = fenceMergers->find(
                                          surfaceStats.previousReleaseCallbackId);
                                  if (it != fenceMergers->end()) {
-@@ -244,6 +246,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+@@ -255,6 +257,7 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
                      }
  
                      for (auto& bufferRelease : bufferReleases) {

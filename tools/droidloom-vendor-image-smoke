@@ -208,6 +208,6 @@ install -m 0644 -- "$framework_res" "$framework_res_projection"
 (
     cd "$source_tree"
     source build/envsetup.sh >/dev/null
-    lunch "$product" cp2a userdebug >/dev/null
+    lunch "$product" cp4a userdebug >/dev/null
     SOONG_INCREMENTAL_ANALYSIS=false ALLOW_MISSING_DEPENDENCIES=true m vendorimage
 )

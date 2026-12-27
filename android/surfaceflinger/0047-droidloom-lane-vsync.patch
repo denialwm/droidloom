@@ -24,10 +24,10 @@ The dispatcher's state lives beside it, as a queue's lane does: code in
 the base image allocates dispatchers with the unpatched layout.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index 6a7aaf5..1441a1c 100644
+index 5644f31..4f93cf6 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
-@@ -270,6 +270,8 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+@@ -412,6 +412,8 @@ status_t BLASTBufferQueue::setAsRemoteFor(const sp<gui::IBLASTBufferQueue>& host
  // lane frame, that
  // frame also goes to the compositor, which composes from its own copy; the
  // buffer comes back once both have released it.
@@ -36,7 +36,7 @@ index 6a7aaf5..1441a1c 100644
  // Who still reads a frame sent on the lane: the host, and the compositor when
  // the frame went there too after the lane ended.
  struct BBQLaneHold {
-@@ -354,6 +356,9 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
+@@ -502,6 +504,9 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
  // their way there.
  constexpr uint64_t kLaneBehind = 4;
  constexpr uint32_t kLaneRevoked = 0x8002;
@@ -46,7 +46,7 @@ index 6a7aaf5..1441a1c 100644
  // Acquired-buffer counts of the host's releases: a lane frame shown or refused.
  constexpr uint32_t kLaneShown = UINT32_MAX, kLaneRefused = UINT32_MAX - 1;
  
-@@ -2097,6 +2102,7 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+@@ -2476,6 +2481,7 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
      l.composed = 0;
      l.bypass = nullptr;
      LaneWatcher::get().remove(l.fd.get(), l.token);
@@ -54,7 +54,7 @@ index 6a7aaf5..1441a1c 100644
      l.fd.reset();
      l.token = 0;
      l.started = false;
-@@ -2217,7 +2223,14 @@ void BLASTBufferQueue::readLane(uint64_t token) {
+@@ -2596,7 +2602,14 @@ void BLASTBufferQueue::readLane(uint64_t token) {
          if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
          uint32_t word[5] = {};
          if (n >= 20) memcpy(word, bytes, sizeof(word));

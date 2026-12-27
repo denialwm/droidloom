@@ -5,11 +5,11 @@ below /data/droidloom-set-aside instead of deleting it. The framework asks for
 it when its package list does not name the app (android/framework/0016).
 
 diff --git a/cmds/installd/InstalldNativeService.cpp b/cmds/installd/InstalldNativeService.cpp
-index 21dbf89..d88ccd0 100644
+index 152b974..1efef79 100644
 --- a/cmds/installd/InstalldNativeService.cpp
 +++ b/cmds/installd/InstalldNativeService.cpp
-@@ -1442,6 +1442,33 @@ binder::Status InstalldNativeService::deleteReferenceProfile(const std::string&
-     return ok();
+@@ -1357,6 +1357,33 @@ static int destroy_app_current_profiles(const std::string& pkgname, userid_t use
+         /*ignore_if_missing*/ true);
  }
  
 +// Droidloom: moves an app's data directory below /data/droidloom-set-aside,
@@ -42,7 +42,7 @@ index 21dbf89..d88ccd0 100644
  binder::Status InstalldNativeService::destroyAppData(const std::optional<std::string>& uuid,
                                                       const std::string& packageName, int32_t userId,
                                                       int32_t flags, int64_t ceDataInode,
-@@ -1460,6 +1487,26 @@ binder::Status InstalldNativeService::destroyAppData(const std::optional<std::st
+@@ -1375,6 +1402,26 @@ binder::Status InstalldNativeService::destroyAppData(const std::optional<std::st
      const char* pkgname = packageName.c_str();
  
      binder::Status res = ok();
@@ -70,17 +70,17 @@ index 21dbf89..d88ccd0 100644
          ScopedTrace tracer_ce("destroy_ce");
          std::string path;
 diff --git a/cmds/installd/installd_constants.h b/cmds/installd/installd_constants.h
-index 65c8491..078443c 100644
+index d3c8ec1..95297f0 100644
 --- a/cmds/installd/installd_constants.h
 +++ b/cmds/installd/installd_constants.h
-@@ -79,6 +79,10 @@ constexpr int DEXOPT_MASK =
- constexpr int FLAG_STORAGE_DE = 1 << 0;
- constexpr int FLAG_STORAGE_CE = 1 << 1;
+@@ -34,6 +34,10 @@ constexpr size_t PKG_PATH_MAX = 1024u;  /* max size of any path we use */
+ // NOTE: keep in sync with Process.java
+ constexpr const char* kPccDataSuffix = "-pcc";
  
 +// Droidloom, destroyAppData only: keep the data under /data/droidloom-set-aside.
 +// NOTE: keep in sync with DroidloomAppKeeper.java
 +constexpr int FLAG_DROIDLOOM_SET_ASIDE = 1 << 30;
 +
- // TODO: import them from dexoptanalyzer.h
- // NOTE: keep in sync with Installer.java
- constexpr int PROFILES_ANALYSIS_OPTIMIZE                     = 1;
+ #define ARRAY_SIZE(a) (sizeof(a) / sizeof(*(a)))
+ 
+ }  // namespace installd

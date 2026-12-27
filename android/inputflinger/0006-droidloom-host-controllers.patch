@@ -1,8 +1,8 @@
 diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
-index 64f7fea..efac085 100644
+index 8036188..c6657b6 100644
 --- a/services/inputflinger/InputManager.cpp
 +++ b/services/inputflinger/InputManager.cpp
-@@ -229,12 +229,14 @@ InputManager::InputManager(const sp<InputReaderPolicyInterface>& readerPolicy,
+@@ -238,12 +238,14 @@ InputManager::InputManager(const sp<InputReaderPolicyInterface>& readerPolicy,
      mTracingStages.emplace_back(
              std::make_unique<TracedInputListener>("UnwantedInteractionBlocker", *mBlocker));
  
@@ -21,10 +21,10 @@ index 64f7fea..efac085 100644
  #endif
  }
 diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
-index 014d301..222373d 100644
+index 4edfe78..e6de744 100644
 --- a/services/inputflinger/dispatcher/InputDispatcher.cpp
 +++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
-@@ -2469,9 +2469,19 @@ Result<sp<WindowInfoHandle>, InputEventInjectionResult>
+@@ -2702,9 +2702,19 @@ std::expected<sp<WindowInfoHandle>, InputEventInjectionResult>
  InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventEntry& entry,
                                                 nsecs_t& nextWakeupTime) {
      ui::LogicalDisplayId displayId = getTargetDisplayId(entry);
@@ -45,7 +45,7 @@ index 014d301..222373d 100644
      sp<WindowInfoHandle> focusedWindowHandle = targetApplicationToken != nullptr
              ? mWindowInfos.findWindowByApplicationToken(displayId, targetApplicationToken)
              : getFocusedWindowHandleLocked(displayId);
-@@ -2481,8 +2491,9 @@ InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventE
+@@ -2714,8 +2724,9 @@ InputDispatcher::findFocusedWindowTargetLocked(nsecs_t currentTime, const EventE
              : getValueByKey(mFocusedApplicationHandlesByDisplay, displayId);
  
      if (targetApplicationToken != nullptr && focusedWindowHandle == nullptr) {
@@ -54,9 +54,9 @@ index 014d301..222373d 100644
                "display %s.",
 +              entry.injectionState != nullptr ? "injected" : "host controller",
                displayId.toString().c_str());
-         return injectionError(InputEventInjectionResult::TARGET_MISMATCH);
+         return std::unexpected(InputEventInjectionResult::TARGET_MISMATCH);
      }
-@@ -5986,6 +5997,49 @@ void InputDispatcher::setMinTimeBetweenUserActivityPokes(std::chrono::millisecon
+@@ -6284,6 +6295,49 @@ void InputDispatcher::setMinTimeBetweenUserActivityPokes(std::chrono::millisecon
   * cancel all the unreleased display-unspecified events for the focused window on the old focused
   * display. The display-specified events won't be affected.
   */
@@ -107,10 +107,10 @@ index 014d301..222373d 100644
      { // acquire lock
          std::scoped_lock _l(mLock);
 diff --git a/services/inputflinger/dispatcher/InputDispatcher.h b/services/inputflinger/dispatcher/InputDispatcher.h
-index 6be2824..4d32ca4 100644
+index d203c7c..26bc6b5 100644
 --- a/services/inputflinger/dispatcher/InputDispatcher.h
 +++ b/services/inputflinger/dispatcher/InputDispatcher.h
-@@ -121,6 +121,12 @@ public:
+@@ -125,6 +125,12 @@ public:
              android::os::InputEventInjectionSync syncMode, std::chrono::milliseconds timeout,
              uint32_t policyFlags, const sp<IBinder>& targetApplicationToken);
  
@@ -123,7 +123,7 @@ index 6be2824..4d32ca4 100644
      std::unique_ptr<VerifiedInputEvent> verifyInputEvent(const InputEvent& event) override;
  
      void setFocusedApplication(
-@@ -709,6 +715,15 @@ private:
+@@ -731,6 +737,15 @@ private:
      // Top focused display.
      ui::LogicalDisplayId mFocusedDisplayId GUARDED_BY(mLock);
  
@@ -140,10 +140,10 @@ index 6be2824..4d32ca4 100644
      FocusResolver mFocusResolver GUARDED_BY(mLock);
  
 diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
-index dd49b64..3c14ab9 100644
+index eaec8c7..7dc84f3 100644
 --- a/services/inputflinger/reader/EventHub.cpp
 +++ b/services/inputflinger/reader/EventHub.cpp
-@@ -256,6 +256,13 @@ static nsecs_t processEventTimestamp(const struct input_event& event) {
+@@ -252,6 +252,13 @@ static nsecs_t processEventTimestamp(const struct input_event& event) {
  /**
   * Returns the sysfs root path of the input device.
   */
@@ -157,7 +157,7 @@ index dd49b64..3c14ab9 100644
  static std::optional<std::filesystem::path> getSysfsRootForEvdevDevicePath(const char* devicePath) {
      std::error_code errorCode;
  
-@@ -1755,6 +1762,9 @@ void EventHub::assignDescriptorLocked(InputDeviceIdentifier& identifier) {
+@@ -1817,6 +1824,9 @@ void EventHub::assignDescriptorLocked(InputDeviceIdentifier& identifier) {
  
  std::shared_ptr<const EventHub::AssociatedDevice> EventHub::obtainAssociatedDeviceLocked(
          const std::filesystem::path& devicePath, const std::shared_ptr<PropertyMap>& config) const {
@@ -167,7 +167,7 @@ index dd49b64..3c14ab9 100644
      const std::optional<std::filesystem::path> sysfsRootPathOpt =
              getSysfsRootForEvdevDevicePath(devicePath.c_str());
      if (!sysfsRootPathOpt) {
-@@ -2229,7 +2239,36 @@ std::vector<RawEvent> EventHub::getEvents(int timeoutMillis) {
+@@ -2346,7 +2356,36 @@ std::vector<RawEvent> EventHub::getEvents(int timeoutMillis) {
      return events;
  }
  
@@ -204,9 +204,9 @@ index dd49b64..3c14ab9 100644
      // Use a do-while loop to ensure that we drain the closing and opening devices
      // at least once, even if there are no devices to re-open.
      do {
-@@ -2457,7 +2496,17 @@ void EventHub::openDeviceLocked(const std::string& devicePath) {
+@@ -2577,7 +2616,17 @@ void EventHub::openDeviceLocked(const std::string& devicePath) {
  
-     ALOGV("Opening device: %s", devicePath.c_str());
+     LOG(VERBOSE) << "Opening device: " << devicePath;
  
 -    int fd = open(devicePath.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
 +    int fd;
@@ -221,10 +221,10 @@ index dd49b64..3c14ab9 100644
 +        fd = open(devicePath.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
 +    }
      if (fd < 0) {
-         ALOGE("could not open %s, %s\n", devicePath.c_str(), strerror(errno));
+         LOG(ERROR) << "could not open " << devicePath << ", " << strerror(errno) << "\n";
          return;
 diff --git a/services/inputflinger/reader/include/EventHub.h b/services/inputflinger/reader/include/EventHub.h
-index 83ff604..7df9f1f 100644
+index 5220458..58cef6e 100644
 --- a/services/inputflinger/reader/include/EventHub.h
 +++ b/services/inputflinger/reader/include/EventHub.h
 @@ -31,6 +31,7 @@
@@ -235,7 +235,7 @@ index 83ff604..7df9f1f 100644
  #include <batteryservice/BatteryService.h>
  #include <ftl/flags.h>
  #include <input/BlockingQueue.h>
-@@ -604,6 +605,13 @@ public:
+@@ -607,6 +608,13 @@ public:
  
      void wake() override final;
  
@@ -249,7 +249,7 @@ index 83ff604..7df9f1f 100644
      void dump(std::string& dump) const override final;
  
      void monitor() const override final;
-@@ -831,6 +839,11 @@ private:
+@@ -841,6 +849,11 @@ private:
      bool mNeedToScanDevices;
      std::vector<std::string> mExcludedDevices;
      std::vector<RawDeviceId> mDeviceIdsToReopen;

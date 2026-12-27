@@ -1,8 +1,10 @@
+diff --git a/services/core/java/com/android/server/SystemConfig.java b/services/core/java/com/android/server/SystemConfig.java
+index d8582ed..e47d44b 100644
 --- a/services/core/java/com/android/server/SystemConfig.java
 +++ b/services/core/java/com/android/server/SystemConfig.java
-@@ -2105,6 +2105,20 @@
-     // This only needs to be called once after all features have been parsed
+@@ -2173,6 +2173,20 @@ public class SystemConfig {
      // from various partition/apex sources.
+     @RavenwoodIgnore(reason = "Environment-dependent feature detection is not supported")
      private void readAllPermissionsFromEnvironment() {
 +        if (isSystemProcess()
 +                && SystemProperties.getBoolean("ro.vendor.droidloom.surfaceflinger_tasks", false)) {

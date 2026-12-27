@@ -7,9 +7,11 @@ incorrectly selects notouch resources and advertises no touch to app stores.
 Require both the Droidloom task marker and the product's touchscreen feature;
 ordinary Android products retain their input-device-derived configuration.
 
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index 3971bc4..9ce4a04 100644
 --- a/services/core/java/com/android/server/wm/DisplayContent.java
 +++ b/services/core/java/com/android/server/wm/DisplayContent.java
-@@ -2918,6 +2918,13 @@
+@@ -3030,7 +3030,14 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
  
          // Update the configuration based on available input devices, lid switch,
          // and platform configuration.
@@ -24,3 +26,4 @@ ordinary Android products retain their input-device-derived configuration.
 +                ? Configuration.TOUCHSCREEN_FINGER : Configuration.TOUCHSCREEN_NOTOUCH;
          config.keyboard = Configuration.KEYBOARD_NOKEYS;
          config.navigation = Configuration.NAVIGATION_NONAV;
+ 

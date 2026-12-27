@@ -1,8 +1,8 @@
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 8159f4c..380eb86 100644
+index 9130300..b034031 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -9879,7 +9879,13 @@ uint32_t SurfaceFlinger::getMaxAcquiredBufferCountForCurrentRefreshRate(uid_t ui
+@@ -10600,7 +10600,13 @@ uint32_t SurfaceFlinger::getMaxAcquiredBufferCountForCurrentRefreshRate(uid_t ui
  int SurfaceFlinger::getMaxAcquiredBufferCountForRefreshRate(Fps refreshRate) const {
      const auto vsyncConfig = mScheduler->getVsyncConfigsForRefreshRate(refreshRate).late;
      const auto presentLatency = vsyncConfig.appWorkDuration + vsyncConfig.sfWorkDuration;

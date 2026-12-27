@@ -1,103 +1,6 @@
-diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
---- a/services/surfaceflinger/DroidloomLayers.cpp
-+++ b/services/surfaceflinger/DroidloomLayers.cpp
-@@ -575,7 +575,7 @@
-     const bool accepted = presentFrame(output, width, height);
-     {
-         std::lock_guard lock(mState->mutex);
--        mState->retryOnRelease = !accepted;
-+        mState->retryOnRelease = !accepted || mRetireOnRelease;
-     }
-     if (!accepted) invalidate();
-     return accepted;
-@@ -623,8 +623,6 @@
-              std::bit_cast<uint32_t>(e.source.bottom), e.transform, e.alpha, e.color,
-              static_cast<uint64_t>(e.opaque), e.format});
-     }
--    if (scene == mScene) return true;
--
-     const bool asyncImports = (config[0] & 32) != 0;
-     const auto retire = [&](uint64_t buffer) {
-         {
-@@ -641,20 +639,25 @@
-         std::lock_guard lock(mState->mutex);
-         return mState->imports.forget(buffer);
-     };
--    // Retire imports only after their reads have completed, never while an
--    // Android producer or the desktop compositor still owns a submission.
--    if (mBuffers.size() + buffers.size() > kMaxBuffers) {
--        for (auto it = mBuffers.begin(); it != mBuffers.end();) {
--            if (buffers.contains(it->first)) {
--                ++it;
--                continue;
--            }
--            if (retire(it->first))
--                it = mBuffers.erase(it);
--            else
--                ++it;
--        }
--    }
-+    std::map<uint64_t, DroidloomImportUse> currentImports;
-+    // Count allocations using the mapper's actual size (including alignment),
-+    // not width*height. Zero/unknown sizes are never retained as spare imports.
-+    if (++mCacheSerial == 0) {
-+        for (auto& [id, cached] : mBuffers) cached.use.serial = 0;
-+        ++mCacheSerial;
-+    }
-+    for (const auto& e : exports) {
-+        if (!e.buffer) continue;
-+        const auto* h = handle(e.buffer);
-+        if (!h) return false;
-+        currentImports.emplace(e.buffer->getId(), DroidloomImportUse{
-+                e.id, h->width, h->height, e.format, h->totalSize, mCacheSerial});
-+    }
-+    mRetireOnRelease = trimDroidloomImports(mBuffers, currentImports, retire);
-+    // A release can wake an otherwise unchanged scene solely to retire imports.
-+    // Do not reattach buffers or create new reads for that cleanup.
-+    if (scene == mScene) return true;
-+
-     for (const auto& e : exports) {
-         if (!e.buffer) continue;
-         auto cached = mBuffers.find(e.buffer->getId());
-@@ -700,7 +703,8 @@
-             return false;
-         }
-         if (attempt == 1) ALOGI("Droidloom asynchronous imports enabled (16 per task)");
--        mBuffers.emplace(e.buffer->getId(), Cached{e.buffer, e.format});
-+        mBuffers.emplace(e.buffer->getId(),
-+                         Cached{e.buffer, e.format, currentImports.at(e.buffer->getId())});
-     }
-     if (asyncImports) {
-         std::lock_guard lock(mState->mutex);
-diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
---- a/services/surfaceflinger/DroidloomLayers.h
-+++ b/services/surfaceflinger/DroidloomLayers.h
-@@ -1,5 +1,6 @@
- /* SPDX-License-Identifier: GPL-3.0-or-later */
- #pragma once
-+#include "DroidloomImportRetention.h"
- #include <android-base/unique_fd.h>
- #include <gui/ITransactionCompletedListener.h>
- #include <ui/GraphicBuffer.h>
-@@ -46,6 +47,7 @@
-     struct Cached {
-         sp<GraphicBuffer> buffer;
-         uint32_t format;
-+        DroidloomImportUse use;
-     };
-     struct Last {
-         uint64_t buffer;
-@@ -55,6 +57,8 @@
-     std::unordered_map<uint64_t, Cached> mBuffers;
-     std::unordered_map<uint32_t, Last> mLayers;
-     uint64_t mNextTicket = 0;
-+    uint64_t mCacheSerial = 0;
-+    bool mRetireOnRelease = false;
-     bool mSubscribed = false;
-     bool transact(uint32_t opcode, const std::vector<uint8_t>& payload,
-                   const std::vector<int>& fds = {});
 diff --git a/services/surfaceflinger/DroidloomImportRetention.h b/services/surfaceflinger/DroidloomImportRetention.h
 new file mode 100644
+index 0000000..a4d9031
 --- /dev/null
 +++ b/services/surfaceflinger/DroidloomImportRetention.h
 @@ -0,0 +1,65 @@
@@ -166,3 +69,102 @@ new file mode 100644
 +    return retry;
 +}
 +} // namespace android
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index 417c565..af22bcb 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -575,7 +575,7 @@ bool DroidloomLayers::present(compositionengine::Output& output, uint32_t width,
+     const bool accepted = presentFrame(output, width, height);
+     {
+         std::lock_guard lock(mState->mutex);
+-        mState->retryOnRelease = !accepted;
++        mState->retryOnRelease = !accepted || mRetireOnRelease;
+     }
+     if (!accepted) invalidate();
+     return accepted;
+@@ -623,8 +623,6 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+              std::bit_cast<uint32_t>(e.source.bottom), e.transform, e.alpha, e.color,
+              static_cast<uint64_t>(e.opaque), e.format});
+     }
+-    if (scene == mScene) return true;
+-
+     const bool asyncImports = (config[0] & 32) != 0;
+     const auto retire = [&](uint64_t buffer) {
+         {
+@@ -641,20 +639,25 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+         std::lock_guard lock(mState->mutex);
+         return mState->imports.forget(buffer);
+     };
+-    // Retire imports only after their reads have completed, never while an
+-    // Android producer or the desktop compositor still owns a submission.
+-    if (mBuffers.size() + buffers.size() > kMaxBuffers) {
+-        for (auto it = mBuffers.begin(); it != mBuffers.end();) {
+-            if (buffers.contains(it->first)) {
+-                ++it;
+-                continue;
+-            }
+-            if (retire(it->first))
+-                it = mBuffers.erase(it);
+-            else
+-                ++it;
+-        }
++    std::map<uint64_t, DroidloomImportUse> currentImports;
++    // Count allocations using the mapper's actual size (including alignment),
++    // not width*height. Zero/unknown sizes are never retained as spare imports.
++    if (++mCacheSerial == 0) {
++        for (auto& [id, cached] : mBuffers) cached.use.serial = 0;
++        ++mCacheSerial;
++    }
++    for (const auto& e : exports) {
++        if (!e.buffer) continue;
++        const auto* h = handle(e.buffer);
++        if (!h) return false;
++        currentImports.emplace(e.buffer->getId(), DroidloomImportUse{
++                e.id, h->width, h->height, e.format, h->totalSize, mCacheSerial});
+     }
++    mRetireOnRelease = trimDroidloomImports(mBuffers, currentImports, retire);
++    // A release can wake an otherwise unchanged scene solely to retire imports.
++    // Do not reattach buffers or create new reads for that cleanup.
++    if (scene == mScene) return true;
++
+     for (const auto& e : exports) {
+         if (!e.buffer) continue;
+         auto cached = mBuffers.find(e.buffer->getId());
+@@ -700,7 +703,8 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
+             return false;
+         }
+         if (attempt == 1) ALOGI("Droidloom asynchronous imports enabled (16 per task)");
+-        mBuffers.emplace(e.buffer->getId(), Cached{e.buffer, e.format});
++        mBuffers.emplace(e.buffer->getId(),
++                         Cached{e.buffer, e.format, currentImports.at(e.buffer->getId())});
+     }
+     if (asyncImports) {
+         std::lock_guard lock(mState->mutex);
+diff --git a/services/surfaceflinger/DroidloomLayers.h b/services/surfaceflinger/DroidloomLayers.h
+index dd4ce77..e72059c 100644
+--- a/services/surfaceflinger/DroidloomLayers.h
++++ b/services/surfaceflinger/DroidloomLayers.h
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ #pragma once
++#include "DroidloomImportRetention.h"
+ #include <android-base/unique_fd.h>
+ #include <gui/ITransactionCompletedListener.h>
+ #include <ui/GraphicBuffer.h>
+@@ -46,6 +47,7 @@ class DroidloomLayers {
+     struct Cached {
+         sp<GraphicBuffer> buffer;
+         uint32_t format;
++        DroidloomImportUse use;
+     };
+     struct Last {
+         uint64_t buffer;
+@@ -55,6 +57,8 @@ class DroidloomLayers {
+     std::unordered_map<uint64_t, Cached> mBuffers;
+     std::unordered_map<uint32_t, Last> mLayers;
+     uint64_t mNextTicket = 0;
++    uint64_t mCacheSerial = 0;
++    bool mRetireOnRelease = false;
+     bool mSubscribed = false;
+     bool transact(uint32_t opcode, const std::vector<uint8_t>& payload,
+                   const std::vector<int>& fds = {});

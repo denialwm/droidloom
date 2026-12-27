@@ -1,15 +1,33 @@
+diff --git a/media/libaudioclient/Android.bp b/media/libaudioclient/Android.bp
+index 08a69e1..6c36717 100644
+--- a/media/libaudioclient/Android.bp
++++ b/media/libaudioclient/Android.bp
+@@ -152,6 +152,12 @@ cc_defaults {
+ cc_library {
+     name: "libaudiobase",
+ 
++    // This library replaces the CFI-instrumented platform prebuilt. Keep its
++    // cross-DSO checks when the focused Droidloom product omits cfi-common.mk.
++    sanitize: {
++        cfi: true,
++    },
++
+     defaults: [
+         "libaudiobase_client_defaults",
+     ],
 diff --git a/media/libaudioclient/AudioSystem.cpp b/media/libaudioclient/AudioSystem.cpp
+index e038b1c..580c0f3 100644
 --- a/media/libaudioclient/AudioSystem.cpp
 +++ b/media/libaudioclient/AudioSystem.cpp
-@@ -27,6 +27,7 @@
- #include <binder/IServiceManager.h>
+@@ -28,6 +28,7 @@
  #include <binder/ProcessState.h>
  #include <cutils/properties.h>
  #include <math.h>
 +#include <string.h>
  #include <media/AidlConversion.h>
  #include <media/AudioResamplerPublic.h>
-@@ -460,9 +461,19 @@
+ #include <media/AudioSystem.h>
+@@ -459,8 +460,18 @@ int AudioSystem::logToLinear(float volume) {
  /* static */ size_t AudioSystem::calculateMinFrameCount(
          uint32_t afLatencyMs, uint32_t afFrameCount, uint32_t afSampleRate,
          uint32_t sampleRate, float speed /*, uint32_t notificationsPerBufferReq*/) {
@@ -29,20 +47,3 @@ diff --git a/media/libaudioclient/AudioSystem.cpp b/media/libaudioclient/AudioSy
      if (minBufCount < 2) {
          minBufCount = 2;
      }
- #if 0
-diff --git a/media/libaudioclient/Android.bp b/media/libaudioclient/Android.bp
---- a/media/libaudioclient/Android.bp
-+++ b/media/libaudioclient/Android.bp
-@@ -134,6 +134,12 @@
- cc_library {
-     name: "libaudiobase",
- 
-+    // This library replaces the CFI-instrumented platform prebuilt. Keep its
-+    // cross-DSO checks when the focused Droidloom product omits cfi-common.mk.
-+    sanitize: {
-+        cfi: true,
-+    },
-+
-     defaults: [
-         "libaudiobase_client_defaults",
-     ],

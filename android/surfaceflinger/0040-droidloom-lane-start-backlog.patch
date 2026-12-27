@@ -8,10 +8,10 @@ app ran out of buffers and its main thread blocked on a dequeue. Every
 waiting frame now goes on the lane.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index 49cb509..56190d9 100644
+index 32a033b..c4e9edc 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
-@@ -681,10 +681,13 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+@@ -879,10 +879,13 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
              BQA_LOGE("No matching SurfaceControls found: mSurfaceControlsWithPendingCallback was "
                       "empty.");
          }
@@ -21,8 +21,8 @@ index 49cb509..56190d9 100644
 +        // behind would wait for a release that only a newer frame brings.
          if (l.fd.ok() && !l.started && mSurfaceControlsWithPendingCallback.empty() &&
              mSyncedFrameNumbers.empty()) {
--            acquireNextBufferLocked(std::nullopt);
-+            while (mNumFrameAvailable > 0 && acquireNextBufferLocked(std::nullopt) == OK) {
+-            acquireNextBufferLocked(nullptr);
++            while (mNumFrameAvailable > 0 && acquireNextBufferLocked(nullptr) == OK) {
 +            }
          }
      }

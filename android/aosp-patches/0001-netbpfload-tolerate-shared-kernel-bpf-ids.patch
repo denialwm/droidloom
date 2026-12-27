@@ -1,8 +1,8 @@
 diff --git a/bpf/loader/Android.bp b/bpf/loader/Android.bp
-index bee2681..c74ddec 100644
+index bdbd3c4..9309351 100644
 --- a/bpf/loader/Android.bp
 +++ b/bpf/loader/Android.bp
-@@ -49,6 +49,7 @@ cc_binary {
+@@ -69,6 +69,7 @@ cc_binary {
  
      defaults: ["bpf_cc_defaults"],
      cflags: [
@@ -10,7 +10,7 @@ index bee2681..c74ddec 100644
          "-Wformat",
          "-Wformat-signedness",
      ],
-@@ -74,7 +75,7 @@ cc_binary {
+@@ -97,7 +98,7 @@ cc_binary {
          "//apex_available:platform",
      ],
      min_sdk_version: "31",
@@ -20,7 +20,7 @@ index bee2681..c74ddec 100644
  
  // Versioned netbpfload init rc: init system will process it only on api R/30 S/31 Sv2/32 devices
 diff --git a/bpf/loader/NetBpfLoad.cpp b/bpf/loader/NetBpfLoad.cpp
-index 7ba3247..fa3b39b 100644
+index 21c34bc..8a3ea3c 100644
 --- a/bpf/loader/NetBpfLoad.cpp
 +++ b/bpf/loader/NetBpfLoad.cpp
 @@ -38,6 +38,7 @@
@@ -31,9 +31,9 @@ index 7ba3247..fa3b39b 100644
  #include <sys/socket.h>
  #include <sys/stat.h>
  #include <sys/types.h>
-@@ -117,6 +118,61 @@ static_assert(!minSupportedKernelVer, "NetBpfLoad must not assume min kver");
- 
+@@ -118,6 +119,62 @@ static_assert(!minSupportedKernelVer, "NetBpfLoad must not assume min kver");
  static unsigned int page_size = static_cast<unsigned int>(getpagesize());
+ static bool hasKtimeGetBootNs = true;  // required on 5.10+, tested down below for earlier kernels
  
 +static bool isDroidloomCell() {
 +    return getenv("DROIDLOOM_CELL") != nullptr;
@@ -44,7 +44,8 @@ index 7ba3247..fa3b39b 100644
 +// programs. The right lies in the mount and goes with it, see dropHostBpffs().
 +static constexpr const char hostBpffs[] = "/dev/droidloom/bpf";
 +
-+// From hostBpffs, for the objects that do not go through libbpf.
++// From hostBpffs. libbpf makes its own for each object; this one is for
++// loadTgidProgram() and says whether there is any.
 +static unique_fd bpfToken;
 +
 +static bool createBpfToken() {
@@ -90,54 +91,10 @@ index 7ba3247..fa3b39b 100644
 +    return false;
 +}
 +
- typedef struct {
-     const char* program_name;
-     vector<char> data;
-@@ -160,7 +216,7 @@ class ElfObject {
-             return self_st.st_dev;
-         }();
- 
--        if (st.st_dev != self_dev) {
-+        if (st.st_dev != self_dev && !isDroidloomCell()) {
-             ALOGE("file %s is on device %llu, while we are on device %llu",
-                   path, (unsigned long long)st.st_dev, (unsigned long long)self_dev);
-             abort();
-@@ -577,6 +633,23 @@ static int loadBtf(const ElfObject &elfObj, struct btf *btf) {
-         sanitizeBtf(btf);
-     }
- 
-+    if (bpfToken.ok()) {
-+        __u32 size;
-+        const void* data = btf__raw_data(btf, &size);
-+        const int fd = bpf(BPF_BTF_LOAD, {
-+                .btf = ptr_to_u64(data),
-+                .btf_size = size,
-+                .btf_flags = BPF_F_TOKEN_FD,
-+                .btf_token_fd = bpfToken.get(),
-+        });
-+        if (fd < 0) {
-+            ALOGE("BPF_BTF_LOAD failed, errno: %d", errno);
-+            return -errno;
-+        }
-+        btf__set_fd(btf, fd);
-+        return 0;
-+    }
-+
-     ret = btf__load_into_kernel(btf);
-     if (ret) {
-         if (errno != EINVAL) {
-@@ -864,6 +937,10 @@ static int createMaps(const ElfObject& elfObj, const span<const struct bpf_map_d
-                 req.btf_value_type_id = vTid;
-             }
- 
-+            if (bpfToken.ok()) {
-+                req.map_flags |= BPF_F_TOKEN_FD;
-+                req.map_token_fd = bpfToken.get();
-+            }
-             fd.reset(bpf(BPF_MAP_CREATE, req));
-             saved_errno = errno;
-             if (fd.ok()) {
-@@ -1002,7 +1079,8 @@ static int validateProg(const borrowed_fd& fd, const char* const progPinLoc) {
+ struct codeSection {
+     const char* const program_name;
+     const struct bpf_prog_def* const prog_def;
+@@ -334,7 +391,8 @@ static bool validateProg(const borrowed_fd& fd, const char* const progPinLoc) {
      }
      if (!isUser) ALOGD("prog %s id %d len jit:%d xlat:%d", progPinLoc, progId, jitLen, xlatLen);
  
@@ -145,30 +102,25 @@ index 7ba3247..fa3b39b 100644
 +    // A root the kernel shows no programs gets 0 for both lengths.
 +    if (!jitLen && xlatLen && api_level_full >= NETBPFLOAD_25Q2_VER) {
          ALOGE("Kernel eBPF JIT failure for %s", progPinLoc);
-         return -ENOTSUP;
+         return false;
      }
-@@ -1058,6 +1136,11 @@ static int loadCodeSections(const ElfObject& elfObj, vector<codeSection>& cs,
-             if (isAtLeastKernelVersion(4, 15))
-                 strlcpy(req.prog_name, cs[i].prog_def->name(), sizeof(req.prog_name));
+@@ -462,12 +520,13 @@ static bool pinProgs(const struct bpf_object * obj,
+ }
  
-+            if (bpfToken.ok()) {
-+                req.prog_flags |= BPF_F_TOKEN_FD;
-+                req.prog_token_fd = bpfToken.get();
-+            }
-+
-             // use a copy, so that bpf() system call cannot scribble over our req,
-             // which we want to mutate (to enable logging) and reuse on failure
-             const union bpf_attr req_copy = req;
-@@ -1254,7 +1337,7 @@ static int loadProgByLibbpf(const char* const elfPath) {
-     int ret;
+ static bool loadProg(const char* const elfPath) {
+-    ElfObject elfObj(elfPath);
++    // A cell's objects are mounted over the base image's.
++    ElfObject elfObj(elfPath, !isDroidloomCell() /* sameDevice */);
+     span<const struct bpf_map_def> md;
+     vector<codeSection> cs;
  
      LIBBPF_OPTS(bpf_object_open_opts, opts,
 -        .bpf_token_path = "",
 +        .bpf_token_path = bpfToken.ok() ? hostBpffs : "",
      );
      struct bpf_object* obj = bpf_object__open_file(elfPath, &opts);
-     if (!obj) return -1;
-@@ -1513,6 +1596,7 @@ static int doLoad(char** argv, char * const envp[]) {
+     if (!obj) return false;
+@@ -710,6 +769,7 @@ static int doLoad(char** argv, char * const envp[]) {
      libbpf_set_print(libbpfPrint);
  
      const bool runningAsRoot = !getuid();  // true iff U QPR3 or V+
@@ -176,7 +128,7 @@ index 7ba3247..fa3b39b 100644
  
      const int first_api_level = GetIntProperty("ro.board.first_api_level", api_level_full / 100);
  
-@@ -1779,7 +1863,10 @@ static int doLoad(char** argv, char * const envp[]) {
+@@ -994,7 +1054,10 @@ static int doLoad(char** argv, char * const envp[]) {
          if (!createDir("/sys/fs/bpf/loader")) return 31;
      }
  
@@ -188,7 +140,18 @@ index 7ba3247..fa3b39b 100644
          // There should not be any programs or maps yet
          errno = 0;
          uint32_t progId = bpfGetNextProgId(0);  // expect 0 with errno == ENOENT
-@@ -1864,6 +1951,15 @@ static int doLoad(char** argv, char * const envp[]) {
+@@ -1046,7 +1109,9 @@ static int doLoad(char** argv, char * const envp[]) {
+ 
+     // Move netbpfload to the root cgroup (/sys/fs/cgroup/cgroup.procs) so that
+     // get_obj_cgroup_from_current() returns NULL and BPF maps get map->objcg = NULL.
+-    if (!writeFile("/sys/fs/cgroup/cgroup.procs", std::to_string(getpid()).c_str())) {
++    // A Droidloom cell's memory stays accounted to the cell.
++    if (!droidloomCell &&
++        !writeFile("/sys/fs/cgroup/cgroup.procs", std::to_string(getpid()).c_str())) {
+         ALOGW("Failed to escape to root memcg!");
+     }
+ 
+@@ -1087,6 +1152,15 @@ static int doLoad(char** argv, char * const envp[]) {
      // leave a flag that we're done
      if (!createDir("/sys/fs/bpf/netd_shared/mainline_done")) return 41;
  
@@ -205,10 +168,10 @@ index 7ba3247..fa3b39b 100644
      if (!runningAsRoot) {
          // unreachable on U QPR3+ which always runs netbpfload as root
 diff --git a/service/Android.bp b/service/Android.bp
-index 3bd1471..a61a5ce 100644
+index 5f39967..9cd5940 100644
 --- a/service/Android.bp
 +++ b/service/Android.bp
-@@ -141,6 +141,7 @@ cc_library_shared {
+@@ -144,6 +144,7 @@ cc_library_shared {
      ],
      header_libs: [
          "bpf_connectivity_headers",
@@ -216,7 +179,7 @@ index 3bd1471..a61a5ce 100644
      ],
      static_libs: [
          "libclat",
-@@ -153,17 +154,18 @@ cc_library_shared {
+@@ -154,6 +155,7 @@ cc_library_shared {
          "libserviceconnectivityjni",
          "netd_aidl_interface-lateststable-ndk",
          "libcommonconnectivityjni",
@@ -224,11 +187,7 @@ index 3bd1471..a61a5ce 100644
      ],
      shared_libs: [
          "libbase",
-         "libcutils",
-         "libnetdutils",
-         "liblog",
--        "libnativehelper",
-         "libnetworkstats",
+@@ -166,6 +168,7 @@ cc_library_shared {
          "libstatssocket", // needed by libstatslog_connectivity_sdk30
      ],
      apex_available: [
@@ -237,7 +196,7 @@ index 3bd1471..a61a5ce 100644
      ],
  }
 diff --git a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
-index 70991eb..dfa5fe3 100644
+index 423b92b..d5fce78 100644
 --- a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
 +++ b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
 @@ -26,6 +26,7 @@
@@ -248,7 +207,7 @@ index 70991eb..dfa5fe3 100644
  #include <sys/stat.h>
  #include <sys/types.h>
  #include <sys/wait.h>
-@@ -53,6 +54,10 @@ namespace android {
+@@ -54,6 +55,10 @@ namespace android {
  
  static bool fatal = false;
  
@@ -259,7 +218,7 @@ index 70991eb..dfa5fe3 100644
  #define ALOGF(s ...) do { ALOGE(s); fatal = true; } while(0)
  
  enum verify { VERIFY_DIR, VERIFY_BIN, VERIFY_PROG, VERIFY_MAP_RO, VERIFY_MAP_RW };
-@@ -70,8 +75,21 @@ static void verifyPerms(const char * const path,
+@@ -71,8 +76,21 @@ static void verifyPerms(const char * const path,
  
      char b[255] = {};
      int v = lgetxattr(path, "security.selinux", &b, sizeof(b));

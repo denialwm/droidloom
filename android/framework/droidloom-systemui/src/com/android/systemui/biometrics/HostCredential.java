@@ -1,7 +1,7 @@
 /* Copyright 2026 Droidloom. SPDX-License-Identifier: GPL-3.0-or-later */
 package com.android.systemui.biometrics;
 
-import android.hardware.biometrics.IBiometricSysuiReceiver;
+import android.hardware.biometrics.IBiometricSysuiCallback;
 import android.hardware.biometrics.PromptInfo;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -26,7 +26,7 @@ public final class HostCredential {
      * False when the host cannot ask: the prompt then has no way through the credential. With
      * fingerprint, the host's sensor is asked for the same prompt.
      */
-    public static boolean show(PromptInfo info, IBiometricSysuiReceiver receiver, int userId,
+    public static boolean show(PromptInfo info, IBiometricSysuiCallback receiver, int userId,
             long operationId, String packageName, long requestId, boolean fingerprint) {
         IBinder service = ServiceManager.getService(SERVICE);
         if (service == null) return false;

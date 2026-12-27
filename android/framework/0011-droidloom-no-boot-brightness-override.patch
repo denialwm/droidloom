@@ -1,7 +1,7 @@
 From: Droidloom <droidloom@localhost>
 Subject: [PATCH] power: no boot brightness override in Droidloom cells
 
-Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+Baseline: frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451.
 
 Until boot completes, PowerManagerService overrides the screen brightness
 with the default one, to keep the bootloader's brightness steady. Display
@@ -12,10 +12,10 @@ no bootloader picture, so its display takes the user's setting from the
 start. The read-only Droidloom product marker confines this to Droidloom
 cells.
 diff --git a/services/core/java/com/android/server/power/PowerManagerService.java b/services/core/java/com/android/server/power/PowerManagerService.java
-index 505530cc2..9da9bd64c 100644
+index 6e9df11..2d1391a 100644
 --- a/services/core/java/com/android/server/power/PowerManagerService.java
 +++ b/services/core/java/com/android/server/power/PowerManagerService.java
-@@ -643,6 +643,13 @@ public final class PowerManagerService extends SystemService
+@@ -605,6 +605,13 @@ public final class PowerManagerService extends SystemService
      public final float mScreenBrightnessDefault;
      public final float mScreenBrightnessDim;
  
@@ -29,7 +29,7 @@ index 505530cc2..9da9bd64c 100644
      // Value we store for tracking face down behavior.
      @VisibleForTesting
      boolean mIsFaceDown = false;
-@@ -4037,7 +4044,7 @@ public final class PowerManagerService extends SystemService
+@@ -4139,7 +4146,7 @@ public final class PowerManagerService extends SystemService
                  // Determine appropriate screen brightness.
                  final float screenBrightnessOverride;
                  CharSequence overrideTag = null;

@@ -21,7 +21,7 @@ send what their lanes showed, so it never samples an older frame. A lane
 that ends unused doubles its layer's wait for the next, up to 16 s.
 
 diff --git a/libs/gui/BufferReleaseChannel.cpp b/libs/gui/BufferReleaseChannel.cpp
-index 4f495d0..b5744db 100644
+index 27049af..e056e33 100644
 --- a/libs/gui/BufferReleaseChannel.cpp
 +++ b/libs/gui/BufferReleaseChannel.cpp
 @@ -26,8 +26,12 @@
@@ -642,10 +642,10 @@ index 6503bd9..bbabe25 100644
      // Shape of the last scene the host could not place, composed until it changes.
      std::vector<uint64_t> mUnplaceable;
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 12cfa73..d12dc33 100644
+index 2fecb88..8c6ed18 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -138,6 +138,7 @@
+@@ -140,6 +140,7 @@
  #include "Display/DisplayIdentification.h"
  #include "Display/PhysicalDisplay.h"
  #include "DisplayDevice.h"
@@ -653,7 +653,7 @@ index 12cfa73..d12dc33 100644
  #include "DroidloomNativeWindow.h"
  #include "DroidloomTaskWork.h"
  #include "DroidloomTiming.h"
-@@ -6562,6 +6563,7 @@ uint32_t SurfaceFlinger::updateLayerCallbacksAndStats(const FrameTimelineInfo& f
+@@ -7097,6 +7098,7 @@ uint32_t SurfaceFlinger::updateLayerCallbacksAndStats(
  
      if (what & layer_state_t::eBufferReleaseChannelChanged) {
          layer->setBufferReleaseChannel(s.bufferReleaseChannel);

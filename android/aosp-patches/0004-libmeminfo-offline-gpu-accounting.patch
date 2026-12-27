@@ -1,8 +1,8 @@
 diff --git a/sysmeminfo.cpp b/sysmeminfo.cpp
-index c014987..26f9bcd 100644
+index eb4fb33..9ce8af1 100644
 --- a/sysmeminfo.cpp
 +++ b/sysmeminfo.cpp
-@@ -411,10 +411,27 @@ bool ReadDmabufHeapTotalExportedKb(
+@@ -439,10 +439,27 @@ bool ReadDmabufHeapTotalExportedKb(
      return true;
  }
  
@@ -30,7 +30,7 @@ index c014987..26f9bcd 100644
      // Use the read-only wrapper BpfMapRO to properly retrieve the read-only map.
      auto map = bpf::BpfMapRO<uint64_t, uint64_t>(kBpfGpuMemTotalMap);
      if (!map.isValid()) {
-@@ -422,12 +439,6 @@ bool ReadPerProcessGpuMem([[maybe_unused]] std::unordered_map<uint32_t, uint64_t
+@@ -450,12 +467,6 @@ bool ReadPerProcessGpuMem([[maybe_unused]] std::unordered_map<uint32_t, uint64_t
          return false;
      }
  
@@ -41,9 +41,9 @@ index c014987..26f9bcd 100644
 -    out->clear();
 -
      auto map_key = map.getFirstKey();
-     if (!map_key.ok()) {
+     if (!map_key.has_value()) {
          return true;
-@@ -464,6 +475,14 @@ bool ReadProcessGpuUsageKb([[maybe_unused]] uint32_t pid, [[maybe_unused]] uint3
+@@ -492,6 +503,14 @@ bool ReadProcessGpuUsageKb([[maybe_unused]] uint32_t pid, [[maybe_unused]] uint3
  #if defined(__ANDROID__) && !defined(__ANDROID_APEX__) && !defined(__ANDROID_VNDK__)
      static constexpr const char kBpfGpuMemTotalMap[] = "/sys/fs/bpf/map_gpuMem_gpu_mem_total_map";
  

@@ -1,4 +1,5 @@
-//! Derive the desktop system_ext image without legacy vendor compatibility APEXes.
+//! Derive the system_ext and product images without what no cell uses: the
+//! compatibility APEXes of older vendors, and the apps Denial replaces.
 use crate::util::*;
 use std::{
     collections::BTreeMap,
@@ -8,14 +9,41 @@ use std::{
     process::Command,
 };
 
-const LEGACY_VNDK: [&str; 4] = [
-    "apex/com.android.vndk.v31.apex",
-    "apex/com.android.vndk.v32.apex",
-    "apex/com.android.vndk.v33.apex",
-    "apex/com.android.vndk.v34.apex",
-];
+/// What `partition` leaves out: whole files and whole app folders. Android
+/// scans the remaining folders and never learns of the others.
+fn removed(partition: &str) -> Result<&'static [&'static str]> {
+    match partition {
+        "system_ext" => Ok(&[
+            "apex/com.android.vndk.v31.apex",
+            "apex/com.android.vndk.v32.apex",
+            "apex/com.android.vndk.v33.apex",
+            "apex/com.android.vndk.v34.apex",
+            "priv-app/ThreadNetworkDemoApp",
+        ]),
+        "product" => Ok(&[
+            "app/Browser2",
+            "app/Calendar",
+            "app/Camera2",
+            "app/DeskClock",
+            "app/Gallery2",
+            "app/QuickSearchBox",
+            "app/messaging",
+            "priv-app/Contacts",
+            "priv-app/Dialer",
+        ]),
+        _ => fail(format!("no image policy for {partition}")),
+    }
+}
 
-fn desktop_vendor(properties: &str) -> Result<()> {
+/// The file system identity of `partition`'s derived image.
+fn identity(partition: &str) -> &'static str {
+    match partition {
+        "product" => "2f0a5c1e-8e2b-4a53-9b7d-6d1f4c3a9e10",
+        _ => "7b895cb0-54d5-4a4d-950d-50cda078053f",
+    }
+}
+
+fn current_vendor(properties: &str) -> Result<()> {
     let properties: BTreeMap<_, _> = properties
         .lines()
         .filter_map(|line| {
@@ -27,25 +55,32 @@ fn desktop_vendor(properties: &str) -> Result<()> {
             }
         })
         .collect();
-    if properties.get("ro.product.vendor.device") != Some(&"droidloom_x86_64")
+    let abis = properties.get("ro.vendor.product.cpu.abilist").copied();
+    let known = match properties.get("ro.product.vendor.device").copied() {
+        Some("droidloom_x86_64") => matches!(abis, Some("x86_64" | "x86_64,arm64-v8a")),
+        Some("droidloom_arm64") => abis == Some("arm64-v8a"),
+        _ => false,
+    };
+    if !known
         || properties.get("ro.vendor.build.version.sdk") != Some(&"37")
-        || !matches!(
-            properties.get("ro.vendor.product.cpu.abilist"),
-            Some(&"x86_64" | &"x86_64,arm64-v8a")
-        )
         || ["ro.vndk.version", "ro.product.vndk.version"]
             .iter()
             .any(|key| properties.get(key).is_some_and(|value| !value.is_empty()))
     {
         return fail(
-            "legacy VNDK removal requires the Android 17 Droidloom x86_64 vendor without a VNDK selection",
+            "legacy VNDK removal requires the Android 17 Droidloom vendor without a VNDK selection",
         );
     }
     Ok(())
 }
 
-pub fn stage(source: &Path, destination: &Path, vendor_properties: &Path) -> Result<()> {
-    desktop_vendor(&fs::read_to_string(vendor_properties)?)?;
+pub fn stage(
+    partition: &str,
+    source: &Path,
+    destination: &Path,
+    vendor_properties: &Path,
+) -> Result<()> {
+    current_vendor(&fs::read_to_string(vendor_properties)?)?;
     fs::create_dir_all(destination.parent().ok_or("image has no parent")?)?;
     // A single fakeroot session preserves otherwise privileged ownership and
     // security xattrs across extraction, mkfs, and independent re-extraction.
@@ -60,7 +95,9 @@ pub fn stage(source: &Path, destination: &Path, vendor_properties: &Path) -> Res
     run(Command::new("fakeroot")
         .arg("--")
         .arg(&executable)
-        .arg("prune-desktop-image")
+        .arg("prune-image")
+        .arg("--partition")
+        .arg(partition)
         .arg("--image")
         .arg(source)
         .arg("--destination")
@@ -91,7 +128,7 @@ pub(crate) fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
             String::new()
         } else {
             return fail(format!(
-                "unexpected object in system_ext: {}",
+                "unexpected object in the image: {}",
                 relative.display()
             ));
         };
@@ -181,38 +218,42 @@ pub(crate) fn extract(image: &Path, destination: &Path) -> Result<()> {
         .arg(image))
 }
 
-pub fn prune(image: &Path, destination: &Path, vendor_properties: &Path) -> Result<()> {
+pub fn prune(
+    partition: &str,
+    image: &Path,
+    destination: &Path,
+    vendor_properties: &Path,
+) -> Result<()> {
+    let removed = removed(partition)?;
     if std::env::var_os("FAKEROOTKEY").is_none() {
         return fail("image derivation must run inside fakeroot to preserve Android metadata");
     }
-    desktop_vendor(&fs::read_to_string(vendor_properties)?)?;
+    current_vendor(&fs::read_to_string(vendor_properties)?)?;
     if destination.exists() {
         return fail("derived image destination already exists");
     }
     let work = tempfile::Builder::new()
-        .prefix("vndk-prune-")
+        .prefix("image-prune-")
         .tempdir_in(destination.parent().ok_or("image has no parent")?)?;
     let tree = work.path().join("tree");
     extract(image, &tree)?;
     let mut expected = inventory(&tree)?;
-    for relative in LEGACY_VNDK {
-        if !fs::symlink_metadata(tree.join(relative))?.is_file() {
-            return fail(format!("expected a regular legacy VNDK APEX: {relative}"));
+    for relative in removed {
+        let path = tree.join(relative);
+        let parent = path.parent().ok_or("removed path has no parent")?;
+        let time = modified(parent).ok_or("the image has no such folder")?;
+        let kind = fs::symlink_metadata(&path)
+            .map_err(|error| format!("{partition} has no {relative}: {error}"))?;
+        if kind.is_dir() {
+            fs::remove_dir_all(&path)?;
+        } else {
+            fs::remove_file(&path)?;
         }
-        fs::remove_file(tree.join(relative))?;
-        expected
-            .remove(Path::new(relative))
-            .ok_or("missing VNDK inventory entry")?;
+        expected.retain(|entry, _| !entry.starts_with(relative));
+        // Removing an entry changes its folder's time in the staging tree.
+        set_modified(parent, time)?;
     }
-    // Removing directory entries changes the staging directory's mtime only.
-    let apex = expected
-        .get(Path::new("apex"))
-        .ok_or("missing apex directory")?;
-    fs::File::open(tree.join("apex"))?.set_modified(
-        std::time::UNIX_EPOCH
-            + std::time::Duration::new(apex.modified.0.try_into()?, apex.modified.1.try_into()?),
-    )?;
-    let rebuilt = work.path().join("system_ext.img");
+    let rebuilt = work.path().join("rebuilt.img");
     run(Command::new("mkfs.erofs")
         // makepkg exports SOURCE_DATE_EPOCH, which mkfs.erofs takes over -T as
         // the creation time: the image would differ in every build.
@@ -223,8 +264,8 @@ pub fn prune(image: &Path, destination: &Path, vendor_properties: &Path) -> Resu
             "-T1230768000",
             "--mkfs-time",
             "--preserve-mtime",
-            "-U7b895cb0-54d5-4a4d-950d-50cda078053f",
         ])
+        .arg(format!("-U{}", identity(partition)))
         .arg(&rebuilt)
         .arg(&tree))?;
     let checked = work.path().join("checked");
@@ -244,11 +285,12 @@ pub fn prune(image: &Path, destination: &Path, vendor_properties: &Path) -> Resu
             );
         }
         return fail(format!(
-            "derived system_ext changed retained file contents or metadata: {changed:?}"
+            "derived {partition} changed retained file contents or metadata: {changed:?}"
         ));
     }
     eprintln!(
-        "Removed four legacy VNDK APEXes; system_ext: {} -> {} bytes; retained contents, ownership, modes, timestamps and xattrs verified",
+        "Removed {} unused items; {partition}: {} -> {} bytes; retained contents, ownership, modes, timestamps and xattrs verified",
+        removed.len(),
         fs::metadata(image)?.len(),
         fs::metadata(&rebuilt)?.len()
     );
@@ -262,15 +304,21 @@ mod tests {
     const PROPERTIES: &str = "ro.product.vendor.device=droidloom_x86_64\nro.vendor.build.version.sdk=37\nro.vendor.product.cpu.abilist=x86_64\n";
     #[test]
     fn rejects_legacy_vendor_and_other_products() {
-        desktop_vendor(PROPERTIES).unwrap();
+        current_vendor(PROPERTIES).unwrap();
         for properties in [
             PROPERTIES.replace("sdk=37", "sdk=34"),
             PROPERTIES.replace("droidloom_x86_64", "phone"),
             format!("{PROPERTIES}ro.vndk.version=34\n"),
             format!("{PROPERTIES}ro.product.vndk.version=31\n"),
         ] {
-            assert!(desktop_vendor(&properties).is_err());
+            assert!(current_vendor(&properties).is_err());
         }
+        let phone = PROPERTIES
+            .replace("droidloom_x86_64", "droidloom_arm64")
+            .replace("abilist=x86_64", "abilist=arm64-v8a");
+        current_vendor(&phone).unwrap();
+        assert!(current_vendor(&phone.replace("arm64-v8a", "x86_64")).is_err());
+        assert!(removed("system").is_err());
     }
     #[test]
     fn repack_preserves_android_metadata_and_adbd() {
@@ -290,12 +338,15 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let work = tempfile::tempdir().unwrap();
         let root = work.path().join("input");
+        let removed = removed("system_ext").unwrap();
         fs::create_dir_all(root.join("apex")).unwrap();
-        for file in LEGACY_VNDK
-            .into_iter()
-            .chain(["apex/com.android.adbd.apex"])
-        {
-            fs::write(root.join(file), vec![42; 8192]).unwrap();
+        for item in removed.iter().chain(&["apex/com.android.adbd.apex"]) {
+            let mut path = root.join(item);
+            if !item.ends_with(".apex") {
+                fs::create_dir_all(path.join("oat")).unwrap();
+                path = path.join("oat/app.odex");
+            }
+            fs::write(path, vec![42; 8192]).unwrap();
         }
         let adbd = root.join("apex/com.android.adbd.apex");
         run(Command::new("chown").arg("1000:2000").arg(&adbd)).unwrap();
@@ -314,7 +365,7 @@ mod tests {
             .arg(&root))
         .unwrap();
         let destination = work.path().join("derived.img");
-        prune(&original, &destination, &properties).unwrap();
+        prune("system_ext", &original, &destination, &properties).unwrap();
         let check = work.path().join("verify");
         extract(&destination, &check).unwrap();
         let retained = fs::metadata(check.join("apex/com.android.adbd.apex")).unwrap();
@@ -322,7 +373,7 @@ mod tests {
             (retained.uid(), retained.gid(), retained.mode() & 0o777),
             (1000, 2000, 0o640)
         );
-        assert!(LEGACY_VNDK.iter().all(|file| !check.join(file).exists()));
-        assert!(prune(&original, &destination, &properties).is_err());
+        assert!(removed.iter().all(|file| !check.join(file).exists()));
+        assert!(prune("system_ext", &original, &destination, &properties).is_err());
     }
 }

@@ -10,9 +10,10 @@ previous frame is the one directly before; unknown or empty damage, and
 any other case, still means the whole buffer.
 
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index df27324..5a2f55f 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
-@@ -50,7 +50,7 @@
+@@ -50,7 +50,7 @@ void put64(std::vector<uint8_t>& p, uint64_t v) {
  }
  bool send(int socket, uint32_t op, const std::vector<uint8_t>& payload,
            const std::vector<int>& fds = {}) {
@@ -21,7 +22,7 @@ diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfacefling
      std::array<uint8_t, 16> header{'D', 'L', 'L', '1'};
      const uint32_t words[] = {op, static_cast<uint32_t>(payload.size()), static_cast<uint32_t>(fds.size())};
      for (size_t i = 0; i < 3; ++i)
-@@ -123,6 +123,7 @@
+@@ -123,6 +123,7 @@ class SceneBatch {
      std::vector<uint8_t> mLayers, mPacket;
      std::vector<int> mFds;
      uint32_t mCount = 0;
@@ -29,7 +30,7 @@ diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfacefling
      void entries() {
          put32(mPacket, mCount);
          mPacket.insert(mPacket.end(), mLayers.begin(), mLayers.end());
-@@ -135,13 +136,16 @@
+@@ -135,13 +136,16 @@ class SceneBatch {
          return true;
      }
  public:
@@ -50,7 +51,7 @@ diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfacefling
          mLayers.insert(mLayers.end(), layer.begin(), layer.end());
          put32(mLayers, fds.empty() ? UINT32_MAX : static_cast<uint32_t>(mFds.size()));
          mFds.insert(mFds.end(), fds.begin(), fds.end());
-@@ -417,6 +421,9 @@
+@@ -417,6 +421,9 @@ struct Export {
      uint32_t transform, alpha, color;
      bool opaque;
      uint32_t format = 0;
@@ -60,7 +61,7 @@ diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfacefling
  };
  std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint32_t width,
                                uint32_t height) {
-@@ -485,6 +492,10 @@
+@@ -485,6 +492,10 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
      for (float v : {e.source.left, e.source.top, e.source.right, e.source.bottom})
          if (!std::isfinite(v) || v < 0 || v > 16384) return {};
      if (e.source.isEmpty()) return {};
@@ -71,7 +72,7 @@ diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfacefling
      return e;
  }
  }  // namespace
-@@ -814,14 +825,20 @@
+@@ -814,14 +825,20 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
          return false;
      };
      const bool batched = (config[0] & (4 | 8 | 16 | 64)) == (4 | 8 | 16 | 64);
@@ -93,7 +94,7 @@ diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfacefling
          bool reuse = false;
          if (buffer) {
              std::lock_guard lock(mState->mutex);
-@@ -831,6 +848,8 @@
+@@ -831,6 +848,8 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
                  ticket = old->second.ticket;
                  reuse = true;
              } else {
@@ -102,7 +103,7 @@ diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfacefling
                  ticket = ++mNextTicket;
                  auto r = reads.track({buffer, e.frame});
                  mState->pending.emplace(ticket, r);
-@@ -850,8 +869,14 @@
+@@ -850,8 +869,14 @@ bool DroidloomLayers::presentFrame(compositionengine::Output& output, uint32_t w
              put32(p, static_cast<uint32_t>(std::round(v * 256)));
          put32(p, e.transform);
          put32(p, e.alpha);

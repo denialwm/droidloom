@@ -8,16 +8,25 @@ history or Perfetto frame trace. TimeStats no longer starts collecting
 on statsd's first pull; dumpsys can still start it.
 
 diff --git a/services/surfaceflinger/Scheduler/FrameTimeline.cpp b/services/surfaceflinger/Scheduler/FrameTimeline.cpp
-index 2302425..38eddc2 100644
+index 97437fe..34be522 100644
 --- a/services/surfaceflinger/Scheduler/FrameTimeline.cpp
 +++ b/services/surfaceflinger/Scheduler/FrameTimeline.cpp
-@@ -1394,19 +1394,11 @@ FrameTimeline::DisplayFrame::DisplayFrame(std::shared_ptr<TimeStats> timeStats,
+@@ -1632,28 +1632,11 @@ FrameTimeline::DisplayFrame::DisplayFrame(std::shared_ptr<TimeStats> timeStats,
      mSurfaceFrames.reserve(kNumSurfaceFramesInitial);
  }
  
 -void FrameTimeline::addSurfaceFrame(std::shared_ptr<SurfaceFrame> surfaceFrame) {
 -    SFTRACE_CALL();
 -    std::scoped_lock lock(mMutex);
+-
+-    if (FlagManager::getInstance().extended_jank_api() &&
+-        surfaceFrame->getToken() == FrameTimelineInfo::INVALID_VSYNC_ID &&
+-        surfaceFrame->getActuals().desiredPresentTime != 0) {
+-        int64_t token = mTokenManager.generateTokenForPredictions(
+-                {0, 0, surfaceFrame->getActuals().desiredPresentTime,
+-                 surfaceFrame->getActuals().desiredPresentTime});
+-        surfaceFrame->setSynthesizedToken(token);
+-    }
 -
 -    if (const auto it = mPreviousSurfaceFrames.find(surfaceFrame->getLayerId());
 -        it != mPreviousSurfaceFrames.end()) {
@@ -36,7 +45,7 @@ index 2302425..38eddc2 100644
  
  void FrameTimeline::setSfWakeUp(int64_t token, nsecs_t wakeUpTime, Fps refreshRate, Fps renderRate,
                                  FrameTimelineDisplayState displayState) {
-@@ -1421,12 +1413,12 @@ void FrameTimeline::setSfPresent(nsecs_t sfPresentTime,
+@@ -1668,12 +1651,12 @@ void FrameTimeline::setSfPresent(nsecs_t sfPresentTime,
                                   const std::shared_ptr<FenceTime>& presentFence,
                                   const std::shared_ptr<FenceTime>& gpuFence) {
      SFTRACE_CALL();

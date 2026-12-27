@@ -14,6 +14,7 @@ use std::fs;
 use std::io::{self, BufReader, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -420,9 +421,7 @@ pub fn materialize(
         .tempdir_in(parent)
         .map_err(|source| io_error("create source staging directory", source))?;
 
-    for project in &plan.projects {
-        materialize_project(staging.path(), project)?;
-    }
+    materialize_projects(staging.path(), &plan.projects)?;
     for link in &plan.links {
         create_root_link(staging.path(), link)?;
     }
@@ -704,6 +703,32 @@ fn write_manifest_atomically(
         .persist(root.join(".droidloom-source-manifest.json"))
         .map_err(|error| io_error("publish materialized manifest atomically", error.error))?;
     Ok(())
+}
+
+/// Fetches several projects at once: the server, not this machine, is what
+/// each one waits for. A failure stops the others at their next project.
+fn materialize_projects(root: &Path, projects: &[PlannedProject]) -> Result<(), SourceError> {
+    const WORKERS: usize = 6;
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|_| {
+                scope.spawn(|| {
+                    while let Some(project) = projects.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if let Err(error) = materialize_project(root, project) {
+                            next.store(projects.len(), Ordering::Relaxed);
+                            return Err(error);
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("a source fetch panicked"))
+            .collect()
+    })
 }
 
 fn materialize_project(root: &Path, project: &PlannedProject) -> Result<(), SourceError> {

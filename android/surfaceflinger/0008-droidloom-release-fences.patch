@@ -351,10 +351,10 @@ index 0000000..6cd6776
 +};
 +} // namespace android
 diff --git a/services/surfaceflinger/Layer.cpp b/services/surfaceflinger/Layer.cpp
-index c02bea7..990206b 100644
+index 58ccaff..898548c 100644
 --- a/services/surfaceflinger/Layer.cpp
 +++ b/services/surfaceflinger/Layer.cpp
-@@ -724,20 +724,21 @@ void Layer::callReleaseBufferCallback(const sp<ITransactionCompletedListener>& l
+@@ -753,20 +753,21 @@ void Layer::callReleaseBufferCallback(const sp<ITransactionCompletedListener>& l
      uint32_t currentMaxAcquiredBufferCount =
              mFlinger->getMaxAcquiredBufferCountForCurrentRefreshRate(mOwnerUid);
  
@@ -386,31 +386,32 @@ index c02bea7..990206b 100644
      }
  
 diff --git a/services/surfaceflinger/TransactionCallbackInvoker.cpp b/services/surfaceflinger/TransactionCallbackInvoker.cpp
-index 0491d53..6d625a5 100644
+index da4ef70..9dc1078 100644
 --- a/services/surfaceflinger/TransactionCallbackInvoker.cpp
 +++ b/services/surfaceflinger/TransactionCallbackInvoker.cpp
-@@ -107,12 +107,18 @@ void TransactionCallbackInvoker::addCallbackHandle(CallbackHandle&& handle) {
+@@ -107,11 +107,17 @@ void TransactionCallbackInvoker::addCallbackHandle(CallbackHandle&& handle) {
                                        handle.compositorTiming, handle.refreshStartTime,
                                        handle.dequeueReadyTime);
      if ((FlagManager::getInstance().fence_handling() || droidloomAsyncReleasesEnabled())) {
--        if (handle.previousReleaseCallbackId != ReleaseCallbackId::INVALID_ID) {
--            transactionStats.surfaceStats.emplace_back(surfaceControl, handle.acquireTimeOrFence,
 +        // Initial/synchronized frames still need their surface identity and
 +        // frame number in ON_COMMIT, even with no preceding buffer to release.
-+        transactionStats.surfaceStats.emplace_back(surfaceControl, handle.acquireTimeOrFence,
-                                                        Fence::NO_FENCE, handle.transformHint,
-                                                        handle.currentMaxAcquiredBufferCount,
-                                                        handle.cornerRadii, eventStats,
-                                                        handle.previousReleaseCallbackId);
+         transactionStats.surfaceStats.emplace_back(surfaceControl, handle.acquireTimeOrFence,
+-                                                   Fence::NO_FENCE, handle.transformHint,
+-                                                   handle.currentMaxAcquiredBufferCount,
+-                                                   handle.cornerRadii, eventStats,
+-                                                   handle.previousReleaseCallbackId);
++                                                       Fence::NO_FENCE, handle.transformHint,
++                                                       handle.currentMaxAcquiredBufferCount,
++                                                       handle.cornerRadii, eventStats,
++                                                       handle.previousReleaseCallbackId);
 +        if (droidloomAsyncReleasesEnabled() && containsOnCommitCallbacks(handle.callbackIds)) {
 +            transactionStats.surfaceStats.back().previousReleaseCallbackId = ReleaseCallbackId::INVALID_ID;
 +            return;
 +        }
-+        if (handle.previousReleaseCallbackId != ReleaseCallbackId::INVALID_ID) {
+         if (handle.previousReleaseCallbackId != ReleaseCallbackId::INVALID_ID) {
              mReleaseIdToFenceMerger.try_emplace(handle.previousReleaseCallbackId,
-                                                  std::move(handle.fenceMerger));
-             if (handle.bufferReleaseChannel) {
-@@ -219,6 +225,84 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+                                                 std::move(handle.fenceMerger));
+@@ -223,6 +229,84 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
          mPresentFence.clear();
      }
  
@@ -495,7 +496,7 @@ index 0491d53..6d625a5 100644
      if ((FlagManager::getInstance().fence_handling() || droidloomAsyncReleasesEnabled())) {
          // Use a shared_ptr as FenceMerger is not copyable, but std::function requires the lambda
          // to be copyable.
-@@ -234,7 +318,6 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+@@ -245,7 +329,6 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
                      for (auto& listenerStats : listenerStatsToSend) {
                          for (auto& transactionStats : listenerStats.transactionStats) {
                              for (auto& surfaceStats : transactionStats.surfaceStats) {
@@ -503,7 +504,7 @@ index 0491d53..6d625a5 100644
                                  auto it = fenceMergers->find(
                                          surfaceStats.previousReleaseCallbackId);
                                  if (it != fenceMergers->end()) {
-@@ -246,7 +329,6 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
+@@ -257,7 +340,6 @@ void TransactionCallbackInvoker::sendCallbacks(bool onCommitOnly) {
                      }
  
                      for (auto& bufferRelease : bufferReleases) {

@@ -20,10 +20,10 @@ SurfaceFlinger's frames, later frames go there with Composed instead of
 ending the lane.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index 56190d9..8d3c075 100644
+index c4e9edc..5ca00c6 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
-@@ -260,8 +260,14 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+@@ -402,8 +402,14 @@ status_t BLASTBufferQueue::setAsRemoteFor(const sp<gui::IBLASTBufferQueue>& host
  // a watcher thread reads that channel, since no compositor callback wakes
  // this queue for them. The first lane frame waits until no frame is on its
  // way to the compositor, so the host never sees an older compositor frame
@@ -40,7 +40,7 @@ index 56190d9..8d3c075 100644
  // frame also goes to the compositor, which composes from its own copy; the
  // buffer comes back once both have released it.
  // Who still reads a frame sent on the lane: the host, and the compositor when
-@@ -300,8 +306,10 @@ struct BBQLane {
+@@ -448,8 +454,10 @@ struct BBQLane {
      // Whether the last frame sent through the compositor could have gone on
      // a lane; a grant after any other is declined.
      bool composerEligible = false;
@@ -52,7 +52,7 @@ index 56190d9..8d3c075 100644
      const char* bypass = nullptr;
      // The watcher's token for the release channel, 0 when unwatched.
      uint64_t releaseToken = 0;
-@@ -345,7 +353,8 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
+@@ -493,7 +501,8 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
  // A grant names the compositor's frame; this many newer ones may still be on
  // their way there.
  constexpr uint64_t kLaneBehind = 4;
@@ -62,7 +62,7 @@ index 56190d9..8d3c075 100644
  constexpr nsecs_t kLaneStartNs = 100'000'000;
  constexpr uint32_t kLaneRevoked = 0x8002;
  // Acquired-buffer counts of the host's releases: a lane frame shown or refused.
-@@ -909,29 +918,51 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -1133,29 +1142,51 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
      const bool plain = !bufferItem.mAutoRefresh && !bufferItem.mHdrMetadata.validTypes &&
              !bufferItem.mPictureProfileHandle.has_value();
      if (l.fd.ok()) {
@@ -135,7 +135,7 @@ index 56190d9..8d3c075 100644
      }
      l.composerFrame = bufferItem.mFrameNumber;
      l.composerShape = shape;
-@@ -1892,10 +1923,11 @@ BBQLane& BLASTBufferQueue::laneLocked() {
+@@ -2271,10 +2302,11 @@ BBQLane& BLASTBufferQueue::laneLocked() {
  
  bool BLASTBufferQueue::laneWaitsLocked() {
      BBQLane& l = laneLocked();
@@ -151,7 +151,7 @@ index 56190d9..8d3c075 100644
  }
  
  bool BLASTBufferQueue::sendLaneRecordLocked(uint32_t opcode, const std::vector<uint8_t>& payload,
-@@ -1985,6 +2017,15 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
+@@ -2364,6 +2396,15 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
      return true;
  }
  
@@ -167,7 +167,7 @@ index 56190d9..8d3c075 100644
  void BLASTBufferQueue::acceptLaneGrantLocked() {
      BBQLane& l = laneLocked();
      auto grant = mBufferReleaseReader->takeLaneGrant();
-@@ -2066,11 +2107,14 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+@@ -2445,11 +2486,14 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
      BBQLane& l = laneLocked();
      if (!l.fd.ok()) return;
      if (why) {
@@ -185,10 +185,10 @@ index 56190d9..8d3c075 100644
      LaneWatcher::get().remove(l.fd.get(), l.token);
      l.fd.reset();
 diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
-index d2ed5e0..0ec0c98 100644
+index c6453be..fdf29a5 100644
 --- a/libs/gui/include/gui/BLASTBufferQueue.h
 +++ b/libs/gui/include/gui/BLASTBufferQueue.h
-@@ -368,6 +368,7 @@ private:
+@@ -430,6 +430,7 @@ private:
      BBQLane& laneLocked() REQUIRES(mMutex);
      bool laneWaitsLocked() REQUIRES(mMutex);
      bool sendOnLaneLocked(const BufferItem& item) REQUIRES(mMutex);

@@ -112,7 +112,9 @@ enum Action {
         tests: bool,
     },
     #[command(hide = true)]
-    PruneDesktopImage {
+    PruneImage {
+        #[arg(long)]
+        partition: String,
         #[arg(long)]
         image: PathBuf,
         #[arg(long)]
@@ -220,12 +222,13 @@ fn execute(args: Args) -> Result<()> {
         }) => {
             return native_bridge::derive_image(image, destination, product, source_lock);
         }
-        Some(Action::PruneDesktopImage {
+        Some(Action::PruneImage {
+            partition,
             image,
             destination,
             vendor_properties,
         }) => {
-            return image_policy::prune(image, destination, vendor_properties);
+            return image_policy::prune(partition, image, destination, vendor_properties);
         }
         Some(Action::PackageStage {
             work,

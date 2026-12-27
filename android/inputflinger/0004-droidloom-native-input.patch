@@ -1,8 +1,8 @@
 diff --git a/services/inputflinger/Android.bp b/services/inputflinger/Android.bp
-index 987ce1e..699602d 100644
+index d9d4002..64bae5a 100644
 --- a/services/inputflinger/Android.bp
 +++ b/services/inputflinger/Android.bp
-@@ -197,6 +197,10 @@ cc_library_shared {
+@@ -198,6 +198,10 @@ cc_library_shared {
      target: {
          android: {
              header_libs: ["jni_headers"],
@@ -14,7 +14,7 @@ index 987ce1e..699602d 100644
              whole_static_libs: ["libdroidloom_window_policy"],
          },
 diff --git a/services/inputflinger/InputManager.cpp b/services/inputflinger/InputManager.cpp
-index 66a8481..598a49c 100644
+index 078420b..8036188 100644
 --- a/services/inputflinger/InputManager.cpp
 +++ b/services/inputflinger/InputManager.cpp
 @@ -25,6 +25,10 @@
@@ -28,7 +28,7 @@ index 66a8481..598a49c 100644
  #include "InputReader.h"
  #include "InputTracingThreadedBackend.h"
  #include "InteractionReporter.h"
-@@ -227,14 +231,29 @@ InputManager::InputManager(const sp<InputReaderPolicyInterface>& readerPolicy,
+@@ -236,14 +240,29 @@ InputManager::InputManager(const sp<InputReaderPolicyInterface>& readerPolicy,
  
      mReader = std::make_unique<InputReader>(std::make_unique<EventHub>(), readerPolicy,
                                              *mTracingStages.back(), vm, tracingBackend);
@@ -58,7 +58,7 @@ index 66a8481..598a49c 100644
      static constexpr uint32_t kDroidloomInjectToApplicationTransaction = 0x00444c02;
      if (code != kDroidloomInjectToApplicationTransaction) {
          return BnInputFlinger::onTransact(code, data, reply, flags);
-@@ -308,6 +327,9 @@ status_t InputManager::start() {
+@@ -317,6 +336,9 @@ status_t InputManager::start() {
  }
  
  status_t InputManager::stop() {

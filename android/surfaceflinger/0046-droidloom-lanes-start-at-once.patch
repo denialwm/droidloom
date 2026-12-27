@@ -12,10 +12,10 @@ and starts at once; the host shows lane frames after that frame's scene,
 or at once when it already shows that buffer.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index 8d3c075..6a7aaf5 100644
+index 5ca00c6..5644f31 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
-@@ -258,9 +258,9 @@ BLASTBufferQueue::BLASTBufferQueue(const std::string& name, bool updateDestinati
+@@ -400,9 +400,9 @@ status_t BLASTBufferQueue::setAsRemoteFor(const sp<gui::IBLASTBufferQueue>& host
  // through the same release channel, marked shown or refused instead of an
  // acquired-buffer count. While a lane is open or the host holds its frames,
  // a watcher thread reads that channel, since no compositor callback wakes
@@ -28,7 +28,7 @@ index 8d3c075..6a7aaf5 100644
  // into it, or a new crop, transform or size goes to the compositor, which
  // shows it with the scene the transaction changes; the lane says so first
  // and stays open, and the host shows later lane frames only after that
-@@ -293,12 +293,12 @@ struct BBQLane {
+@@ -441,12 +441,12 @@ struct BBQLane {
      uint64_t token = 0;
      uint32_t generation = 0;
      uint32_t flags = 0;
@@ -43,8 +43,8 @@ index 8d3c075..6a7aaf5 100644
 +    uint64_t composerBuffer = 0;
      BBQLaneShape composerShape;
      std::set<uint64_t> buffers;
-     std::unordered_map<ReleaseCallbackId, BBQLaneHold, ReleaseBufferCallbackIdHash> holds;
-@@ -353,9 +353,6 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
+     std::unordered_map<ReleaseCallbackId, BBQLaneHold, BBQCallbackIdHash> holds;
+@@ -501,9 +501,6 @@ const char* laneShapeChange(const BBQLaneShape& a, const BBQLaneShape& b) {
  // A grant names the compositor's frame; this many newer ones may still be on
  // their way there.
  constexpr uint64_t kLaneBehind = 4;
@@ -54,7 +54,7 @@ index 8d3c075..6a7aaf5 100644
  constexpr uint32_t kLaneRevoked = 0x8002;
  // Acquired-buffer counts of the host's releases: a lane frame shown or refused.
  constexpr uint32_t kLaneShown = UINT32_MAX, kLaneRefused = UINT32_MAX - 1;
-@@ -690,14 +687,6 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
+@@ -888,14 +885,6 @@ void BLASTBufferQueue::transactionCallback(nsecs_t /*latchTime*/, const sp<Fence
              BQA_LOGE("No matching SurfaceControls found: mSurfaceControlsWithPendingCallback was "
                       "empty.");
          }
@@ -63,13 +63,13 @@ index 8d3c075..6a7aaf5 100644
 -        // behind would wait for a release that only a newer frame brings.
 -        if (l.fd.ok() && !l.started && mSurfaceControlsWithPendingCallback.empty() &&
 -            mSyncedFrameNumbers.empty()) {
--            while (mNumFrameAvailable > 0 && acquireNextBufferLocked(std::nullopt) == OK) {
+-            while (mNumFrameAvailable > 0 && acquireNextBufferLocked(nullptr) == OK) {
 -            }
 -        }
      }
  }
  
-@@ -844,10 +833,6 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -1047,10 +1036,6 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
          return NAME_NOT_FOUND;
      }
  
@@ -80,7 +80,7 @@ index 8d3c075..6a7aaf5 100644
      SurfaceComposerClient::Transaction localTransaction;
      bool applyTransaction = true;
      SurfaceComposerClient::Transaction* t = &localTransaction;
-@@ -935,9 +920,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -1159,9 +1144,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
                  : transaction      ? "sync transaction"
                  : merged           ? "merged transaction"
                  : shape != l.shape ? laneShapeChange(shape, l.shape)
@@ -91,7 +91,7 @@ index 8d3c075..6a7aaf5 100644
          if (!end && !composed) {
              if (sendOnLaneLocked(bufferItem)) {
                  {
-@@ -951,7 +934,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -1175,7 +1158,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
                  return OK;
              }
              end = "lane send failed";
@@ -100,7 +100,7 @@ index 8d3c075..6a7aaf5 100644
              end = "lane send failed";
          }
          if (!l.bypass) l.bypass = end ? end : composed;
-@@ -965,6 +948,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
+@@ -1189,6 +1172,7 @@ status_t BLASTBufferQueue::acquireNextBufferLocked(
          }
      }
      l.composerFrame = bufferItem.mFrameNumber;
@@ -108,7 +108,7 @@ index 8d3c075..6a7aaf5 100644
      l.composerShape = shape;
      l.composerEligible = plain && !needsDisconnect && laneHandle(bufferItem.mGraphicBuffer);
  
-@@ -1921,15 +1905,6 @@ BBQLane& BLASTBufferQueue::laneLocked() {
+@@ -2300,15 +2284,6 @@ BBQLane& BLASTBufferQueue::laneLocked() {
      return *lane;
  }
  
@@ -124,7 +124,7 @@ index 8d3c075..6a7aaf5 100644
  bool BLASTBufferQueue::sendLaneRecordLocked(uint32_t opcode, const std::vector<uint8_t>& payload,
                                              const std::vector<int>& fds) {
      BBQLane& l = laneLocked();
-@@ -2017,12 +1992,12 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
+@@ -2396,12 +2371,12 @@ bool BLASTBufferQueue::sendOnLaneLocked(const BufferItem& item) {
      return true;
  }
  
@@ -141,7 +141,7 @@ index 8d3c075..6a7aaf5 100644
      return sendLaneRecordLocked(4, p, {});
  }
  
-@@ -2050,9 +2025,14 @@ void BLASTBufferQueue::acceptLaneGrantLocked() {
+@@ -2429,9 +2404,14 @@ void BLASTBufferQueue::acceptLaneGrantLocked() {
      l.flags = grant->flags;
      l.shape = l.composerShape;
      l.started = false;
@@ -157,19 +157,19 @@ index 8d3c075..6a7aaf5 100644
      BQA_LOGV("frame lane %u from frame %" PRIu64, grant->generation, grant->frame);
  }
  
-@@ -2156,6 +2136,7 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
-     t.setApplyToken(mApplyToken).apply(false, true);
+@@ -2536,6 +2516,7 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+     t.setApplyToken(mState.applyToken).apply(false, true);
      hold->second.compositor = true;
      l.composerFrame = item.mFrameNumber;
 +    l.composerBuffer = item.mGraphicBuffer->getId();
      l.composerShape = l.shape;
-     mAppliedLastTransaction = true;
      mLastAppliedFrameNumber = item.mFrameNumber;
+     mState.setBufferHasBarrier = true;
 diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
-index 0ec0c98..7e3daf4 100644
+index fdf29a5..16fee32 100644
 --- a/libs/gui/include/gui/BLASTBufferQueue.h
 +++ b/libs/gui/include/gui/BLASTBufferQueue.h
-@@ -366,9 +366,8 @@ private:
+@@ -428,9 +428,8 @@ private:
      // state lives outside this class: code built against the platform's
      // header allocates it, so its layout never changes.
      BBQLane& laneLocked() REQUIRES(mMutex);

@@ -14,10 +14,10 @@ package removal would block the shared background thread.
  1 file changed, 15 insertions(+)
 
 diff --git a/services/java/com/android/server/SystemServer.java b/services/java/com/android/server/SystemServer.java
-index 008da3d75..90c1b9c1e 100644
+index a7b3533..09a989f 100644
 --- a/services/java/com/android/server/SystemServer.java
 +++ b/services/java/com/android/server/SystemServer.java
-@@ -3679,6 +3679,11 @@ public final class SystemServer implements Dumpable {
+@@ -3728,6 +3728,11 @@ public final class SystemServer implements Dumpable {
          t.traceEnd();
      }
  
@@ -29,7 +29,7 @@ index 008da3d75..90c1b9c1e 100644
      /**
       * Starts system services defined in apexes.
       *
-@@ -3700,6 +3705,16 @@ public final class SystemServer implements Dumpable {
+@@ -3749,6 +3754,16 @@ public final class SystemServer implements Dumpable {
          for (ApexSystemServiceInfo info : services) {
              String name = info.getName();
              String jarPath = info.getJarPath();
@@ -46,6 +46,3 @@ index 008da3d75..90c1b9c1e 100644
              t.traceBegin("starting " + name);
              if (TextUtils.isEmpty(jarPath)) {
                  mSystemServiceManager.startService(name);
--- 
-2.55.0
-

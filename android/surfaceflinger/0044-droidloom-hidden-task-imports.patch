@@ -129,10 +129,10 @@ index 8beb191..e4db348 100644
      // without composition: the host released them then. True when it did,
      // and the caller drops its own references to them.
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 2b1e9c2..e906b10 100644
+index 8ac897e..a58bbad 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3616,6 +3616,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3932,6 +3932,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              }
              if (taskFrames.find(output->first) == taskFrames.end()) {
                  output->second.invalidated = true;
@@ -140,7 +140,7 @@ index 2b1e9c2..e906b10 100644
              }
              if (liveTasks.find(output->first) != liveTasks.end()) {
                  output->second.missingSince = 0;
-@@ -6290,6 +6291,11 @@ bool SurfaceFlinger::applyTransactionState(
+@@ -6812,6 +6813,11 @@ bool SurfaceFlinger::applyTransactionState(
      for (uint64_t uncacheBufferId : uncacheBufferIds) {
          mBufferIdsToUncache.push_back(uncacheBufferId);
      }

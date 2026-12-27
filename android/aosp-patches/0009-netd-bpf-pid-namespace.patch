@@ -1,3 +1,18 @@
+diff --git a/bpf/netd/Android.bp b/bpf/netd/Android.bp
+index d26b51c..eefc87d 100644
+--- a/bpf/netd/Android.bp
++++ b/bpf/netd/Android.bp
+@@ -67,7 +67,7 @@ cc_library {
+     sanitize: {
+         cfi: true,
+     },
+-    apex_available: ["com.android.tethering"],
++    apex_available: ["//apex_available:platform", "com.android.tethering"],
+     // apex_inherit breaks netd_updatable_unit_test, which isn't in an apex and would thus use 10000
+     min_sdk_version: "31",
+ }
+diff --git a/bpf/netd/BpfHandler.cpp b/bpf/netd/BpfHandler.cpp
+index b85b48b..b4ab50c 100644
 --- a/bpf/netd/BpfHandler.cpp
 +++ b/bpf/netd/BpfHandler.cpp
 @@ -20,6 +20,9 @@
@@ -10,7 +25,7 @@
  
  #include <android-base/result.h>
  #include <android-base/unique_fd.h>
-@@ -48,7 +51,6 @@ using bpf::isAtLeast26Q2;
+@@ -49,7 +52,6 @@ using bpf::isAtLeast26Q4;
  using bpf::isKernel64Bit;
  using bpf::isUser;
  using bpf::isUserspace64bit;
@@ -18,7 +33,7 @@
  using bpf::retrieveProgram;
  
  constexpr int PER_UID_STATS_ENTRIES_LIMIT = 500;
-@@ -61,6 +63,17 @@ constexpr int TOTAL_UID_STATS_ENTRIES_LIMIT = STATS_MAP_SIZE * 0.9;
+@@ -62,6 +64,17 @@ constexpr int TOTAL_UID_STATS_ENTRIES_LIMIT = STATS_MAP_SIZE * 0.9;
  static_assert(STATS_MAP_SIZE - TOTAL_UID_STATS_ENTRIES_LIMIT > 100,
                "The limit for stats map is to high, stats data may be lost due to overflow");
  
@@ -34,9 +49,9 @@
 +}
 +
  #define RETURN_IF_NOT_OK(expr) \
-     if (auto _res = (expr); !_res.ok()) return _res.error();
+     if (auto _res = (expr); !_res.has_value()) return _res.error();
  
-@@ -330,7 +343,10 @@ Result<void> BpfHandler::init(const char* cg2_path) {
+@@ -327,7 +340,10 @@ Result<void> BpfHandler::init(const char* cg2_path) {
          // make sure it isn't lowered in platform netd.rc...
          if (setrlimit(RLIMIT_MEMLOCK, &limit))
              return Error(errno) << "Failed to set 1GiB RLIMIT_MEMLOCK";
@@ -47,7 +62,7 @@
          // Make sure netd can create & write maps.  sepolicy is V+, but enough to enforce on 25Q2+
          int key = 1;
          int value = 123;
-@@ -483,6 +499,26 @@ static void mapLockTest(void) {
+@@ -480,6 +496,26 @@ static void mapLockTest(void) {
      unique_fd fd9(bpf::mapRetrieveWO(m1));          if (!fd9.ok()) abort();  // grabs exclusive lock
  }
  
@@ -74,7 +89,7 @@
  Result<void> BpfHandler::initMaps() {
      // bpfLock() requires bpfGetFdMapId which is only available on 4.14+ kernels.
      if (bpf::lockingEnabled && isAtLeastKernelVersion(4, 14)) mapLockTest();
-@@ -498,7 +534,9 @@ Result<void> BpfHandler::initMaps() {
+@@ -493,7 +529,9 @@ Result<void> BpfHandler::initMaps() {
      RETURN_IF_NOT_OK(mCookieTagMap.init(COOKIE_TAG_MAP_PATH));
  
      const uint32_t zero = 0;
@@ -85,31 +100,35 @@
      RETURN_IF_NOT_OK(mNetdPidMap.writeValue(zero, my_pid, BPF_ANY));
  
      return {};
---- a/bpf/netd/Android.bp
-+++ b/bpf/netd/Android.bp
-@@ -52,7 +52,7 @@ cc_library {
-     sanitize: {
-         cfi: true,
-     },
--    apex_available: ["com.android.tethering"],
-+    apex_available: ["//apex_available:platform", "com.android.tethering"],
-     min_sdk_version: "apex_inherit",
- }
- 
+diff --git a/bpf/progs/netd.c b/bpf/progs/netd.c
+index d24548a..3dc2d2d 100644
 --- a/bpf/progs/netd.c
 +++ b/bpf/progs/netd.c
-@@ -1145,8 +1145,22 @@ DEFINE_XTBPF_PROG(skfilter, denylist_xtbpf)
+@@ -186,8 +186,11 @@ DEFINE_BPF_RINGBUF_EXT(test_ringbuf, int, 4 * 1024, AID_ROOT, AID_NETWORK_STACK,
+     DEFINE_BPF_PROG_EXT(TYPE, NAME, AID_ROOT, AID_NET_ADMIN, 4_9, INF, MINAPI, MAXAPI, MANDATORY, \
+                         "net_shared", DEFAULT_BPF_PIN_SUBDIR)
+ 
+-function bool isnt_root_netns(const void* const ctx, const struct kver_uint kver) {
+-    return KVER_IS_AT_LEAST(kver, 5, 10) && bpf_get_netns_cookie(ctx) != bpf_get_netns_cookie(NULL);
++// A Droidloom cell has a network namespace of its own, never the kernel's first
++// one, and netd attaches these programs to the cell's cgroup alone: every socket
++// they see is Android's, and Android's network rules hold for it.
++function bool isnt_root_netns(__unused const void* const ctx, __unused const struct kver_uint kver) {
++    return false;
+ }
+ 
+ // tcpAccECN maps/programs need to load only on Android 26Q2+
+@@ -1283,12 +1286,26 @@ DEFINE_XTBPF_PROG(skfilter, denylist_xtbpf)
      return XTBPF_NOMATCH;
  }
  
--function uint8_t get_app_permissions() {
 +// The kernel tells programs the host's numbers for users and groups. Those of a
 +// Droidloom cell with users of its own start here; no Android user is this high.
 +static const uint32_t DROIDLOOM_FIRST_HOST_ID = 1900000000;
 +
 +// As bpf_get_current_uid_gid(), in Android's numbers.
 +function uint64_t get_current_uid_gid() {
-     uint64_t gid_uid = bpf_get_current_uid_gid();
++    uint64_t gid_uid = bpf_get_current_uid_gid();
 +    uint32_t uid = gid_uid;
 +    uint32_t gid = gid_uid >> 32;
 +    if (uid >= DROIDLOOM_FIRST_HOST_ID) uid -= DROIDLOOM_FIRST_HOST_ID;
@@ -117,21 +136,17 @@
 +    return ((uint64_t)gid << 32) | uid;
 +}
 +
-+function uint8_t get_app_permissions() {
-+    uint64_t gid_uid = get_current_uid_gid();
-     uint32_t uid = (gid_uid & 0xffffffff);
-     /*
-      * A given app is guaranteed to have the same app ID in all the profiles
-@@ -1161,7 +1175,7 @@ function uint8_t get_app_permissions() {
- }
+ // -----
  
- function int inet_socket_create(struct bpf_sock* sk, const struct kver_uint kver) {
+ function long inet_socket_create(struct bpf_sock* sk, const struct kver_uint kver) {
+     if (isnt_root_netns(sk, kver)) return BPF_ALLOW;
+ 
 -    uint64_t gid_uid = bpf_get_current_uid_gid();
 +    uint64_t gid_uid = get_current_uid_gid();
  
      if (KVER_IS_AT_LEAST(kver, 5, 10)) {
          SkStorageValue *sks = bpf_sk_storage_get(sk, 0, BPF_SK_STORAGE_GET_F_CREATE);
-@@ -1234,7 +1248,7 @@ function bool block_bind_port(__u32 protocol, __be16 user_port) {
+@@ -1361,7 +1378,7 @@ function bool block_bind_port(__u32 protocol, __be16 user_port) {
  }
  
  function bool is_netd() {
@@ -140,7 +155,13 @@
      if (uid) return false;  // netd runs as root
  
      const uint32_t key = 0;
-@@ -1248,7 +1262,7 @@ function bool is_netd() {
+@@ -1375,12 +1392,12 @@ function bool is_netd() {
+ }
+ 
+ function bool is_network_stack_or_root() {
+-    uint32_t uid = bpf_get_current_uid_gid();
++    uint32_t uid = get_current_uid_gid();
+     return uid == AID_NETWORK_STACK || uid == AID_ROOT;
  }
  
  function bool is_root_or_shell() {

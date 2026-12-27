@@ -1,7 +1,8 @@
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 56cc66b..afd3d90 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3459,6 +3459,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3775,6 +3775,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              Rect sourceCrop;
              bool hasCrop = false;
              bool hasBuffer = false;
@@ -9,9 +10,7 @@ diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinge
          };
          struct DirectTaskOutput {
              sp<DroidloomNativeWindow> window;
-@@ -3490,8 +3491,12 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
-             if (task <= 0) continue;
-             liveTasks[task] = true;
+@@ -3808,6 +3809,10 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              if (!snapshot->isVisible) continue;
  
              auto& frame = taskFrames[task];
@@ -22,7 +21,7 @@ diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinge
              Rect bounds{snapshot->transformedBounds};
              Rect clipped;
              if (!displayBounds.isEmpty() && bounds.intersect(displayBounds, &clipped)) {
-@@ -3514,4 +3519,15 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3830,6 +3835,17 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              frame.layers.emplace_back(owner, std::move(copy));
          }
  
@@ -38,7 +37,11 @@ diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinge
 +        }
 +
          // A task output owns exactly one Denial window. Keep it across short
-@@ -7484,4 +7500,31 @@ status_t SurfaceFlinger::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+         // transition gaps, but retire it when WindowManager has actually
+         // removed the task subtree. Destroying the native window sends an
+@@ -8275,6 +8291,33 @@ status_t SurfaceFlinger::shellCommand(int /*in*/, int out, int errFd,
+ 
+ status_t SurfaceFlinger::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
                                      uint32_t flags) {
 +    static constexpr uint32_t kDroidloomGetTaskInputTokenTransaction = 0x00444c01;
 +    if (code == kDroidloomGetTaskInputTokenTransaction) {
@@ -71,12 +74,13 @@ diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinge
          return error;
      }
 diff --git a/services/surfaceflinger/SurfaceFlinger.h b/services/surfaceflinger/SurfaceFlinger.h
+index 2d362cd..08dec2f 100644
 --- a/services/surfaceflinger/SurfaceFlinger.h
 +++ b/services/surfaceflinger/SurfaceFlinger.h
-@@ -1417,6 +1417,9 @@ private:
-     // - write access from the main thread must lock mStateLock, since another
-     // thread may be reading these variables.
-     mutable Mutex mStateLock;
+@@ -1447,6 +1447,9 @@ private:
+     mutable Mutex mStateLock{Mutex::Protocol::PRIO_INHERIT, Mutex::PRIVATE};
+     std::atomic<gui::ISurfaceComposer::OptimizationPolicy> mActiveOptimizationPolicy{
+             gui::ISurfaceComposer::OptimizationPolicy::optimizeForPower};
 +    mutable std::mutex mDroidloomTaskInputMutex;
 +    std::unordered_map<int32_t, sp<IBinder>> mDroidloomTaskInputTokens
 +            GUARDED_BY(mDroidloomTaskInputMutex);

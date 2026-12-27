@@ -1,8 +1,8 @@
 diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
-index 8640127..9a8f52f 100644
+index 3df2056..a7830f3 100644
 --- a/services/inputflinger/dispatcher/InputDispatcher.cpp
 +++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
-@@ -5069,10 +5069,11 @@ InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
+@@ -5402,10 +5402,11 @@ InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
          event->getDeviceId() >= 0) {
          resolvedDeviceId = event->getDeviceId();
      }
@@ -18,10 +18,10 @@ index 8640127..9a8f52f 100644
      }
  
 diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
-index 91915e8..0b05392 100644
+index a0b623c..641891e 100644
 --- a/services/inputflinger/reader/EventHub.cpp
 +++ b/services/inputflinger/reader/EventHub.cpp
-@@ -3055,6 +3055,28 @@ void EventHub::createVirtualKeyboardLocked() {
+@@ -3202,6 +3202,28 @@ void EventHub::createVirtualKeyboardLocked() {
      hostStylus->absBitmask.set(ABS_PRESSURE, true);
      hostStylus->absState[ABS_PRESSURE] = {.info = {.minValue = 0, .maxValue = 65535}, .value = 0};
      addDeviceLocked(std::move(hostStylus));

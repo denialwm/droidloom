@@ -7,10 +7,10 @@ none of its shaders compiled. Blank lines and comments may now come
 first; any other token before #version is still an error.
 
 diff --git a/src/compiler/preprocessor/DirectiveParser.cpp b/src/compiler/preprocessor/DirectiveParser.cpp
-index ab6f9a2..bcd6a30 100644
+index 70d4e27..24fdee6 100644
 --- a/src/compiler/preprocessor/DirectiveParser.cpp
 +++ b/src/compiler/preprocessor/DirectiveParser.cpp
-@@ -790,12 +790,8 @@ void DirectiveParser::parseVersion(Token *token)
+@@ -796,12 +796,8 @@ void DirectiveParser::parseVersion(Token *token)
          valid = false;
      }
  

@@ -1,6 +1,8 @@
+diff --git a/services/inputflinger/Android.bp b/services/inputflinger/Android.bp
+index 64bae5a..c1e8cd7 100644
 --- a/services/inputflinger/Android.bp
 +++ b/services/inputflinger/Android.bp
-@@ -196,7 +196,8 @@
+@@ -197,7 +197,8 @@ cc_library_shared {
      ],
      target: {
          android: {

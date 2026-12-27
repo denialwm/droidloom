@@ -1,5 +1,5 @@
 diff --git a/apexd/apex_database.cpp b/apexd/apex_database.cpp
-index d4066fb..b49a597 100644
+index c74a4d2..48f10f6 100644
 --- a/apexd/apex_database.cpp
 +++ b/apexd/apex_database.cpp
 @@ -22,6 +22,7 @@
@@ -18,7 +18,7 @@ index d4066fb..b49a597 100644
  #include "apexd_utils.h"
  #include "string_log.h"
  
-@@ -177,6 +179,21 @@ void NormalizeIfDeleted(MountedApexData* apex_data) {
+@@ -178,6 +180,21 @@ void NormalizeIfDeleted(MountedApexData* apex_data) {
    apex_data->full_path = full_path;
  }
  
@@ -40,7 +40,7 @@ index d4066fb..b49a597 100644
  std::string ReplaceSuffix(std::string_view str, std::string_view old_suffix,
                            std::string_view new_suffix) {
    if (str.size() >= old_suffix.size() &&
-@@ -304,6 +321,7 @@ void MountedApexDatabase::PopulateFromMounts()
+@@ -314,6 +331,7 @@ void MountedApexDatabase::PopulateFromMounts()
  
    std::ifstream mounts("/proc/mounts");
    std::string line;
@@ -48,7 +48,7 @@ index d4066fb..b49a597 100644
    std::lock_guard lock(mounted_apexes_mutex_);
    while (std::getline(mounts, line)) {
      auto mount_info_opt = ParseMountInfo(line);
-@@ -321,13 +339,19 @@ void MountedApexDatabase::PopulateFromMounts()
+@@ -331,13 +349,19 @@ void MountedApexDatabase::PopulateFromMounts()
      if (IsTempMountPoint(mount_point)) {
        continue;
      }
@@ -61,22 +61,22 @@ index d4066fb..b49a597 100644
 +    }
 +    auto mount_data = cell ? ResolveHostMount(mount_point, package, version)
 +                           : ResolveMountInfo(mount_info);
-     if (!mount_data.ok()) {
+     if (!mount_data.has_value()) {
        LOG(WARNING) << "Can't resolve mount info " << mount_data.error();
        continue;
      }
  
 -    auto [package, version] = ParseMountPoint(mount_point);
      mount_data->version = version;
-     LOG(INFO) << "Found " << mount_point << " backed by"
-               << (mount_data->deleted ? " deleted " : " ") << "file "
+ 
+     std::string mount_details = StrCat(
 diff --git a/apexd/apexd.cpp b/apexd/apexd.cpp
-index 42bac2d..94aff65 100644
+index 96aaf7c..50bf4ad 100644
 --- a/apexd/apexd.cpp
 +++ b/apexd/apexd.cpp
-@@ -447,6 +447,10 @@ Result<MountedApexData> MountPackageImpl(const ApexFile& apex,
+@@ -466,6 +466,10 @@ Result<MountedApexData> MountPackageImpl(const ApexFile& apex,
                                           bool verify_image, bool reuse_device) {
-   auto tag = "MountPackageImpl: " + apex.GetManifest().name();
+   auto tag = StrCat("MountPackageImpl: ", apex.GetManifest().name());
    ATRACE_NAME(tag.c_str());
 +  if (getenv("DROIDLOOM_CELL") != nullptr) {
 +    return Error() << "Only the host mounts a cell's modules: "
@@ -85,7 +85,7 @@ index 42bac2d..94aff65 100644
    if (apex.IsCompressed()) {
      return Error() << "Cannot directly mount compressed APEX "
                     << apex.GetPath();
-@@ -2463,6 +2467,10 @@ int OnBootstrap() {
+@@ -2554,6 +2558,10 @@ int OnBootstrap() {
      LOG(ERROR) << st.error();
      return 1;
    }
@@ -96,7 +96,7 @@ index 42bac2d..94aff65 100644
  
    ActivationContext ctx;
    std::vector<ApexFileRef> activation_list;
-@@ -3123,6 +3131,10 @@ void BootCompletedCleanup() REQUIRES(!gInstallLock) {
+@@ -3230,6 +3238,10 @@ void BootCompletedCleanup() REQUIRES(!gInstallLock) {
  }
  
  int UnmountAll() {

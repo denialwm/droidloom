@@ -88,7 +88,7 @@ index 27a85ad..e93ae37 100644
      std::unordered_map<uint64_t, Target> mTargets;
      std::unordered_map<const ANativeWindowBuffer*, uint64_t> mBufferIds;
 diff --git a/services/surfaceflinger/ScreenCaptureOutput.cpp b/services/surfaceflinger/ScreenCaptureOutput.cpp
-index ed2cbdd..53f755c 100644
+index 24b13ce..7936ad9 100644
 --- a/services/surfaceflinger/ScreenCaptureOutput.cpp
 +++ b/services/surfaceflinger/ScreenCaptureOutput.cpp
 @@ -16,10 +16,15 @@
@@ -107,7 +107,7 @@ index ed2cbdd..53f755c 100644
  #include <compositionengine/DisplayColorProfileCreationArgs.h>
  #include <compositionengine/impl/DisplayColorProfile.h>
  #include <ui/HdrRenderTypeUtils.h>
-@@ -73,6 +78,61 @@ ScreenCaptureOutput::ScreenCaptureOutput(
+@@ -77,6 +82,61 @@ ScreenCaptureOutput::ScreenCaptureOutput(
          mDimInGammaSpaceForEnhancedScreenshots(dimInGammaSpaceForEnhancedScreenshots),
          mEnableLocalTonemapping(enableLocalTonemapping) {}
  
@@ -170,11 +170,11 @@ index ed2cbdd..53f755c 100644
      auto& outputState = editState();
      outputState.dataspace = mColorProfile.dataspace;
 diff --git a/services/surfaceflinger/ScreenCaptureOutput.h b/services/surfaceflinger/ScreenCaptureOutput.h
-index 54923c5..67292f3 100644
+index 9153924..bc01f21 100644
 --- a/services/surfaceflinger/ScreenCaptureOutput.h
 +++ b/services/surfaceflinger/ScreenCaptureOutput.h
-@@ -56,6 +56,11 @@ public:
-                         float layerAlpha, bool disableBlur,
+@@ -59,6 +59,11 @@ public:
+                         float layerAlpha, bool disableBlur, bool skipBlurTracking,
                          bool dimInGammaSpaceForEnhancedScreenshots, bool enableLocalTonemapping);
  
 +    void setDroidloomTarget(std::shared_ptr<renderengine::ExternalTexture> buffer);
@@ -185,7 +185,7 @@ index 54923c5..67292f3 100644
      void updateColorProfile(const compositionengine::CompositionRefreshArgs&) override;
  
      std::vector<compositionengine::LayerFE::LayerSettings> generateClientCompositionRequests(
-@@ -71,6 +76,8 @@ protected:
+@@ -74,6 +79,8 @@ protected:
  
  private:
      std::unordered_map<int32_t, aidl::android::hardware::graphics::composer3::Luts> generateLuts();
@@ -195,7 +195,7 @@ index 54923c5..67292f3 100644
      const ftl::Optional<DisplayIdVariant> mDisplayIdVariant;
      const compositionengine::Output::ColorProfile& mColorProfile;
 diff --git a/services/surfaceflinger/ScreenCaptureRenderSurface.h b/services/surfaceflinger/ScreenCaptureRenderSurface.h
-index 50ba9bf..8c7db91 100644
+index 3ff8f36..25008f9 100644
 --- a/services/surfaceflinger/ScreenCaptureRenderSurface.h
 +++ b/services/surfaceflinger/ScreenCaptureRenderSurface.h
 @@ -32,6 +32,12 @@ public:
@@ -212,10 +212,10 @@ index 50ba9bf..8c7db91 100644
              base::unique_fd* /* bufferFence */) override {
          return mBuffer;
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 56a1ff4..e53c912 100644
+index 1feff2a..7679d4d 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3468,6 +3468,19 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3784,6 +3784,19 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
          struct DirectTaskOutput {
              sp<DroidloomNativeWindow> window;
              std::unordered_map<uint64_t, std::shared_ptr<renderengine::ExternalTexture>> textures;
@@ -235,7 +235,7 @@ index 56a1ff4..e53c912 100644
              nsecs_t retryAfter = 0;
              uint32_t retryAttempts = 0;
              bool retired = false;
-@@ -3518,9 +3531,16 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3834,9 +3847,16 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  }
              }
              frame.hasBuffer |= snapshot->externalTexture != nullptr;
@@ -255,7 +255,7 @@ index 56a1ff4..e53c912 100644
          }
  
          std::unordered_map<int32_t, sp<IBinder>> taskInputTokens;
-@@ -3541,6 +3561,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3857,6 +3877,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
          // ordinary Denial window through its normal lifecycle.
          const nsecs_t taskNow = systemTime();
          for (auto output = taskOutputs.begin(); output != taskOutputs.end();) {
@@ -265,7 +265,7 @@ index 56a1ff4..e53c912 100644
              if (liveTasks.find(output->first) != liveTasks.end()) {
                  output->second.missingSince = 0;
                  ++output;
-@@ -3560,8 +3583,24 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3876,8 +3899,24 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
          }
  
          for (auto& [task, frame] : taskFrames) {
@@ -291,7 +291,7 @@ index 56a1ff4..e53c912 100644
              if (taskOutput.retired) continue;
              if (!taskOutput.window) {
                  if (systemTime() < taskOutput.retryAfter) continue;
-@@ -3602,29 +3641,15 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3918,29 +3957,15 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              base::unique_fd targetAcquireFence(acquireFence);
              if (status != NO_ERROR || nativeBuffer == nullptr) {
                  ALOGE("Failed to acquire target for Android task %d: %d", task, status);
@@ -326,7 +326,7 @@ index 56a1ff4..e53c912 100644
              const ui::Size targetSize{nativeBuffer->width, nativeBuffer->height};
              const Rect compositionCrop{
                      frame.sourceCrop.left,
-@@ -3632,12 +3657,29 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3948,12 +3973,29 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                      frame.sourceCrop.left + targetSize.width,
                      frame.sourceCrop.top + targetSize.height,
              };
@@ -362,7 +362,7 @@ index 56a1ff4..e53c912 100644
                                              // Preserve 1:1 pixels. The Android task and the
                                              // Denial-owned target share physical-pixel bounds;
                                              // never hide a producer-size mismatch by scaling the
-@@ -3661,16 +3703,28 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3977,16 +4019,28 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                                              .enableLocalTonemapping = false,
                                              .debugName = base::StringPrintf(
                                                      "Droidloom task %d", task)});
@@ -394,7 +394,7 @@ index 56a1ff4..e53c912 100644
              // Reuse CompositionEngine's transformed/clipped opaque coverage.
              // A gap keeps real task transparency; never infer opacity from the app ID.
              taskOutput.window->setContentOpaque(output->getState().undefinedRegion.isEmpty());
-@@ -3690,6 +3744,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4006,6 +4060,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              }
              const int readyFence = renderFence != Fence::NO_FENCE ? renderFence->dup() : -1;
              status = nativeWindow->queueBuffer(nativeWindow, nativeBuffer, readyFence);

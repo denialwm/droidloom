@@ -4,20 +4,11 @@ Use the native task-profile API; Droidloom supplies the cell CPU topology.
 Keep the low-priority executor background. Mesa background queues opt out
 of the process graphics group before their first job.
 
---- a/services/surfaceflinger/main_surfaceflinger.cpp
-+++ b/services/surfaceflinger/main_surfaceflinger.cpp
-@@ -118,7 +118,7 @@
- 
-     setpriority(PRIO_PROCESS, 0, PRIORITY_URGENT_DISPLAY);
- 
--    set_sched_policy(0, SP_FOREGROUND);
-+    set_sched_policy(0, SP_TOP_APP);
- 
-     // initialize before clients can connect
-     flinger->init();
+diff --git a/services/surfaceflinger/BackgroundExecutor.cpp b/services/surfaceflinger/BackgroundExecutor.cpp
+index b3ab920..4aecda0 100644
 --- a/services/surfaceflinger/BackgroundExecutor.cpp
 +++ b/services/surfaceflinger/BackgroundExecutor.cpp
-@@ -31,7 +31,7 @@
+@@ -31,7 +31,7 @@ namespace android {
  namespace {
  
  void set_thread_priority(bool highPriority) {
@@ -26,9 +17,11 @@ of the process graphics group before their first job.
      struct sched_param param = {0};
      param.sched_priority = highPriority ? 2 : 0 /* must be 0 for non-RT */;
      sched_setscheduler(gettid(), highPriority ? SCHED_FIFO : SCHED_NORMAL, &param);
+diff --git a/services/surfaceflinger/CompositionEngine/src/HwcAsyncWorker.cpp b/services/surfaceflinger/CompositionEngine/src/HwcAsyncWorker.cpp
+index 3ba9a61..de733ce 100644
 --- a/services/surfaceflinger/CompositionEngine/src/HwcAsyncWorker.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/HwcAsyncWorker.cpp
-@@ -52,7 +52,7 @@
+@@ -52,7 +52,7 @@ std::future<bool> HwcAsyncWorker::send(std::function<bool()>&& task) {
  }
  
  void HwcAsyncWorker::run() {
@@ -37,9 +30,11 @@ of the process graphics group before their first job.
      struct sched_param param = {0};
      param.sched_priority = 2;
      sched_setscheduler(gettid(), SCHED_FIFO, &param);
+diff --git a/services/surfaceflinger/Scheduler/EventThread.cpp b/services/surfaceflinger/Scheduler/EventThread.cpp
+index e92df5c..44fad17 100644
 --- a/services/surfaceflinger/Scheduler/EventThread.cpp
 +++ b/services/surfaceflinger/Scheduler/EventThread.cpp
-@@ -338,7 +338,7 @@
+@@ -341,7 +341,7 @@ EventThread::EventThread(const char* name, std::shared_ptr<scheduler::VsyncSched
          ALOGE("Couldn't set SCHED_FIFO for EventThread");
      }
  
@@ -48,3 +43,16 @@ of the process graphics group before their first job.
  }
  
  EventThread::~EventThread() {
+diff --git a/services/surfaceflinger/main_surfaceflinger.cpp b/services/surfaceflinger/main_surfaceflinger.cpp
+index 8ee75df..7b846b3 100644
+--- a/services/surfaceflinger/main_surfaceflinger.cpp
++++ b/services/surfaceflinger/main_surfaceflinger.cpp
+@@ -94,7 +94,7 @@ int main() {
+ 
+     setpriority(PRIO_PROCESS, 0, PRIORITY_URGENT_DISPLAY);
+ 
+-    set_sched_policy(0, SP_FOREGROUND);
++    set_sched_policy(0, SP_TOP_APP);
+ 
+     // initialize before clients can connect
+     flinger->init();

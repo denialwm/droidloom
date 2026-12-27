@@ -1,8 +1,8 @@
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 54d4d32..708cd6b 100644
+index e3c56bf..b8c9133 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -238,6 +238,22 @@ namespace hal = android::hardware::graphics::composer::hal;
+@@ -241,6 +241,22 @@ namespace hal = android::hardware::graphics::composer::hal;
  
  namespace {
  
@@ -24,8 +24,8 @@ index 54d4d32..708cd6b 100644
 +
  static constexpr int FOUR_K_WIDTH = 3840;
  static constexpr int FOUR_K_HEIGHT = 2160;
- 
-@@ -2848,7 +2864,7 @@ bool SurfaceFlinger::updateLayerSnapshots(VsyncId vsyncId, nsecs_t frameTimeNs,
+ // TODO(b/141333600): Consolidate with DisplayMode::Builder::getDefaultDensity.
+@@ -3080,7 +3096,7 @@ bool SurfaceFlinger::updateLayerSnapshots(VsyncId vsyncId, nsecs_t frameTimeNs,
                           ? frontend::LayerSnapshotBuilder::ForceUpdateFlags::ALL
                           : frontend::LayerSnapshotBuilder::ForceUpdateFlags::NONE,
                   .includeMetadata =
@@ -34,7 +34,7 @@ index 54d4d32..708cd6b 100644
                           mCompositionEngine->getFeatureFlags().test(
                                   compositionengine::Feature::kSnapshotLayerMetadata),
                   .displays = mFrontEndDisplayInfos,
-@@ -3460,7 +3476,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3776,7 +3792,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
      // Render each such subtree into its own Denial-owned target. The physical
      // output remains active during bring-up so Android keeps its ordinary
      // scheduling and release-fence path while this split is validated.
@@ -43,7 +43,7 @@ index 54d4d32..708cd6b 100644
          // Retain outstanding reads across idle/visibility transitions too:
          // a frame with no task draw must not release the preceding GPU work.
          static sp<Fence> taskCompletion = Fence::NO_FENCE;
-@@ -3691,7 +3707,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4007,7 +4023,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              // Capture before preparation. Asynchronous completions/configures
              // increment this before scheduling composition, avoiding lost work.
              const uint64_t workRevision = taskOutput.window->getWorkRevision();
@@ -52,7 +52,7 @@ index 54d4d32..708cd6b 100644
              taskOutput.work.add(directLayers);
              taskOutput.work.add(static_cast<uint64_t>(refreshArgs.outputColorSetting));
              taskOutput.work.add(static_cast<uint64_t>(refreshArgs.forceOutputColorMode));
-@@ -3897,14 +3913,11 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4213,14 +4229,11 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
          // The direct bootstrap native window has no visible Wayland surface.
          // Retain its normal HWC scheduling and release-fence path, using the
          // actual task reads instead of another full-canvas GPU composition.

@@ -1,5 +1,5 @@
 diff --git a/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp b/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
-index 47f957f..14a32a5 100644
+index 1ce629d..4774bea 100644
 --- a/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
 +++ b/services/surfaceflinger/Scheduler/VsyncConfiguration.cpp
 @@ -16,6 +16,7 @@
@@ -10,7 +10,7 @@ index 47f957f..14a32a5 100644
  #include <chrono>
  #include <cinttypes>
  #include <optional>
-@@ -276,6 +277,14 @@ static void validateSysprops() {
+@@ -287,6 +288,14 @@ static void validateSysprops() {
  }
  
  namespace {
@@ -25,7 +25,7 @@ index 47f957f..14a32a5 100644
  nsecs_t sfDurationToOffset(std::chrono::nanoseconds sfDuration, nsecs_t vsyncDuration) {
      return vsyncDuration - sfDuration.count() % vsyncDuration;
  }
-@@ -299,7 +308,9 @@ VsyncConfigSet WorkDuration::constructOffsets(nsecs_t vsyncDuration) const {
+@@ -310,7 +319,9 @@ VsyncConfigSet WorkDuration::constructOffsets(nsecs_t vsyncDuration) const {
  
      const auto sfEarlyDuration = sfDurationFixup(mSfEarlyDuration);
      const auto appEarlyDuration = appDurationFixup(mAppEarlyDuration);
@@ -36,11 +36,11 @@ index 47f957f..14a32a5 100644
      const auto appEarlyGpuDuration = appDurationFixup(mAppEarlyGpuDuration);
      const auto sfDuration = sfDurationFixup(mSfDuration);
      const auto appDuration = appDurationFixup(mAppDuration);
-@@ -365,6 +376,7 @@ WorkDuration::WorkDuration(Fps currentRefreshRate)
-                      getProperty("debug.sf.earlyGl.app.duration")
-                              .value_or(getProperty("debug.sf.late.app.duration").value_or(-1)),
-                      getProperty("debug.sf.hwc.min.duration").value_or(0)) {
-+    mSfEarlyGpuLeads = !getProperty("debug.sf.earlyGl.sf.duration").has_value();
+@@ -381,6 +392,7 @@ WorkDuration::WorkDuration(Fps currentRefreshRate)
+                              .value_or(getWorkDurationProperty("debug.sf.late.app.duration")
+                                                .value_or(-1)),
+                      getWorkDurationProperty("debug.sf.hwc.min.duration").value_or(0)) {
++    mSfEarlyGpuLeads = !getWorkDurationProperty("debug.sf.earlyGl.sf.duration").has_value();
      validateSysprops();
  }
  
@@ -59,10 +59,10 @@ index 3d8ae3e..8bdf8d2 100644
  
  } // namespace impl
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 708cd6b..661d9db 100644
+index b8c9133..054c2a6 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3471,6 +3471,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3787,6 +3787,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  offloadGpuCompositedDisplays(std::move(*optionalOffloadedRefreshArgs));
      }
  
@@ -72,7 +72,7 @@ index 708cd6b..661d9db 100644
      // WindowManager tags every task root with METADATA_TASK_ID, and the
      // snapshot builder inherits it through the complete task layer subtree.
      // Render each such subtree into its own Denial-owned target. The physical
-@@ -3876,6 +3879,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4192,6 +4195,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                                               timingFrame, task, frame.layers.size());
              taskOutput.engine->present(taskRefresh);
              renderTiming.stop();
@@ -80,7 +80,7 @@ index 708cd6b..661d9db 100644
              // Every rotated target is still fully rendered. Damage describes
              // differences from the last submitted frame, not target buffer age.
              const bool fullDamage = forceGeometry || refreshArgs.updatingGeometryThisFrame;
-@@ -4012,7 +4016,15 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4347,7 +4351,15 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              flags |= CompositionCoverage::Hwc;
          }
  

@@ -68,9 +68,9 @@ pub fn missing_cpu_features(cpuinfo: &str) -> Option<Vec<&'static str>> {
 /// Contiguous subordinate IDs reserved for one Android user-0 cell.
 pub const MIN_SUBORDINATE_IDS: u64 = 100_000;
 /// Immutable AOSP release selected for the first Droidloom product.
-pub const PINNED_AOSP_TAG: &str = "android-17.0.0_r1";
+pub const PINNED_AOSP_TAG: &str = "android-17.0.0_r2";
 /// Commit referenced by the selected annotated AOSP manifest tag.
-pub const PINNED_AOSP_COMMIT: &str = "5bc9a7ce1cd78dd53613bbfd0ebf506e1e4adb0f";
+pub const PINNED_AOSP_COMMIT: &str = "8946a827cad2f74782fc4aa96ce9196e56a40d15";
 /// Stable Mesa release selected for the Android/Bionic graphics stack.
 pub const PINNED_MESA_VERSION: &str = "26.3.0";
 /// SHA-256 of the selected upstream Mesa release archive.

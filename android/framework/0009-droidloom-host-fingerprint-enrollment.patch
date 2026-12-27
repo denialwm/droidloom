@@ -16,7 +16,7 @@ enumerates again and reloads the authenticator IDs.
  2 files changed, 36 insertions(+), 3 deletions(-)
 
 diff --git a/services/core/java/com/android/server/biometrics/sensors/InternalCleanupClient.java b/services/core/java/com/android/server/biometrics/sensors/InternalCleanupClient.java
-index 9afd97a0a..0f8ee0349 100644
+index 9afd97a..0f8ee03 100644
 --- a/services/core/java/com/android/server/biometrics/sensors/InternalCleanupClient.java
 +++ b/services/core/java/com/android/server/biometrics/sensors/InternalCleanupClient.java
 @@ -22,6 +22,7 @@ import android.hardware.biometrics.BiometricAuthenticator;
@@ -42,7 +42,7 @@ index 9afd97a0a..0f8ee0349 100644
                          for (UserTemplate template : mUnknownHALTemplates) {
                              Slog.i(TAG, "Adding unknown HAL template: "
 diff --git a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
-index b28676829..6f6c88de7 100644
+index 48f48f7..3cdd4af 100644
 --- a/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
 +++ b/services/core/java/com/android/server/biometrics/sensors/fingerprint/aidl/FingerprintProvider.java
 @@ -47,10 +47,12 @@ import android.hardware.fingerprint.IFingerprintServiceReceiver;
@@ -116,6 +116,3 @@ index b28676829..6f6c88de7 100644
      }
  
      @Override
--- 
-2.55.0
-

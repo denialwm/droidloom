@@ -1,8 +1,8 @@
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index e53c912..8c92dee 100644
+index 7679d4d..be3941e 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3483,7 +3483,6 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3799,7 +3799,6 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              bool invalidated = true;
              nsecs_t retryAfter = 0;
              uint32_t retryAttempts = 0;
@@ -10,7 +10,7 @@ index e53c912..8c92dee 100644
              nsecs_t missingSince = 0;
          };
          static std::unordered_map<int32_t, DirectTaskOutput> taskOutputs;
-@@ -3601,32 +3600,37 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3917,32 +3916,37 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                                       entry.first) == taskOutput.layerOrder.end();
                  });
              }

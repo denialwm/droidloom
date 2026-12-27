@@ -481,8 +481,8 @@ mkdir -p "$source_tree/vendor/droidloom"
 (
     cd "$source_tree"
     source build/envsetup.sh >/dev/null
-    lunch "$product" cp2a userdebug >/dev/null
-    export JAVA_HOME="$source_tree/prebuilts/jdk/jdk21/linux-x86"
+    lunch "$product" cp4a userdebug >/dev/null
+    export JAVA_HOME="$source_tree/prebuilts/jdk/jdk25/linux-x86"
     # SOONG_ONLY omits Make's copy of pinned host framework tools. Java source
     # targets still reference Turbine through HOST_OUT_JAVA_LIBRARIES, so stage
     # that immutable prebuilt at the standard output path before Ninja runs.

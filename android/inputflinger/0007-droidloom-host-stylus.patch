@@ -1,8 +1,8 @@
 diff --git a/services/inputflinger/dispatcher/InputDispatcher.cpp b/services/inputflinger/dispatcher/InputDispatcher.cpp
-index 222373d..190c589 100644
+index e6de744..cf30e9d 100644
 --- a/services/inputflinger/dispatcher/InputDispatcher.cpp
 +++ b/services/inputflinger/dispatcher/InputDispatcher.cpp
-@@ -5052,6 +5052,12 @@ InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
+@@ -5385,6 +5385,12 @@ InputEventInjectionResult InputDispatcher::injectInputEventToApplication(
          event->getDeviceId() >= 0) {
          resolvedDeviceId = event->getDeviceId();
      }
@@ -16,10 +16,10 @@ index 222373d..190c589 100644
      const bool isAsync = syncMode == InputEventInjectionSync::NONE;
      auto injectionState =
 diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
-index 3c14ab9..91915e8 100644
+index 7dc84f3..a0b623c 100644
 --- a/services/inputflinger/reader/EventHub.cpp
 +++ b/services/inputflinger/reader/EventHub.cpp
-@@ -3037,6 +3037,24 @@ void EventHub::createVirtualKeyboardLocked() {
+@@ -3184,6 +3184,24 @@ void EventHub::createVirtualKeyboardLocked() {
              InputDeviceClass::DPAD;
      hostKeyboard->loadKeyMapLocked();
      addDeviceLocked(std::move(hostKeyboard));

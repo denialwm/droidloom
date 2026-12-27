@@ -50,6 +50,7 @@ pub const TARGETS: &[&str] = &[
     "mapper.minigbm",
     "libandroid_net_connectivity_com_android_net_module_util_jni",
     "libservice-connectivity",
+    "libnet_utils_device_common_bpfjni",
     "libnetd_updatable",
     "netd.o",
     "netd@funcs.o",
@@ -88,6 +89,12 @@ pub fn apex_output(name: &str) -> Option<&'static str> {
         ),
         "libservice-connectivity" => Some(
             "soong/.intermediates/packages/modules/Connectivity/service/libservice-connectivity/android_x86_64_shared/libservice-connectivity.so",
+        ),
+        "libandroid_net_connectivity_com_android_net_module_util_jni" => Some(
+            "soong/.intermediates/packages/modules/Connectivity/service/libandroid_net_connectivity_com_android_net_module_util_jni/android_x86_64_shared/libandroid_net_connectivity_com_android_net_module_util_jni.so",
+        ),
+        "libnet_utils_device_common_bpfjni" => Some(
+            "soong/.intermediates/packages/modules/Connectivity/staticlibs/native/bpfmapjni/libnet_utils_device_common_bpfjni/android_x86_64_shared/libnet_utils_device_common_bpfjni.so",
         ),
         "libnetd_updatable" => Some(
             "soong/.intermediates/packages/modules/Connectivity/bpf/netd/libnetd_updatable/android_x86_64_shared_cfi/libnetd_updatable.so",
@@ -130,6 +137,14 @@ const PATCHES: &[(&str, &str)] = &[
     (
         "build/make",
         "android/aosp-patches/0017-build-hwui-vulkan-unset.patch",
+    ),
+    (
+        "build/make",
+        "android/aosp-patches/0052-build-notices-without-soong-api.patch",
+    ),
+    (
+        "frameworks/libs/systemui",
+        "android/aosp-patches/0053-monet-without-strict-deps.patch",
     ),
     (
         "external/libdrm",
@@ -434,6 +449,10 @@ const PATCHES: &[(&str, &str)] = &[
     (
         "frameworks/native",
         "android/surfaceflinger/0049-droidloom-widget-frame-lanes.patch",
+    ),
+    (
+        "frameworks/native",
+        "android/surfaceflinger/0050-droidloom-tracked-snapshots.patch",
     ),
     (
         "frameworks/native",
@@ -944,12 +963,10 @@ fn bootstrap(source: &Path, out: &Path) -> Result<()> {
             ("go.starlark.net", "external/starlark-go"),
             ("github.com/akrylysov/pogreb", "external/pogreb"),
         ] {
-            command
-                .arg("-pkg-path")
-                .arg(format!("{name}={}", source.join(path).display()));
+            command.arg("-pkg-path").arg(format!("{name}={path}"));
         }
         command
-            .arg("-trimpath")
+            .arg("-src-root")
             .arg(source)
             .arg("-o")
             .arg(out.join(binary))
@@ -1045,14 +1062,20 @@ pub fn build_targets(
         Some(crate::native_bridge::prepare_source(repo, source)?)
     };
     for (aidl, adapter) in [
-        ("statusbar/IStatusBar.aidl", "EmptyStatusBar"),
-        ("policy/IKeyguardService.aidl", "EmptyKeyguard"),
+        (
+            "com/android/internal/statusbar/IStatusBar.aidl",
+            "EmptyStatusBar",
+        ),
+        (
+            "com/android/internal/policy/IKeyguardService.aidl",
+            "EmptyKeyguard",
+        ),
+        (
+            "android/hardware/biometrics/IBiometricSysuiEvents.aidl",
+            "EmptyBiometricEvents",
+        ),
     ] {
-        let digest = hash(
-            &source
-                .join("frameworks/base/core/java/com/android/internal")
-                .join(aidl),
-        )?;
+        let digest = hash(&source.join("frameworks/base/core/java").join(aidl))?;
         let generated = fs::read_to_string(repo.join(format!(
             "android/framework/droidloom-systemui/src/com/android/systemui/compat/{adapter}.java"
         )))?;
@@ -1085,12 +1108,18 @@ pub fn build_targets(
         "frameworks/base/media/tests",
         "art/test",
         "art/libartservice/service",
+        // Its Robolectric tests need the app test runner the sparse tree omits.
+        "packages/modules/Virtualization/android/TerminalApp/tests",
         "packages/modules/Virtualization/guest/trusty/test_vm",
         "packages/modules/Virtualization/guest/trusty/test_vm_os",
+        "packages/modules/Connectivity/Vcn/tests",
         "packages/modules/Connectivity/framework",
         "packages/modules/Connectivity/Tethering/common/TetheringLib",
         "frameworks/base/services/tests",
         "frameworks/base/services/robotests",
+        // Defines vulkan.freedreno from Android's own Mesa; the cell's comes
+        // from the pinned Mesa release in vendor/droidloom/mesa3d.
+        "external/mesa3d/src/freedreno/vulkan",
         // Vendor metadata enumerates HIDL interfaces globally. These upstream
         // test fixtures reference test-only HALs omitted from the sparse tree.
         "system/tools/hidl/test",
@@ -1281,9 +1310,9 @@ pub fn build_targets(
         .env("CCACHE_DIR", work.join("ccache"))
         .env("CCACHE_TEMPDIR", work.join("ccache-tmp"))
         .env("TARGET_PRODUCT", product)
-        .env("TARGET_RELEASE", "cp2a")
+        .env("TARGET_RELEASE", "cp4a")
         .env("TARGET_BUILD_VARIANT", "userdebug")
-        .env("JAVA_HOME", source.join("prebuilts/jdk/jdk21/linux-x86"))
+        .env("JAVA_HOME", source.join("prebuilts/jdk/jdk25/linux-x86"))
         .env("ALLOW_MISSING_DEPENDENCIES", "true")
         .env("SOONG_INCREMENTAL_ANALYSIS", "false")
         // Soong's analysis takes 13 GB when nothing stops it; about half of
@@ -1486,7 +1515,13 @@ mod tests {
         assert!(arm.contains(&"vendorimage"));
         assert!(arm.contains(&"surfaceflinger"));
         assert!(full_targets("droidloom_x86_64").contains(&"droidloom-native-bridge"));
-        for target in ["netbpfload", "libservice-connectivity", "libnetd_updatable"] {
+        for target in [
+            "netbpfload",
+            "libservice-connectivity",
+            "libandroid_net_connectivity_com_android_net_module_util_jni",
+            "libnet_utils_device_common_bpfjni",
+            "libnetd_updatable",
+        ] {
             let path = apex_output_for_product(target, "droidloom_arm64").unwrap();
             assert!(path.to_str().unwrap().contains("android_arm64_armv8-a"));
             assert!(!path.to_str().unwrap().contains("x86_64"));

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "source": {
     "project": "platform/hardware/interfaces",
-    "commit": "0162af698935100a590b7359581ac8b1b80693e5"
+    "commit": "ad6c3f901a7d9bcd7129c59c6b2bd59348c8e356"
   },
   "composer": {
     "interface": "android.hardware.graphics.composer3",

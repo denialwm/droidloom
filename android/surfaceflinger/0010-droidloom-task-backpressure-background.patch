@@ -6,9 +6,11 @@ blocking every other task. The bootstrap native window keeps its existing
 blocking contract. Normal task windows compose over black, matching the
 presenter's direct-layer backing when producer layers leave gaps.
 
+diff --git a/services/surfaceflinger/DroidloomNativeWindow.cpp b/services/surfaceflinger/DroidloomNativeWindow.cpp
+index 3e6f068..9e4fd99 100644
 --- a/services/surfaceflinger/DroidloomNativeWindow.cpp
 +++ b/services/surfaceflinger/DroidloomNativeWindow.cpp
-@@ -357,6 +357,9 @@
+@@ -391,6 +391,9 @@ int DroidloomNativeWindow::dequeueBuffer(ANativeWindowBuffer** output, int* fenc
          if (opcode == Opcode::Error && record.length == kHeaderBytes + 4) {
              const int32_t error = static_cast<int32_t>(readU32(record.bytes.data() + kHeaderBytes));
              if (error == -EAGAIN) {
@@ -18,9 +20,12 @@ presenter's direct-layer backing when producer layers leave gaps.
                  std::this_thread::sleep_for(std::chrono::milliseconds(1));
                  continue;
              }
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 5305f38..f107adb 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3641,6 +3641,12 @@
+@@ -3960,7 +3960,13 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+                                                            &acquireFence);
              base::unique_fd targetAcquireFence(acquireFence);
              if (status != NO_ERROR || nativeBuffer == nullptr) {
 -                ALOGE("Failed to acquire target for Android task %d: %d", task, status);
@@ -34,12 +39,19 @@ presenter's direct-layer backing when producer layers leave gaps.
                  taskOutput.invalidated = true;
                  continue;
              }
-@@ -3684,3 +3690,3 @@
+@@ -4011,7 +4017,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+                                             .sdrWhitePointNits = 500.0f,
+                                             .displayBrightnessNits = 500.0f,
                                              .targetBrightness = 1.0f,
 -                                            .layerAlpha = 0.0f,
 +                                            .layerAlpha = 1.0f,
                                              .disableBlur = false,
-@@ -3743,5 +3749,5 @@
+                                             .treat170mAsSrgb = mTreat170mAsSrgb,
+                                             .dimInGammaSpaceForEnhancedScreenshots = false,
+@@ -4060,9 +4066,9 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+             taskOutput.window->setContentDamage(fullDamage
+                             ? Rect(targetSize.width, targetSize.height)
+                             : output->getDroidloomDamage().getBounds());
 -            // Reuse CompositionEngine's transformed/clipped opaque coverage.
 -            // A gap keeps real task transparency; never infer opacity from the app ID.
 -            taskOutput.window->setContentOpaque(output->getState().undefinedRegion.isEmpty());
@@ -48,3 +60,4 @@ presenter's direct-layer backing when producer layers leave gaps.
 +            taskOutput.window->setContentOpaque(true);
              const sp<Fence>& renderFence =
                      output->getRenderSurface()->getClientTargetAcquireFence();
+             if (renderFence->isValid()) {

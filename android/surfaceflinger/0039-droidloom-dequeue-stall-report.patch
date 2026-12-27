@@ -6,10 +6,10 @@ the queue itself. A lane release for a frame the lane does not hold, and
 a compositor release of a frame only the lane holds, are logged too.
 
 diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
-index ed8fbee..49cb509 100644
+index 1e07666..32a033b 100644
 --- a/libs/gui/BLASTBufferQueue.cpp
 +++ b/libs/gui/BLASTBufferQueue.cpp
-@@ -1606,8 +1606,23 @@ public:
+@@ -1963,8 +1963,23 @@ public:
          ReleaseCallbackId id;
          sp<Fence> fence;
          uint32_t maxAcquiredBufferCount;
@@ -35,8 +35,8 @@ index ed8fbee..49cb509 100644
          if (status == TIMED_OUT) {
              return TIMED_OUT;
          } else if (status != OK) {
-@@ -2100,11 +2115,49 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
-     mSetBufferBarrier = true;
+@@ -2479,11 +2494,49 @@ void BLASTBufferQueue::closeLaneLocked(bool catchUp, const char* why) {
+     mState.setBufferHasBarrier = true;
  }
  
 +void BLASTBufferQueue::reportDequeueStall() {
@@ -87,14 +87,14 @@ index ed8fbee..49cb509 100644
          // The host never showed the newest lane frame: the lane is over, and
          // the compositor shows that frame.
 diff --git a/libs/gui/include/gui/BLASTBufferQueue.h b/libs/gui/include/gui/BLASTBufferQueue.h
-index 5cba1b2..d2ed5e0 100644
+index 0bdcb5e..c6453be 100644
 --- a/libs/gui/include/gui/BLASTBufferQueue.h
 +++ b/libs/gui/include/gui/BLASTBufferQueue.h
-@@ -378,6 +378,7 @@ private:
+@@ -440,6 +440,7 @@ private:
      bool laneReleaseLocked(const ReleaseCallbackId& id, sp<Fence>& fence, bool fromLane,
                             bool refused) REQUIRES(mMutex);
      void readLane(uint64_t token);
 +    void reportDequeueStall();
  
      std::shared_ptr<BufferReleaseReader> mBufferReleaseReader;
- };
+ 

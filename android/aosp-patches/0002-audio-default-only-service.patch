@@ -1,8 +1,8 @@
 diff --git a/audio/aidl/default/Android.bp b/audio/aidl/default/Android.bp
-index f46c2ee..cdb3dd4 100644
+index da1e0b0..9ca5d42 100644
 --- a/audio/aidl/default/Android.bp
 +++ b/audio/aidl/default/Android.bp
-@@ -131,6 +131,87 @@ cc_library {
+@@ -141,6 +141,90 @@ cc_library {
      }),
  }
  
@@ -11,7 +11,10 @@ index f46c2ee..cdb3dd4 100644
 +// implementations that cannot be reached from its audio policy.
 +cc_library_static {
 +    name: "libaudioservicedroidloomimpl",
-+    whole_static_libs: ["libdroidloom_audio_client"],
++    whole_static_libs: [
++        "android.media.audio-aconfig-cc",
++        "libdroidloom_audio_client",
++    ],
 +    export_static_lib_headers: ["libdroidloom_audio_client"],
 +    defaults: [
 +        "aidlaudioservice_defaults",
@@ -37,7 +40,7 @@ index f46c2ee..cdb3dd4 100644
 +        "alsa/Mixer.cpp",
 +        "alsa/StreamAlsa.cpp",
 +        "alsa/StreamAlsaBase.cpp",
-+        "alsa/StreamAlsaMonoPipe.cpp",
++        "alsa/StreamAlsaNonBlock.cpp",
 +        "alsa/UtilsAlsa.cpp",
 +        "primary/PrimaryMixer.cpp",
 +        "primary/StreamPrimary.cpp",
@@ -87,10 +90,10 @@ index f46c2ee..cdb3dd4 100644
 +    }),
 +}
 +
- cc_library {
-     name: "libeffectconfig",
+ cc_defaults {
+     name: "libeffectconfig_defaults",
      srcs: [
-@@ -209,6 +290,38 @@ cc_binary {
+@@ -238,6 +322,38 @@ cc_binary {
      installable: false, //installed in apex com.android.hardware.audio
  }
  
@@ -128,9 +131,9 @@ index f46c2ee..cdb3dd4 100644
 +
  cc_test {
      name: "audio_policy_config_xml_converter_tests",
-     vendor_available: true,
+     defaults: [
 diff --git a/audio/aidl/default/Module.cpp b/audio/aidl/default/Module.cpp
-index 6f37f0b..b3a5006 100644
+index f60bb63..cad8d38 100644
 --- a/audio/aidl/default/Module.cpp
 +++ b/audio/aidl/default/Module.cpp
 @@ -26,11 +26,16 @@
@@ -170,7 +173,7 @@ index 6f37f0b..b3a5006 100644
      }
  }
  
-@@ -1563,6 +1573,9 @@ ndk::ScopedAStatus Module::getMicMute(bool* _aidl_return) {
+@@ -1566,6 +1576,9 @@ ndk::ScopedAStatus Module::getMicMute(bool* _aidl_return) {
  ndk::ScopedAStatus Module::setMicMute(bool in_mute) {
      LOG(DEBUG) << __func__ << ": " << mType << ": " << in_mute;
      mMicMute = in_mute;
@@ -180,7 +183,7 @@ index 6f37f0b..b3a5006 100644
      return ndk::ScopedAStatus::ok();
  }
  
-@@ -1854,11 +1867,17 @@ void Module::onPrepareToDisconnectExternalDevice(
+@@ -1847,11 +1860,17 @@ void Module::onPrepareToDisconnectExternalDevice(
  }
  
  ndk::ScopedAStatus Module::onMasterMuteChanged(bool mute __unused) {
@@ -199,7 +202,7 @@ index 6f37f0b..b3a5006 100644
      return ndk::ScopedAStatus::ok();
  }
 diff --git a/audio/aidl/default/ModulePrimary.cpp b/audio/aidl/default/ModulePrimary.cpp
-index 9e4e9e7..b0aa42c 100644
+index 8a35a73..ca56e5d 100644
 --- a/audio/aidl/default/ModulePrimary.cpp
 +++ b/audio/aidl/default/ModulePrimary.cpp
 @@ -59,6 +59,14 @@ ndk::ScopedAStatus ModulePrimary::calculateBufferSizeFrames(
@@ -217,7 +220,7 @@ index 9e4e9e7..b0aa42c 100644
      if ((format.type != ::aidl::android::media::audio::common::AudioFormatType::PCM &&
           StreamOffloadStub::getSupportedEncodings().count(format.encoding)) ||
          common::isPcmOffload(format, flags)) {
-@@ -155,6 +163,9 @@ int32_t ModulePrimary::getNominalLatencyMs(const AudioPortConfig& portConfig) {
+@@ -154,6 +162,9 @@ int32_t ModulePrimary::getNominalLatencyMs(const AudioPortConfig& portConfig) {
      // the virtual Android device implementation to pass CTS. Hardware implementations
      // should have significantly lower latency.
      static constexpr int32_t kStandardLatencyMs = 85;
@@ -228,10 +231,10 @@ index 9e4e9e7..b0aa42c 100644
  }
  
 diff --git a/audio/aidl/default/Stream.cpp b/audio/aidl/default/Stream.cpp
-index 2670c40..bfbf1ac 100644
+index 0e3c2ab..10b8b41 100644
 --- a/audio/aidl/default/Stream.cpp
 +++ b/audio/aidl/default/Stream.cpp
-@@ -388,14 +388,26 @@ StreamInWorkerLogic::Status StreamInWorkerLogic::cycle() {
+@@ -426,14 +426,26 @@ StreamInWorkerLogic::Status StreamInWorkerLogic::cycle() {
  bool StreamInWorkerLogic::read(size_t clientSize, StreamDescriptor::Reply* reply) {
      ATRACE_CALL();
      StreamContext::DataMQ* const dataMQ = mContext->getDataMQ();
@@ -260,7 +263,7 @@ index 2670c40..bfbf1ac 100644
                                                             &actualFrameCount, &latency);
              status != ::android::OK) {
              fatal = true;
-@@ -407,8 +419,18 @@ bool StreamInWorkerLogic::read(size_t clientSize, StreamDescriptor::Reply* reply
+@@ -445,8 +457,18 @@ bool StreamInWorkerLogic::read(size_t clientSize, StreamDescriptor::Reply* reply
          actualFrameCount = byteCount / frameSize;
      }
      const size_t actualByteCount = actualFrameCount * frameSize;
@@ -281,7 +284,7 @@ index 2670c40..bfbf1ac 100644
          LOG(VERBOSE) << __func__ << ": writing of " << actualByteCount << " bytes into data MQ"
                       << " succeeded; connected? " << isConnected;
          // Frames are provided and counted regardless of connection status.
-@@ -816,12 +838,37 @@ bool StreamOutWorkerLogic::write(size_t clientSize, StreamDescriptor::Reply* rep
+@@ -847,12 +869,37 @@ bool StreamOutWorkerLogic::write(size_t clientSize, StreamDescriptor::Reply* rep
      const size_t frameSize = mContext->getFrameSize();
      bool fatal = false;
      int32_t latency = mContext->getNominalLatencyMs();
@@ -321,7 +324,7 @@ index 2670c40..bfbf1ac 100644
          if (byteCount >= frameSize && mContext->getForceTransientBurst()) {
              // In order to prevent the state machine from going to ACTIVE state for full write
              // (sync) transfers, simulate a partial write.
-@@ -830,14 +877,14 @@ bool StreamOutWorkerLogic::write(size_t clientSize, StreamDescriptor::Reply* rep
+@@ -861,14 +908,14 @@ bool StreamOutWorkerLogic::write(size_t clientSize, StreamDescriptor::Reply* rep
          size_t actualFrameCount = 0;
          if (isConnected) {
              if (::android::status_t status = mDriver->transfer(
@@ -338,7 +341,7 @@ index 2670c40..bfbf1ac 100644
              }
          } else {
              if (mContext->getAsyncCallback() == nullptr) {
-@@ -846,11 +893,17 @@ bool StreamOutWorkerLogic::write(size_t clientSize, StreamDescriptor::Reply* rep
+@@ -877,11 +924,17 @@ bool StreamOutWorkerLogic::write(size_t clientSize, StreamDescriptor::Reply* rep
              actualFrameCount = byteCount / frameSize;
          }
          const size_t actualByteCount = actualFrameCount * frameSize;
@@ -357,10 +360,10 @@ index 2670c40..bfbf1ac 100644
                       << " bytes of data from MQ failed";
          reply->status = STATUS_NOT_ENOUGH_DATA;
 diff --git a/audio/aidl/default/include/core-impl/Stream.h b/audio/aidl/default/include/core-impl/Stream.h
-index f4aeaa4..d9921da 100644
+index 4082056..bf3094e 100644
 --- a/audio/aidl/default/include/core-impl/Stream.h
 +++ b/audio/aidl/default/include/core-impl/Stream.h
-@@ -220,6 +220,15 @@ struct DriverInterface {
+@@ -244,6 +244,15 @@ struct DriverInterface {
      virtual ::android::status_t start() = 0;
      virtual ::android::status_t transfer(void* buffer, size_t frameCount, size_t* actualFrameCount,
                                           int32_t* latencyMs) = 0;
@@ -377,12 +380,12 @@ index f4aeaa4..d9921da 100644
      // data than just total frame count. For example, the driver may correctly account
      // for any intermediate buffers.
 diff --git a/audio/aidl/default/include/core-impl/StreamPrimary.h b/audio/aidl/default/include/core-impl/StreamPrimary.h
-index 87dcc3b..a717d36 100644
+index cc20b44..164e8ba 100644
 --- a/audio/aidl/default/include/core-impl/StreamPrimary.h
 +++ b/audio/aidl/default/include/core-impl/StreamPrimary.h
 @@ -24,6 +24,9 @@
  #include "DriverStubImpl.h"
- #include "StreamAlsaMonoPipe.h"
+ #include "StreamAlsaNonBlock.h"
  #include "primary/PrimaryMixer.h"
 +#ifdef DROIDLOOM_AUDIO_DEFAULT_ONLY
 +#include <droidloom_audio.h>
@@ -390,7 +393,7 @@ index 87dcc3b..a717d36 100644
  
  namespace aidl::android::hardware::audio::core {
  
-@@ -42,6 +45,11 @@ class StreamPrimary : public StreamAlsaMonoPipe {
+@@ -42,6 +45,11 @@ class StreamPrimary : public StreamAlsaNonBlock {
                                   int32_t* latencyMs) override;
      ::android::status_t refinePosition(StreamDescriptor::Position* position) override;
      void shutdown() override;
@@ -402,7 +405,7 @@ index 87dcc3b..a717d36 100644
  
      // Overridden methods of 'StreamCommonImpl', called on a Binder thread.
      ndk::ScopedAStatus setConnectedDevices(const ConnectedDevices& devices) override;
-@@ -71,6 +79,16 @@ class StreamPrimary : public StreamAlsaMonoPipe {
+@@ -66,6 +74,16 @@ class StreamPrimary : public StreamAlsaNonBlock {
      bool isStubStreamOnWorker() const { return mCurrAlsaDeviceId == kStubDeviceId; }
  
      DriverStubImpl mStubDriver;
@@ -420,17 +423,17 @@ index 87dcc3b..a717d36 100644
      AlsaDeviceId mAlsaDeviceId GUARDED_BY(mLock) = kStubDeviceId;
  
 diff --git a/audio/aidl/default/primary/StreamPrimary.cpp b/audio/aidl/default/primary/StreamPrimary.cpp
-index ac0d302..2b823f9 100644
+index cbcefde..21c7a81 100644
 --- a/audio/aidl/default/primary/StreamPrimary.cpp
 +++ b/audio/aidl/default/primary/StreamPrimary.cpp
-@@ -52,10 +52,16 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
+@@ -50,10 +50,16 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
  }
  
  ::android::status_t StreamPrimary::drain(StreamDescriptor::DrainMode mode) {
 +#ifdef DROIDLOOM_AUDIO_DEFAULT_ONLY
 +    if (hostControl(mIsInput ? DL_AUDIO_FLUSH : DL_AUDIO_DRAIN)) return ::android::OK;
 +#endif
-     return isStubStreamOnWorker() ? mStubDriver.drain(mode) : StreamAlsaMonoPipe::drain(mode);
+     return isStubStreamOnWorker() ? mStubDriver.drain(mode) : StreamAlsaNonBlock::drain(mode);
  }
  
  ::android::status_t StreamPrimary::flush() {
@@ -438,27 +441,27 @@ index ac0d302..2b823f9 100644
 +    if (hostControl(DL_AUDIO_FLUSH)) return ::android::OK;
 +#endif
      RETURN_STATUS_IF_ERROR(isStubStreamOnWorker() ? mStubDriver.flush()
-                                                   : StreamAlsaMonoPipe::flush());
+                                                   : StreamAlsaNonBlock::flush());
      // TODO(b/372951987): consider if this needs to be done from 'StreamInWorkerLogic::cycle'.
-@@ -63,10 +69,16 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
+@@ -61,10 +67,16 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
  }
  
  ::android::status_t StreamPrimary::pause() {
 +#ifdef DROIDLOOM_AUDIO_DEFAULT_ONLY
 +    if (hostControl(DL_AUDIO_PAUSE)) return ::android::OK;
 +#endif
-     return isStubStreamOnWorker() ? mStubDriver.pause() : StreamAlsaMonoPipe::pause();
+     return isStubStreamOnWorker() ? mStubDriver.pause() : StreamAlsaNonBlock::pause();
  }
  
  ::android::status_t StreamPrimary::standby() {
 +#ifdef DROIDLOOM_AUDIO_DEFAULT_ONLY
 +    if (hostControl(DL_AUDIO_STANDBY)) return ::android::OK;
 +#endif
-     return isStubStreamOnWorker() ? mStubDriver.standby() : StreamAlsaMonoPipe::standby();
+     return isStubStreamOnWorker() ? mStubDriver.standby() : StreamAlsaNonBlock::standby();
  }
  
-@@ -83,6 +95,23 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
-         StreamAlsaMonoPipe::shutdown();  // Close currently opened ALSA devices.
+@@ -81,6 +93,23 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
+         StreamAlsaNonBlock::shutdown();  // Close currently opened ALSA devices.
      }
      if (isStub) {
 +#ifdef DROIDLOOM_AUDIO_DEFAULT_ONLY
@@ -480,8 +483,8 @@ index ac0d302..2b823f9 100644
 +#endif
          return mStubDriver.start();
      }
-     RETURN_STATUS_IF_ERROR(StreamAlsaMonoPipe::start());
-@@ -94,6 +123,30 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
+     RETURN_STATUS_IF_ERROR(StreamAlsaNonBlock::start());
+@@ -89,6 +118,30 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
  
  ::android::status_t StreamPrimary::transfer(void* buffer, size_t frameCount,
                                              size_t* actualFrameCount, int32_t* latencyMs) {
@@ -512,12 +515,10 @@ index ac0d302..2b823f9 100644
      if (isStubStreamOnWorker()) {
          return mStubDriver.transfer(buffer, frameCount, actualFrameCount, latencyMs);
      }
-@@ -130,17 +183,80 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
-     return ::android::OK;
+@@ -96,6 +149,18 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
  }
  
--::android::status_t StreamPrimary::refinePosition(StreamDescriptor::Position*) {
-+::android::status_t StreamPrimary::refinePosition(StreamDescriptor::Position* position) {
+ ::android::status_t StreamPrimary::refinePosition(StreamDescriptor::Position* position) {
 +#ifdef DROIDLOOM_AUDIO_DEFAULT_ONLY
 +    if (mHostAudio) {
 +        struct dl_audio_position host;
@@ -529,12 +530,11 @@ index ac0d302..2b823f9 100644
 +        position->timeNs = host.monotonic_ns;
 +        return ::android::OK;
 +    }
-+#else
-+    (void)position;
 +#endif
-     // Since not all data is actually sent to the HAL, use the position maintained by Stream class
-     // which accounts for all frames passed from / to the client.
-     return ::android::OK;
+     if (isStubStreamOnWorker()) {
+         return mStubDriver.refinePosition(position);
+     }
+@@ -103,10 +168,59 @@ StreamPrimary::StreamPrimary(StreamContext* context, const Metadata& metadata)
  }
  
  void StreamPrimary::shutdown() {
@@ -542,7 +542,7 @@ index ac0d302..2b823f9 100644
 +    dl_audio_close(mHostAudio);
 +    mHostAudio = mHostBuffer = nullptr;
 +#endif
-     StreamAlsaMonoPipe::shutdown();
+     StreamAlsaNonBlock::shutdown();
      mStubDriver.shutdown();
  }
  
@@ -594,7 +594,7 @@ index ac0d302..2b823f9 100644
  ndk::ScopedAStatus StreamPrimary::setConnectedDevices(const ConnectedDevices& devices) {
      LOG(DEBUG) << __func__ << ": " << ::android::internal::ToString(devices);
      if (devices.size() > 1) {
-@@ -203,9 +319,12 @@ bool StreamPrimary::useStubStream(
+@@ -170,9 +284,12 @@ bool StreamPrimary::useStubStream(
      if (isInput) {
          return kSimulateInput || device.type.type == AudioDeviceType::IN_TELEPHONY_RX ||
                 device.type.type == AudioDeviceType::IN_FM_TUNER ||

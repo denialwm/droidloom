@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
-  "selected_at": "2026-08-30",
+  "selected_at": "2026-12-27",
   "architecture": "x86_64",
   "aosp": {
     "url": "https://android.googlesource.com/platform/manifest",
-    "tag": "android-17.0.0_r1",
-    "tag_object": "7a9e46ba6ed424f922a3457f4964e67e0b966201",
-    "commit": "5bc9a7ce1cd78dd53613bbfd0ebf506e1e4adb0f"
+    "tag": "android-17.0.0_r2",
+    "tag_object": "d40c0472bd677a097185b4a934b80b604fbd0055",
+    "commit": "8946a827cad2f74782fc4aa96ce9196e56a40d15"
   },
   "aosp_ci_base": {
     "service": "Android Continuous Integration",
     "branch": "aosp-android-latest-release",
     "target": "aosp_cf_x86_64_only_phone-userdebug",
-    "build_number": "15885347",
-    "build_id": "CP2A.260605.016",
+    "build_number": "17174557",
+    "build_id": "CP4A.261205.010",
     "android_release": "17",
     "sdk": 37,
-    "security_patch": "2026-06-05",
+    "security_patch": "2026-12-05",
     "cpu_abi": "x86_64",
-    "artifact_page_url": "https://ci.android.com/builds/submitted/15885347/aosp_cf_x86_64_only_phone-userdebug/latest/aosp_cf_x86_64_only_phone-img-15885347.zip",
-    "artifact_name": "aosp_cf_x86_64_only_phone-img-15885347.zip",
-    "artifact_size": 1163637666,
-    "artifact_sha256": "6a6f1fdb967d055678e8e4892dc6931b63d44a87f8c77d03226c4672c81a3329",
+    "artifact_page_url": "https://ci.android.com/builds/submitted/17174557/aosp_cf_x86_64_only_phone-userdebug/latest/aosp_cf_x86_64_only_phone-img-17174557.zip",
+    "artifact_name": "aosp_cf_x86_64_only_phone-img-17174557.zip",
+    "artifact_size": 1382687685,
+    "artifact_sha256": "08fb01061d87741336e027e1e46cfb3c5244a484b62e07aa0550687937923d74",
     "framework_res": {
       "path": "system/framework/framework-res.apk",
-      "size": 38012749,
-      "sha256": "b5b5756e6d93680f1086417d764d18c9e67c8e884879cb894849bec12f20a9ec"
+      "size": 38932320,
+      "sha256": "55a1901ac6f50620359c15d85b9e5739532690474a4f59230107ae6a904f72c6"
     },
     "partitions": {
-      "system_a": "ef939525698f9cbd65043d4cbf608ad7d96db988301833bdeb93590f2b4c46d0",
-      "system_ext_a": "4b90c515232a1f6b37edd846b2301294f5fdf752ffb5f18fab48e54137c184e4",
-      "product_a": "d753e625700fbae949f5b6b78614f3a1d04503c4765bdc654f229c3e3e7195d4"
+      "system_a": "a38f852ed2014de49703bb58f75dc36c323434a010192089a03207e164940a67",
+      "system_ext_a": "5f141dfd54abc10608448beee6d25a88a1cf8d4881ef010108fcedc26eba775b",
+      "product_a": "d64c891dad16e556137b36b921242619ac227d52c9cc32bde9672bc2b4656cb2"
     },
     "usage": "system, system_ext, and product are reusable base inputs; the Cuttlefish vendor, ODM, kernel, and boot images are inspection-only"
   },

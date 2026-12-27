@@ -1,7 +1,7 @@
 From: Droidloom <droidloom@localhost>
 Subject: [PATCH] alarm: the host arms the timers that wake it
 
-Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+Baseline: frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451.
 
 Only root of the host's user namespace may arm a timer that wakes the machine.
 The two wakeup timers of AlarmManager come from droidloomd, which arms them

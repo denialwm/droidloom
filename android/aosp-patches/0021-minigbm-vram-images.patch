@@ -1,5 +1,5 @@
 diff --git a/Android.bp b/Android.bp
-index fd428f0..6cd1832 100644
+index 41e4d2a..f95d1f3 100644
 --- a/Android.bp
 +++ b/Android.bp
 @@ -63,6 +63,7 @@ filegroup {
@@ -10,7 +10,7 @@ index fd428f0..6cd1832 100644
      ],
  }
  
-@@ -150,6 +151,7 @@ cc_defaults {
+@@ -151,6 +152,7 @@ cc_defaults {
          "libnativebase_headers",
          "libsystem_headers",
          "minigbm_headers",
@@ -19,10 +19,10 @@ index fd428f0..6cd1832 100644
  
      static_libs: ["libarect"],
 diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
-index e4b86f5..36514aa 100644
+index eacdfd0..e8c8e7d 100644
 --- a/cros_gralloc/cros_gralloc_driver.cc
 +++ b/cros_gralloc/cros_gralloc_driver.cc
-@@ -17,6 +17,7 @@
+@@ -19,6 +19,7 @@
  #include "../drv_helpers.h"
  #include "../drv_priv.h"
  #include "../util.h"
@@ -30,7 +30,7 @@ index e4b86f5..36514aa 100644
  #include "cros_gralloc_buffer_metadata.h"
  
  // Constants taken from pipe_loader_drm.c in Mesa
-@@ -130,6 +131,11 @@ static struct driver *init_try_nodes()
+@@ -132,6 +133,11 @@ static struct driver *init_try_nodes()
  			close(fd);
  		else
  			ALOGI("Using explicit linear DMA-heap image allocator");

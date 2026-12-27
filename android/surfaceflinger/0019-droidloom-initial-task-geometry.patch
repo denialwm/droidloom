@@ -1,8 +1,8 @@
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 1d35b3e..8137de9 100644
+index b6cd185..dca5013 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3493,6 +3493,12 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3809,6 +3809,12 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              nsecs_t retryAfter = 0;
              uint32_t retryAttempts = 0;
              nsecs_t missingSince = 0;
@@ -15,7 +15,7 @@ index 1d35b3e..8137de9 100644
          };
          static std::unordered_map<int32_t, DirectTaskOutput> taskOutputs;
          std::unordered_map<int32_t, DirectTaskFrame> taskFrames;
-@@ -3642,6 +3648,21 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3958,6 +3964,21 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  taskOutput.engine->setHwComposer(mHWComposer.get());
              }
              const ui::Size targetSize = taskOutput.window->getTargetSize(*this);
@@ -37,7 +37,7 @@ index 1d35b3e..8137de9 100644
              // Capture before preparation. Asynchronous completions/configures
              // increment this before scheduling composition, avoiding lost work.
              const uint64_t workRevision = taskOutput.window->getWorkRevision();
-@@ -3771,6 +3792,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4086,6 +4107,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  publishTiming.outcome(accepted);
                  publishTiming.stop();
                  if (accepted) {
@@ -45,7 +45,7 @@ index 1d35b3e..8137de9 100644
                      taskOutput.invalidated = false;
                      taskOutput.work.accept(workRevision);
                      continue;
-@@ -3840,7 +3862,10 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -4155,7 +4177,10 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              const int readyFence = renderFence != Fence::NO_FENCE ? renderFence->dup() : -1;
              status = nativeWindow->queueBuffer(nativeWindow, nativeBuffer, readyFence);
              taskOutput.invalidated = status != NO_ERROR;

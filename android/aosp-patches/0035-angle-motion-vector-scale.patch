@@ -5,10 +5,10 @@ GL_QCOM_motion_estimation writes: 0 gives no motion, -1 reverses it. It is
 read at every call, so a running app can be compared with each.
 
 diff --git a/src/libANGLE/renderer/vulkan/ContextVk.cpp b/src/libANGLE/renderer/vulkan/ContextVk.cpp
-index bbcc02d..f79030a 100644
+index c3fcdb2..637f97d 100644
 --- a/src/libANGLE/renderer/vulkan/ContextVk.cpp
 +++ b/src/libANGLE/renderer/vulkan/ContextVk.cpp
-@@ -6040,11 +6040,21 @@ angle::Result ContextVk::texEstimateMotion(const gl::Context *context,
+@@ -6114,11 +6114,21 @@ angle::Result ContextVk::texEstimateMotion(const gl::Context *context,
          params.maskLevel = baseLevel(mask);
      }
  
@@ -32,10 +32,10 @@ index bbcc02d..f79030a 100644
  
      return mUtils.estimateMotion(this, params);
 diff --git a/src/libANGLE/renderer/vulkan/UtilsVk.cpp b/src/libANGLE/renderer/vulkan/UtilsVk.cpp
-index 627573f..f4b27f4 100644
+index e4c78db..053be4c 100644
 --- a/src/libANGLE/renderer/vulkan/UtilsVk.cpp
 +++ b/src/libANGLE/renderer/vulkan/UtilsVk.cpp
-@@ -5300,6 +5300,7 @@ angle::Result UtilsVk::estimateMotion(ContextVk *contextVk, const EstimateMotion
+@@ -5329,6 +5329,7 @@ angle::Result UtilsVk::estimateMotion(ContextVk *contextVk, const EstimateMotion
      shaderParams.imageSize[0] = static_cast<int32_t>(params.width);
      shaderParams.imageSize[1] = static_cast<int32_t>(params.height);
      shaderParams.outputWidth  = outputWidth;
@@ -44,11 +44,11 @@ index 627573f..f4b27f4 100644
      ANGLE_TRY(setupComputeProgram(contextVk, Function::EstimateMotion, shader,
                                    &mEstimateMotion[flags], descriptorSet, &shaderParams,
 diff --git a/src/libANGLE/renderer/vulkan/UtilsVk.h b/src/libANGLE/renderer/vulkan/UtilsVk.h
-index 7674112..2036dec 100644
+index 655da1c..e4d4a8a 100644
 --- a/src/libANGLE/renderer/vulkan/UtilsVk.h
 +++ b/src/libANGLE/renderer/vulkan/UtilsVk.h
-@@ -250,6 +250,8 @@ class UtilsVk : angle::NonCopyable
-         gl::LevelIndex maskLevel{0};
+@@ -245,6 +245,8 @@ class UtilsVk : angle::NonCopyable
+         gl::OwnerLevel maskLevel;
          uint32_t width  = 0;
          uint32_t height = 0;
 +        // Multiplies every vector; debug.angle.motion_vector_scale sets it.
@@ -56,7 +56,7 @@ index 7674112..2036dec 100644
      };
  
      // Based on the maximum number of levels in GenerateMipmap.comp.
-@@ -531,7 +533,7 @@ class UtilsVk : angle::NonCopyable
+@@ -516,7 +518,7 @@ class UtilsVk : angle::NonCopyable
          // Structure matching PushConstants in EstimateMotion.comp
          int32_t imageSize[2] = {};
          uint32_t outputWidth = 0;

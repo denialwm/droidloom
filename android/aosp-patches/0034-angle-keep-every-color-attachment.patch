@@ -9,10 +9,10 @@ generation then reads a texture that was never made. Depth/stencil fetch
 is now offered only where it fits beside every color attachment.
 
 diff --git a/src/libANGLE/renderer/vulkan/vk_renderer.cpp b/src/libANGLE/renderer/vulkan/vk_renderer.cpp
-index 38dddb9..4e328bc 100644
+index 0dd3692..f51159e 100644
 --- a/src/libANGLE/renderer/vulkan/vk_renderer.cpp
 +++ b/src/libANGLE/renderer/vulkan/vk_renderer.cpp
-@@ -6700,6 +6700,12 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+@@ -6866,6 +6866,12 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
      //
      // Additionally, the implementation assumes VK_KHR_dynamic_rendering_local_read to avoid
      // complications with VkRenderPass objects.
@@ -25,7 +25,7 @@ index 38dddb9..4e328bc 100644
      ANGLE_FEATURE_CONDITION(
          &mFeatures, supportsShaderFramebufferFetchDepthStencil,
          mFeatures.supportsShaderFramebufferFetch.enabled &&
-@@ -6707,7 +6713,9 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+@@ -6873,7 +6879,9 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
                  VK_TRUE &&
              mRasterizationOrderAttachmentAccessFeatures.rasterizationOrderStencilAttachmentAccess ==
                  VK_TRUE &&

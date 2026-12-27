@@ -12,10 +12,10 @@ no longer embeds them and saving returns at once. The warm up keeps running
 on ANGLE's workers. An empty cache keeps the binary layout load() reads.
 
 diff --git a/src/libANGLE/renderer/vulkan/ProgramExecutableVk.cpp b/src/libANGLE/renderer/vulkan/ProgramExecutableVk.cpp
-index b827191..1c13ba4 100644
+index 1fa1ed2..3e555a7 100644
 --- a/src/libANGLE/renderer/vulkan/ProgramExecutableVk.cpp
 +++ b/src/libANGLE/renderer/vulkan/ProgramExecutableVk.cpp
-@@ -180,59 +180,6 @@ void SetupDefaultPipelineState(const vk::ErrorContext *context,
+@@ -177,59 +177,6 @@ void SetupDefaultPipelineState(const vk::ErrorContext *context,
      }
  }
  
@@ -72,10 +72,10 @@ index b827191..1c13ba4 100644
 -    }
 -}
 -
- vk::SpecializationConstants MakeSpecConsts(ProgramTransformOptions transformOptions,
-                                            const vk::GraphicsPipelineDesc &desc)
+ vk::GraphicsPipelineSubset GetWarmUpSubset(const angle::FeaturesVk &features)
  {
-@@ -862,24 +809,14 @@ void ProgramExecutableVk::save(ContextVk *contextVk,
+     // Only build the shaders subset of the pipeline if VK_EXT_graphics_pipeline_library is
+@@ -892,24 +839,14 @@ void ProgramExecutableVk::save(ContextVk *contextVk,
      }
      stream->writePackedEnumMap(uniformDataSize);
  

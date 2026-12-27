@@ -9,7 +9,7 @@ Subject: [PATCH] keymint: hybrid local + host socket backend when present
  2 files changed, 384 insertions(+), 11 deletions(-)
 
 diff --git a/security/keymint/aidl/default/Android.bp b/security/keymint/aidl/default/Android.bp
-index 30b4987..61bf95c 100644
+index ebf270d..45753e1 100644
 --- a/security/keymint/aidl/default/Android.bp
 +++ b/security/keymint/aidl/default/Android.bp
 @@ -101,6 +101,7 @@ rust_binary {
@@ -451,6 +451,3 @@ index bd39b62..2a176d8 100644
  /// Implementation of the KeyMint TA that runs locally in-process (and which is therefore
  /// insecure).
  #[derive(Debug)]
--- 
-2.55.0
-

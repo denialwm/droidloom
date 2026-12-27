@@ -5,9 +5,11 @@ get() checked that the caller's buffer holds the entry, then required the
 buffer to be exactly the entry's size. Mesa asks with a 64 KiB buffer, so
 every shader it had stored read as a mismatch and was compiled again.
 ---
+diff --git a/opengl/libs/EGL/MultifileBlobCache.cpp b/opengl/libs/EGL/MultifileBlobCache.cpp
+index 8fa2e51..5884971 100644
 --- a/opengl/libs/EGL/MultifileBlobCache.cpp
 +++ b/opengl/libs/EGL/MultifileBlobCache.cpp
-@@ -513,9 +513,10 @@
+@@ -521,9 +521,10 @@ EGLsizeiANDROID MultifileBlobCache::get(const void* key, EGLsizeiANDROID keySize
          cacheEntry = mHotCache[entryHash].entryBuffer;
      }
  

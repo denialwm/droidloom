@@ -1,7 +1,7 @@
 From: Droidloom <droidloom@localhost>
 Subject: [PATCH] pm: never delete apps or their data over a damaged list
 
-Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+Baseline: frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451.
 
 At boot Android deletes every app and every app's data that its package list
 does not name, as the rest of an unfinished uninstall. When neither
@@ -15,10 +15,10 @@ anything changed, and the host says so. Apps and data that a readable list
 does not name are moved to /data/droidloom-set-aside, never deleted. The first
 user's storage is not wiped when preparing it fails.
 diff --git a/services/core/java/com/android/server/pm/AppDataHelper.java b/services/core/java/com/android/server/pm/AppDataHelper.java
-index 8a2b0ada3..e098d199a 100644
+index 128302d..c406a6a 100644
 --- a/services/core/java/com/android/server/pm/AppDataHelper.java
 +++ b/services/core/java/com/android/server/pm/AppDataHelper.java
-@@ -431,6 +431,9 @@ public class AppDataHelper {
+@@ -430,6 +430,9 @@ public class AppDataHelper {
          final File ceDir = Environment.getDataUserCeDirectory(volumeUuid, userId);
          final File deDir = Environment.getDataUserDeDirectory(volumeUuid, userId);
  
@@ -28,7 +28,7 @@ index 8a2b0ada3..e098d199a 100644
          final Computer snapshot = mPm.snapshotComputer();
          // First look for stale data that doesn't belong, and check if things
          // have changed since we did our last restorecon
-@@ -452,10 +455,11 @@ public class AppDataHelper {
+@@ -451,10 +454,11 @@ public class AppDataHelper {
                  try {
                      assertPackageStorageValid(snapshot, volumeUuid, packageName, userId);
                  } catch (PackageManagerException e) {
@@ -42,7 +42,7 @@ index 8a2b0ada3..e098d199a 100644
                                  /* pccCeDataInode= */ 0);
                      } catch (Installer.InstallerException e2) {
                          logCriticalInfo(Log.WARN, "Failed to destroy: " + e2);
-@@ -475,10 +479,11 @@ public class AppDataHelper {
+@@ -474,10 +478,11 @@ public class AppDataHelper {
                  try {
                      assertPackageStorageValid(snapshot, volumeUuid, packageName, userId);
                  } catch (PackageManagerException e) {
@@ -58,7 +58,7 @@ index 8a2b0ada3..e098d199a 100644
                          logCriticalInfo(Log.WARN, "Failed to destroy: " + e2);
 diff --git a/services/core/java/com/android/server/pm/DroidloomAppKeeper.java b/services/core/java/com/android/server/pm/DroidloomAppKeeper.java
 new file mode 100644
-index 000000000..8e63165c9
+index 0000000..8e63165
 --- /dev/null
 +++ b/services/core/java/com/android/server/pm/DroidloomAppKeeper.java
 @@ -0,0 +1,101 @@
@@ -164,10 +164,10 @@ index 000000000..8e63165c9
 +    }
 +}
 diff --git a/services/core/java/com/android/server/pm/InstallPackageHelper.java b/services/core/java/com/android/server/pm/InstallPackageHelper.java
-index e7bb82646..c22062c7f 100644
+index 349efde..4add575 100644
 --- a/services/core/java/com/android/server/pm/InstallPackageHelper.java
 +++ b/services/core/java/com/android/server/pm/InstallPackageHelper.java
-@@ -4113,6 +4113,12 @@ final class InstallPackageHelper {
+@@ -4301,6 +4301,12 @@ final class InstallPackageHelper {
          // Delete invalid userdata apps
          if ((scanParams.scanFlags & SCAN_AS_SYSTEM) == 0
                  && errorCode != PackageManager.INSTALL_SUCCEEDED) {
@@ -180,7 +180,7 @@ index e7bb82646..c22062c7f 100644
              logCriticalInfo(Log.WARN,
                      "Deleting invalid package at " + result.scanFile + " (" + errorMsg + ")");
              mRemovePackageHelper.removeCodePath(result.scanFile);
-@@ -5056,7 +5062,8 @@ final class InstallPackageHelper {
+@@ -5316,7 +5322,8 @@ final class InstallPackageHelper {
                              Log.d(TAG, "Examining " + pkg.getPath()
                                      + " and requiring known path " + known.getPathString());
                          }
@@ -191,7 +191,7 @@ index e7bb82646..c22062c7f 100644
                                      "Application package " + pkg.getPackageName()
                                              + " found at " + pkg.getPath()
 diff --git a/services/core/java/com/android/server/pm/ResilientAtomicFile.java b/services/core/java/com/android/server/pm/ResilientAtomicFile.java
-index 473ed6136..1d9e9494a 100644
+index 473ed61..1d9e949 100644
 --- a/services/core/java/com/android/server/pm/ResilientAtomicFile.java
 +++ b/services/core/java/com/android/server/pm/ResilientAtomicFile.java
 @@ -20,6 +20,7 @@ import android.annotation.NonNull;
@@ -396,7 +396,7 @@ index 473ed6136..1d9e9494a 100644
  
      @Override
 diff --git a/services/core/java/com/android/server/pm/Settings.java b/services/core/java/com/android/server/pm/Settings.java
-index f2b9969ac..0328d0f05 100644
+index b2b0f0d..6d7cffd 100644
 --- a/services/core/java/com/android/server/pm/Settings.java
 +++ b/services/core/java/com/android/server/pm/Settings.java
 @@ -68,6 +68,7 @@ import android.net.Uri;
@@ -407,7 +407,7 @@ index f2b9969ac..0328d0f05 100644
  import android.os.FileUtils;
  import android.os.Handler;
  import android.os.Message;
-@@ -3570,6 +3571,9 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+@@ -3841,6 +3842,9 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
              try {
                  str = atomicFile.openRead();
                  if (str == null) {
@@ -417,7 +417,7 @@ index f2b9969ac..0328d0f05 100644
                      // Not necessary, but will avoid wtf-s in the "finally" section.
                      findOrCreateVersion(StorageManager.UUID_PRIVATE_INTERNAL).forceCurrent();
                      findOrCreateVersion(StorageManager.UUID_PRIMARY_PHYSICAL).forceCurrent();
-@@ -3589,6 +3593,10 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+@@ -3860,6 +3864,10 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
                              "No start tag found in package manager settings");
                      Slog.wtf(PackageManagerService.TAG,
                              "No start tag found in package manager settings");
@@ -428,7 +428,7 @@ index f2b9969ac..0328d0f05 100644
                      return false;
                  }
  
-@@ -3691,6 +3699,11 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
+@@ -3962,6 +3970,11 @@ public final class Settings implements Watchable, Snappable, ResilientAtomicFile
                  }
  
                  str.close();
@@ -441,10 +441,10 @@ index f2b9969ac..0328d0f05 100644
                       | IllegalArgumentException e) {
                  // Remove corrupted file and retry.
 diff --git a/services/core/java/com/android/server/pm/StorageEventHelper.java b/services/core/java/com/android/server/pm/StorageEventHelper.java
-index 84e29faa1..bc095c6b4 100644
+index c897995..ceb90a4 100644
 --- a/services/core/java/com/android/server/pm/StorageEventHelper.java
 +++ b/services/core/java/com/android/server/pm/StorageEventHelper.java
-@@ -345,6 +345,10 @@ public final class StorageEventHelper extends StorageEventListener {
+@@ -353,6 +353,10 @@ public final class StorageEventHelper extends StorageEventListener {
              final int fileToDeleteCount = filesToDelete.size();
              for (int i = 0; i < fileToDeleteCount; i++) {
                  File fileToDelete = filesToDelete.get(i);
@@ -456,10 +456,10 @@ index 84e29faa1..bc095c6b4 100644
                  mRemovePackageHelper.removeCodePath(fileToDelete);
              }
 diff --git a/services/core/java/com/android/server/pm/UserDataPreparer.java b/services/core/java/com/android/server/pm/UserDataPreparer.java
-index a621e8714..ab60a1b1f 100644
+index db8963a..d1530e7 100644
 --- a/services/core/java/com/android/server/pm/UserDataPreparer.java
 +++ b/services/core/java/com/android/server/pm/UserDataPreparer.java
-@@ -132,7 +132,8 @@ class UserDataPreparer {
+@@ -131,7 +131,8 @@ class UserDataPreparer {
              // might be effective at resolving some errors, such as stale directories from a reused
              // user ID.  Don't auto-destroy data for existing users, since issues with existing
              // users might be fixable via an OTA without having to wipe the user's data.
@@ -469,7 +469,7 @@ index a621e8714..ab60a1b1f 100644
                  logCriticalInfo(Log.ERROR, "Destroying user " + userId + " on volume " + volumeUuid
                          + " because we failed to prepare: " + e);
                  destroyUserDataLI(volumeUuid, userId, flags);
-@@ -149,7 +150,8 @@ class UserDataPreparer {
+@@ -148,7 +149,8 @@ class UserDataPreparer {
                  // things are *really* broken, so we might as well reboot to recovery right away.
                  try {
                      Log.e(TAG, "prepareUserData failed for user " + userId, e);

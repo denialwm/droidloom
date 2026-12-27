@@ -1,8 +1,8 @@
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index 8137de9..aa61c83 100644
+index dca5013..e3c56bf 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3577,6 +3577,13 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3893,6 +3893,13 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
          // explicit retirement transaction to Composer, which destroys the
          // ordinary Denial window through its normal lifecycle.
          const nsecs_t taskNow = systemTime();
@@ -16,7 +16,7 @@ index 8137de9..aa61c83 100644
          for (auto output = taskOutputs.begin(); output != taskOutputs.end();) {
              if (taskFrames.find(output->first) == taskFrames.end()) {
                  output->second.invalidated = true;
-@@ -3595,6 +3602,24 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3911,6 +3918,24 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
                  ++output;
                  continue;
              }

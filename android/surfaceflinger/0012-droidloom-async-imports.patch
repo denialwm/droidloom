@@ -1,5 +1,5 @@
 diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
-index 78d2742..d1d289d 100644
+index 552be7c..fcb4ce6 100644
 --- a/services/surfaceflinger/DroidloomLayers.cpp
 +++ b/services/surfaceflinger/DroidloomLayers.cpp
 @@ -157,6 +157,66 @@ bool commitAsync(int socket, uint64_t scene, const std::vector<uint8_t>& payload

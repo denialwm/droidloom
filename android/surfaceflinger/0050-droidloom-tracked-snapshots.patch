@@ -1,0 +1,193 @@
+Subject: [PATCH] Droidloom: read the tracked fields of layer snapshots
+
+Android 17 QPR2 wraps the fields of a layer snapshot in types that note their
+changes, and gives the pacesetter display as a variant of display kinds. The
+task outputs and direct layers read the values through both. The headless
+bootstrap display no longer reports a GPU fence: only a composition does now.
+
+diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services/surfaceflinger/CompositionEngine/src/Output.cpp
+index d140066..794f557 100644
+--- a/services/surfaceflinger/CompositionEngine/src/Output.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/Output.cpp
+@@ -1387,10 +1387,6 @@ bool Output::finishDroidloomHeadlessFrame() {
+     for (auto* layer : clientCompositionLayersFE) {
+         layer->setWasClientComposed(mDroidloomHeadlessFence);
+     }
+-    if (isPowerHintSessionEnabled() && !isPowerHintSessionGpuReportingEnabled()) {
+-        setHintSessionGpuFence(std::make_unique<FenceTime>(
+-                sp<Fence>::make(mDroidloomHeadlessFence->dup())));
+-    }
+     return true;
+ }
+ 
+diff --git a/services/surfaceflinger/DroidloomLayers.cpp b/services/surfaceflinger/DroidloomLayers.cpp
+index 9279036..34a74d7 100644
+--- a/services/surfaceflinger/DroidloomLayers.cpp
++++ b/services/surfaceflinger/DroidloomLayers.cpp
+@@ -510,9 +510,9 @@ uint32_t describedDataspace(ui::Dataspace dataspace) {
+ const char* composeReason(const surfaceflinger::frontend::LayerSnapshot& s,
+                           const compositionengine::impl::OutputLayerCompositionState& o,
+                           uint32_t caps) {
+-    if (s.hasProtectedContent) return "protected content";
++    if (s.hasProtectedContent.get()) return "protected content";
+     if (s.sidebandStream) return "sideband stream";
+-    if (s.renderCommandBuffer) return "render commands";
++    if (s.renderCommandBufferFrameId) return "render commands";
+     if (s.hasBlur()) return "blur";
+     // SurfaceFlinger forces composition for the effects dropped here and for
+     // SMPTE 2094-50 dynamic HDR metadata.
+@@ -542,7 +542,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+         r.bottom > static_cast<int32_t>(height))
+         return {};
+     Export e{.id = s.uniqueSequence,
+-             .sequence = s.sequence,
++             .sequence = s.sequence.get(),
+              .buffer = s.externalTexture ? s.externalTexture->getBuffer() : nullptr,
+              .frame = s.frameNumber,
+              .acquire = s.acquireFence,
+@@ -565,8 +565,8 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+         auto channel = [](float v) {
+             return static_cast<uint32_t>(std::round(std::clamp(v, 0.0f, 1.0f) * 255));
+         };
+-        e.color =
+-            0xff000000 | channel(s.color.r) << 16 | channel(s.color.g) << 8 | channel(s.color.b);
++        const half4& color = s.color.get();
++        e.color = 0xff000000 | channel(color.r) << 16 | channel(color.g) << 8 | channel(color.b);
+         e.source = FloatRect(0, 0, 1, 1);
+         return e;
+     }
+@@ -576,7 +576,8 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+     *reason = "front buffer";
+     if (s.isFrontBuffered()) return {};
+     *reason = "unpremultiplied alpha";
+-    if (s.blendMode != hal::BlendMode::NONE && !s.premultipliedAlpha && !s.contentOpaque) return {};
++    if (s.blendMode != hal::BlendMode::NONE && !s.premultipliedAlpha && !s.contentOpaque.get())
++        return {};
+     *reason = "buffer transform";
+     e.format = c->format == kYv12Android ? fourcc("YV12") : c->format;
+     // An opaque Android layer may contain arbitrary bits in its alpha channel.
+@@ -599,7 +600,7 @@ std::optional<Export> prepare(const compositionengine::OutputLayer& layer, uint3
+         if (!std::isfinite(v) || v < 0 || v > 16384) return {};
+     if (e.source.isEmpty()) return {};
+     *reason = nullptr;
+-    const Rect damage = s.surfaceDamage.getBounds();
++    const Rect damage = s.surfaceDamage.get().getBounds();
+     if (damage.isValid() &&
+         !Rect(e.buffer->getWidth(), e.buffer->getHeight()).intersect(damage, &e.damage))
+         e.damage = Rect::INVALID_RECT;
+diff --git a/services/surfaceflinger/ScreenCaptureOutput.cpp b/services/surfaceflinger/ScreenCaptureOutput.cpp
+index ff433c2..9bb7181 100644
+--- a/services/surfaceflinger/ScreenCaptureOutput.cpp
++++ b/services/surfaceflinger/ScreenCaptureOutput.cpp
+@@ -108,33 +108,35 @@ ftl::Future<std::monostate> ScreenCaptureOutput::present(
+             // those content changes themselves even when geometry is stable.
+             const auto& snapshot =
+                     static_cast<const surfaceflinger::frontend::LayerSnapshot&>(*layer);
+-            if (layer->contentDirty || !layer->surfaceDamage.isEmpty()) {
++            const Region& surfaceDamage = layer->surfaceDamage.get();
++            if (layer->contentDirty.get() || !surfaceDamage.isEmpty()) {
+                 // Producer damage is buffer-local. Preserve it exactly for
+                 // unscaled, uncropped buffers; otherwise damage the layer's
+                 // visible coverage rather than guess its sampling footprint.
+                 constexpr auto bufferUpdate = layer_state_t::eBufferChanged |
+                         layer_state_t::eSurfaceDamageRegionChanged;
++                const ui::Transform& layerTransform = layer->geomLayerTransform.get();
+                 const Rect bufferBounds = layer->buffer
+                         ? Rect(layer->buffer->getWidth(), layer->buffer->getHeight()) : Rect();
+                 const bool simpleBuffer = layer->buffer && !snapshot.autoRefresh &&
+                         !(snapshot.clientChanges & (layer_state_t::CONTENT_DIRTY & ~bufferUpdate)) &&
+-                        layer->surfaceDamage.getBounds().isValid() &&
++                        surfaceDamage.getBounds().isValid() &&
+                         layer->geomBufferTransform == 0 &&
+                         !layer->geomBufferUsesDisplayInverseTransform &&
+                         layer->geomLayerBounds == bufferBounds.toFloatRect() &&
+                         (layer->geomContentCrop.isEmpty() || layer->geomContentCrop == bufferBounds) &&
+-                        !(layer->geomLayerTransform.getType() & ~ui::Transform::TRANSLATE) &&
+-                        layer->geomLayerTransform.tx() == std::floor(layer->geomLayerTransform.tx()) &&
+-                        layer->geomLayerTransform.ty() == std::floor(layer->geomLayerTransform.ty());
++                        !(layerTransform.getType() & ~ui::Transform::TRANSLATE) &&
++                        layerTransform.tx() == std::floor(layerTransform.tx()) &&
++                        layerTransform.ty() == std::floor(layerTransform.ty());
+                 damage.orSelf(simpleBuffer
+-                        ? layer->geomLayerTransform.transform(layer->surfaceDamage)
++                        ? layerTransform.transform(surfaceDamage)
+                                   .intersect(outputLayer->getState().visibleRegion)
+                         : outputLayer->getState().visibleRegion);
+             }
+             samplesBehind |= snapshot.drawShadows() || snapshot.hasBlur() ||
+                     snapshot.hasBorderSettings() || snapshot.hasBoxShadowSettings() ||
+                     snapshot.postProcessShader != nullptr || layer->isTextureSamplingBehind;
+-            filled |= snapshot.contentOpaque;
++            filled |= snapshot.contentOpaque.get();
+         }
+         // The fill appearing or going changes every pixel it covers.
+         const bool fillChanged = filled != mDroidloomFilled;
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index a58bbad..d3cbae9 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -3844,9 +3844,10 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+         std::unordered_map<int32_t, bool> liveTasks;
+ 
+         DroidloomTimingSpan scanTiming(DroidloomTimingStage::TaskScan, timingFrame, 0, layers.size());
++        const auto pacesetterDisplay = asPhysicalDisplayId(pacesetterId);
+         Rect displayBounds;
+         for (const auto& output : refreshArgs.outputs) {
+-            if (output->getDisplayIdVariant().and_then(asPhysicalDisplayId) == pacesetterId) {
++            if (output->getDisplayIdVariant().and_then(asPhysicalDisplayId) == pacesetterDisplay) {
+                 displayBounds = output->getState().layerStackSpace.getContent();
+                 break;
+             }
+@@ -3870,13 +3871,14 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+             work.add(snapshot->buffer ? snapshot->buffer->getId() : 0);
+             work.add(snapshot->frameNumber);
+             frame.dirty |= snapshot->changes.any() || snapshot->clientChanges.any() ||
+-                    snapshot->contentDirty || snapshot->autoRefresh || snapshot->isFrontBuffered() ||
+-                    snapshot->sidebandStream != nullptr;
+-            if (snapshot->inputInfo.applicationInfo.token != nullptr) {
++                    snapshot->contentDirty.get() || snapshot->autoRefresh ||
++                    snapshot->isFrontBuffered() || snapshot->sidebandStream != nullptr;
++            if (const auto& token = snapshot->inputInfo.get().applicationInfo.token;
++                token != nullptr) {
+                 // Layers are traversed in Z order, so the topmost visible activity wins.
+-                frame.applicationToken = snapshot->inputInfo.applicationInfo.token;
++                frame.applicationToken = token;
+             }
+-            Rect bounds{snapshot->transformedBounds};
++            Rect bounds{snapshot->transformedBounds.get()};
+             Rect clipped;
+             if (!displayBounds.isEmpty() && bounds.intersect(displayBounds, &clipped)) {
+                 bounds = clipped;
+@@ -4049,12 +4051,12 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+                     frame.sourceCrop.top + targetSize.height,
+             };
+             const auto layerStack = frame.layers.back().second->getCompositionState()
+-                                            ->outputFilter.layerStack;
++                                            ->outputFilter.get().layerStack;
+             const bool resetOutput = !taskOutput.output ||
+                     taskOutput.compositionCrop != compositionCrop ||
+                     taskOutput.targetSize != targetSize ||
+                     taskOutput.output->getState().layerFilter.layerStack != layerStack ||
+-                    taskOutput.pacesetter != pacesetterId;
++                    taskOutput.pacesetter != pacesetterDisplay;
+             static uint64_t skippedTasks = 0, copiedSnapshots = 0, preparedTasks = 0;
+             static nsecs_t lastTaskStats = 0;
+             const bool dirty = resetOutput || taskOutput.invalidated || frame.dirty ||
+@@ -4096,7 +4098,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+             }
+             if (taskOutput.targetSize != targetSize) taskOutput.textures.clear();
+             if (resetOutput) {
+-                taskOutput.pacesetter = pacesetterId;
++                taskOutput.pacesetter = pacesetterDisplay;
+                 taskOutput.compositionCrop = compositionCrop;
+                 taskOutput.targetSize = targetSize;
+                 taskOutput.output = createScreenCaptureOutput(
+@@ -4246,7 +4248,7 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+         // actual task reads instead of another full-canvas GPU composition.
+         // An A/B test of this switch restarts SurfaceFlinger.
+         if (taskFencesValid && droidloomSwitches().direct && droidloomSwitches().elideBootstrap) {
+-            refreshArgs.droidloomHeadlessDisplay = pacesetterId;
++            refreshArgs.droidloomHeadlessDisplay = pacesetterDisplay;
+             refreshArgs.droidloomHeadlessFence = taskCompletion;
+             refreshArgs.droidloomSkipBootstrapTarget = droidloomSwitches().bootstrapBufferless;
+         }

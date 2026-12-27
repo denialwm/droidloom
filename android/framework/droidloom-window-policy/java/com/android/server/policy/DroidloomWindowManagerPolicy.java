@@ -575,7 +575,8 @@ public final class DroidloomWindowManagerPolicy implements WindowManagerPolicy {
         StatusBarManagerInternal statusBar = LocalServices.getService(StatusBarManagerInternal.class);
         if (statusBar != null) statusBar.setCurrentUser(userId);
     }
-    @Override public void setSwitchingUser(boolean switching) { mKeyguard.setSwitchingUser(switching); }
+    /** Android closes its keyboard shortcuts menu here; a cell has none. */
+    @Override public void setSwitchingUser(boolean switching) { }
     @Override public boolean isUserSetupComplete() {
         return Settings.Secure.getIntForUser(mContext.getContentResolver(),
                 Settings.Secure.USER_SETUP_COMPLETE, 0, mCurrentUser) != 0;

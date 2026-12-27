@@ -1,7 +1,7 @@
 From: Droidloom <droidloom@localhost>
 Subject: [PATCH] appwidget: use non-wakeup periodic update alarms
 
-Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+Baseline: frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451.
 
 AppWidgetServiceImpl schedules periodic updatePeriodMillis widget broadcasts
 with AlarmManager.ELAPSED_REALTIME_WAKEUP, which arms a kernel wake timer and
@@ -12,17 +12,20 @@ Switch periodic widget update alarms to AlarmManager.ELAPSED_REALTIME so they
 defer while the host is suspended and fire once the device wakes.
 
 diff --git a/services/appwidget/java/com/android/server/appwidget/AppWidgetServiceImpl.java b/services/appwidget/java/com/android/server/appwidget/AppWidgetServiceImpl.java
-index 15f4aa4f1..b91ef1b9e 100644
+index af0080c..d2062dd 100644
 --- a/services/appwidget/java/com/android/server/appwidget/AppWidgetServiceImpl.java
 +++ b/services/appwidget/java/com/android/server/appwidget/AppWidgetServiceImpl.java
-@@ -3794,7 +3794,9 @@ class AppWidgetServiceImpl extends IAppWidgetService.Stub implements WidgetBacku
+@@ -3703,10 +3703,12 @@ public class AppWidgetServiceImpl extends IAppWidgetService.Stub
+                 final long period = Math.max(info.updatePeriodMillis, MIN_UPDATE_PERIOD);
                  final PendingIntent broadcast = provider.broadcast;
  
-                 Runnable repeatRunnable = () -> {
--                    mAlarmManager.setInexactRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-+                    // Droidloom: widget periodic updates never wake the host
-+                    // from suspend; they run once the device is awake.
-+                    mAlarmManager.setInexactRepeating(AlarmManager.ELAPSED_REALTIME,
-                             SystemClock.elapsedRealtime() + period, period, broadcast);
-                 };
-                 mAlarmHandler.post(repeatRunnable);
++                // Droidloom: widget periodic updates never wake the host
++                // from suspend; they run once the device is awake.
+                 Runnable repeatRunnable =
+                         () -> {
+                             mAlarmManager.setInexactRepeating(
+-                                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
++                                    AlarmManager.ELAPSED_REALTIME,
+                                     SystemClock.elapsedRealtime() + period,
+                                     period,
+                                     broadcast);

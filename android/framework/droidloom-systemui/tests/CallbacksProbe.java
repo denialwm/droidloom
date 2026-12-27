@@ -4,7 +4,7 @@ package com.android.systemui;
 import android.app.ITransientNotificationCallback;
 import android.app.StatusBarManager;
 import android.hardware.biometrics.BiometricPrompt;
-import android.hardware.biometrics.IBiometricSysuiReceiver;
+import android.hardware.biometrics.IBiometricSysuiCallback;
 import android.os.*;
 import com.android.internal.statusbar.IAddTileResultCallback;
 import com.android.systemui.compat.EmptyKeyguard;
@@ -18,7 +18,7 @@ public final class CallbacksProbe {
         check(android.os.Process.myUid() == 2000, "Run as Android shell UID 2000");
         StatusBarCallbacks callbacks = new StatusBarCallbacks();
         int[] result = {-1};
-        callbacks.showAuthenticationDialog(null, new IBiometricSysuiReceiver.Default() {
+        new BiometricCallbacks().showAuthenticationDialog(null, new IBiometricSysuiCallback.Default() {
             @Override public void onDialogDismissed(int reason, byte[] credential) {
                 check(credential == null, "Never fabricate a credential attestation");
                 result[0] = reason;
@@ -58,8 +58,13 @@ public final class CallbacksProbe {
                         IBinder.FLAG_ONEWAY);
                 throw new AssertionError("Unprivileged keyguard callback accepted");
             } catch (SecurityException expected) {}
+            try {
+                new BiometricCallbacks().onTransact(IBinder.FIRST_CALL_TRANSACTION, data, null,
+                        IBinder.FLAG_ONEWAY);
+                throw new AssertionError("Unprivileged biometric callback accepted");
+            } catch (SecurityException expected) {}
         } finally { data.recycle(); }
         System.out.println("PASS: authentication cancellation, tile rejection, toast completion, "
-                + "shell/proto FD closure, status-bar/keyguard caller guards");
+                + "shell/proto FD closure, status-bar/keyguard/biometric caller guards");
     }
 }

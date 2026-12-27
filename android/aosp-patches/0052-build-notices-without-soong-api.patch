@@ -1,0 +1,43 @@
+Subject: [PATCH] build: write the licence notices without the Soong API client
+
+The notices of a partition come from the compliance database. The other source,
+the Soong API client, needs gRPC for Python, which the sparse tree leaves out;
+only a run that asks for it loads it now.
+
+diff --git a/tools/sbom/Android.bp b/tools/sbom/Android.bp
+index 50775e0..a6556e4 100644
+--- a/tools/sbom/Android.bp
++++ b/tools/sbom/Android.bp
+@@ -34,9 +34,6 @@ python_library_host {
+     srcs: [
+         "compliance_metadata.py",
+     ],
+-    libs: [
+-        "soong_api_client_python_lib",
+-    ],
+ }
+ 
+ python_binary_host {
+diff --git a/tools/sbom/compliance_metadata.py b/tools/sbom/compliance_metadata.py
+index a3f3cf6..5c500bd 100644
+--- a/tools/sbom/compliance_metadata.py
++++ b/tools/sbom/compliance_metadata.py
+@@ -16,8 +16,6 @@
+ 
+ import logging
+ import sqlite3
+-from module_pb2 import InstalledFile, Origin
+-from soong_api_client import SoongApiClient
+ 
+ class MetadataDb:
+   def __init__(self, db):
+@@ -246,6 +244,9 @@ class SoongApiMetadata:
+   logger = logging.getLogger(f'{__name__}.SoongApiMetadata')
+ 
+   def __init__(self, db_path=None, server_path=None):
++    global Origin
++    from module_pb2 import Origin
++    from soong_api_client import SoongApiClient
+     self.client = SoongApiClient(db_path=db_path, rebuild=False, verbose=False, server_path=server_path)
+     self.logger = SoongApiMetadata.logger
+ 

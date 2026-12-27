@@ -17,10 +17,10 @@ index 27f791f..b48b3f0 100644
  
  } // namespace android::compositionengine
 diff --git a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
-index 1b7b2e0..cf1c348 100644
+index 2379ace..60ff2af 100644
 --- a/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
 +++ b/services/surfaceflinger/CompositionEngine/include/compositionengine/impl/Output.h
-@@ -200,6 +200,9 @@ private:
+@@ -199,6 +199,9 @@ private:
      std::unique_ptr<planner::Planner> mPlanner;
      std::unique_ptr<HwcAsyncWorker> mHwComposerAsyncWorker;
  
@@ -29,9 +29,9 @@ index 1b7b2e0..cf1c348 100644
 +
      bool mPredictCompositionStrategy = false;
      bool mOffloadPresent = false;
- 
+     bool mRecomposeUnprotected = false;
 diff --git a/services/surfaceflinger/CompositionEngine/src/Output.cpp b/services/surfaceflinger/CompositionEngine/src/Output.cpp
-index d43679d..fae2f01 100644
+index 046441b..548c082 100644
 --- a/services/surfaceflinger/CompositionEngine/src/Output.cpp
 +++ b/services/surfaceflinger/CompositionEngine/src/Output.cpp
 @@ -449,6 +449,12 @@ void Output::prepare(const compositionengine::CompositionRefreshArgs& refreshArg
@@ -47,7 +47,7 @@ index d43679d..fae2f01 100644
      std::optional<panopticon::ExclusiveToken> exclusive;
      if (auto displayId = getDisplayId(); displayId) {
          exclusive.emplace(panopticon::exclusive(std::to_string(displayId->value)));
-@@ -1426,6 +1432,33 @@ std::optional<base::unique_fd> Output::composeSurfaces(
+@@ -1463,6 +1469,33 @@ base::expected<base::unique_fd, status_t> Output::composeSurfaces(
                                                clientCompositionLayersFE);
      appendRegionFlashRequests(debugRegion, clientCompositionLayers);
  
@@ -82,10 +82,10 @@ index d43679d..fae2f01 100644
      // Check if the client composition requests were rendered into the provided graphic buffer. If
      // so, we can reuse the buffer and avoid client composition.
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index acc36f9..7a3d4bc 100644
+index afd3d90..d3d1238 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -3454,6 +3454,10 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3770,6 +3770,10 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
      // output remains active during bring-up so Android keeps its ordinary
      // scheduling and release-fence path while this split is validated.
      if (base::GetBoolProperty("ro.vendor.droidloom.surfaceflinger_tasks", false)) {
@@ -96,7 +96,7 @@ index acc36f9..7a3d4bc 100644
          struct DirectTaskFrame {
              std::vector<std::pair<Layer*, sp<LayerFE>>> layers;
              Rect sourceCrop;
-@@ -3653,12 +3657,34 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
+@@ -3985,12 +3989,34 @@ CompositeResultsPerDisplay SurfaceFlinger::composite(
              compositionEngine->present(taskRefresh);
              const sp<Fence>& renderFence =
                      output->getRenderSurface()->getClientTargetAcquireFence();

@@ -1,7 +1,7 @@
 From: Droidloom <droidloom@localhost>
 Subject: [PATCH] wm: expose the host's system bars and keyboard in Droidloom app windows
 
-Baseline: frameworks/base 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d.
+Baseline: frameworks/base 008444ab4b0b846a884dcbe6de97d8d5cd4e7451.
 
 Freeform policy strips system bar sources and Android apps cannot otherwise
 observe the host bars. Add per-app sources after policy and to WindowMetrics,
@@ -15,7 +15,7 @@ cells.
 
 diff --git a/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java b/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java
 new file mode 100644
-index 000000000..8be520b6f
+index 0000000..8be520b
 --- /dev/null
 +++ b/services/core/java/com/android/server/wm/DroidloomSystemBarInsets.java
 @@ -0,0 +1,88 @@
@@ -108,18 +108,18 @@ index 000000000..8be520b6f
 +    }
 +}
 diff --git a/services/core/java/com/android/server/wm/InsetsPolicy.java b/services/core/java/com/android/server/wm/InsetsPolicy.java
-index 9d2e6435f..2f07b72c3 100644
+index 26ccb2b..32201df 100644
 --- a/services/core/java/com/android/server/wm/InsetsPolicy.java
 +++ b/services/core/java/com/android/server/wm/InsetsPolicy.java
-@@ -44,6 +44,7 @@ import android.content.ComponentName;
+@@ -45,6 +45,7 @@ import android.content.ComponentName;
  import android.content.res.Resources;
  import android.os.Handler;
  import android.os.IBinder;
 +import android.os.SystemProperties;
+ import android.tracing.changelogging.TrackedField;
  import android.util.SparseArray;
- import android.view.DisplayCutout;
  import android.util.proto.ProtoOutputStream;
-@@ -76,6 +77,12 @@ import java.util.List;
+@@ -78,6 +79,12 @@ import java.util.List;
   */
  class InsetsPolicy {
  
@@ -132,7 +132,7 @@ index 9d2e6435f..2f07b72c3 100644
      public static final int CONTROLLABLE_TYPES = WindowInsets.Type.statusBars()
              | WindowInsets.Type.navigationBars()
              | WindowInsets.Type.ime();
-@@ -352,7 +359,26 @@ class InsetsPolicy {
+@@ -375,7 +382,26 @@ class InsetsPolicy {
          }
          state = adjustVisibilityForIme(target, state, state == originalState);
          state = mPolicy.replaceInsetsSourcesIfNeeded(state, state == originalState);
@@ -160,7 +160,7 @@ index 9d2e6435f..2f07b72c3 100644
      }
  
      @NonNull
-@@ -377,6 +403,10 @@ class InsetsPolicy {
+@@ -400,6 +426,10 @@ class InsetsPolicy {
              }
          }
          adjustInsetsForRoundedCorners(token, outInsetsState, false /* copyState */);
@@ -173,7 +173,7 @@ index 9d2e6435f..2f07b72c3 100644
          }
 diff --git a/services/tests/wmtests/src/com/android/server/wm/DroidloomSystemBarInsetsTest.java b/services/tests/wmtests/src/com/android/server/wm/DroidloomSystemBarInsetsTest.java
 new file mode 100644
-index 000000000..1c06e3166
+index 0000000..1c06e31
 --- /dev/null
 +++ b/services/tests/wmtests/src/com/android/server/wm/DroidloomSystemBarInsetsTest.java
 @@ -0,0 +1,221 @@

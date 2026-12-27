@@ -1,0 +1,29 @@
+Subject: [PATCH] monet: build without the strict dependency checker
+
+The checker is a javac and kotlinc plugin that only reports how a module lists
+its dependencies. The sparse tree leaves it out.
+
+diff --git a/monet/Android.bp b/monet/Android.bp
+index 84b29a2..b375e50 100644
+--- a/monet/Android.bp
++++ b/monet/Android.bp
+@@ -20,7 +20,6 @@ package {
+ 
+ java_library {
+     name: "monet",
+-    strict_deps: "error",
+     platform_apis: true,
+     static_libs: [
+         "libmonet",
+diff --git a/monet/generator/Android.bp b/monet/generator/Android.bp
+index e545f01..9ceb59a 100644
+--- a/monet/generator/Android.bp
++++ b/monet/generator/Android.bp
+@@ -21,7 +21,6 @@ package {
+ 
+ java_library_host {
+     name: "monet_dynamiccolors_generator_lib",
+-    strict_deps: "error",
+     srcs: ["src/main/**/*.kt"],
+     static_libs: [
+         "libmonet",

@@ -14,7 +14,7 @@ with the reason it began. A scene composes while it moves only after it
 was composed, not before it was first shown.
 
 diff --git a/libs/renderengine/Android.bp b/libs/renderengine/Android.bp
-index ba03b58..e1deea2 100644
+index eb6645f..a95339a 100644
 --- a/libs/renderengine/Android.bp
 +++ b/libs/renderengine/Android.bp
 @@ -66,6 +66,7 @@ filegroup {
@@ -27,10 +27,10 @@ index ba03b58..e1deea2 100644
      ],
 diff --git a/libs/renderengine/DroidloomOnDemandRenderEngine.cpp b/libs/renderengine/DroidloomOnDemandRenderEngine.cpp
 new file mode 100644
-index 0000000..833eb6b
+index 0000000..c351ee0
 --- /dev/null
 +++ b/libs/renderengine/DroidloomOnDemandRenderEngine.cpp
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,271 @@
 +/*
 + * Copyright 2026 Droidloom contributors
 + * SPDX-License-Identifier: Apache-2.0
@@ -100,6 +100,14 @@ index 0000000..833eb6b
 +
 +    // Protected content is not supported in the cell.
 +    bool supportsProtectedContent() const override { return false; }
++    bool supportsProtectedContextRecovery() const override { return false; }
++    bool isProtectedContextInTeardown() const override { return false; }
++
++    std::future<void> drainOOPRBuffers(const std::vector<OoprLayer>& layers) override {
++        std::lock_guard lock(mMutex);
++        return mEngine ? mEngine->drainOOPRBuffers(layers)
++                       : RenderEngine::drainOOPRBuffers(layers);
++    }
 +
 +    void onActiveDisplaySizeChanged(ui::Size size) override {
 +        std::lock_guard lock(mMutex);
@@ -110,20 +118,22 @@ index 0000000..833eb6b
 +    ftl::Future<FenceResult> drawLayers(const DisplaySettings& display,
 +                                        const std::vector<LayerSettings>& layers,
 +                                        const std::shared_ptr<ExternalTexture>& buffer,
-+                                        base::unique_fd&& bufferFence) override {
++                                        base::unique_fd&& bufferFence,
++                                        const ftl::Flags<DrawingOptions> options) override {
 +        std::lock_guard lock(mMutex);
 +        RenderEngine& engine = startLocked(display.namePlusId.c_str());
-+        return engine.drawLayers(display, layers, buffer, std::move(bufferFence));
++        return engine.drawLayers(display, layers, buffer, std::move(bufferFence), options);
 +    }
 +
 +    ftl::Future<FenceResult> tonemapAndDrawGainmap(
 +            const std::shared_ptr<ExternalTexture>& hdr, base::borrowed_fd&& hdrFence,
 +            float hdrSdrRatio, ui::Dataspace dataspace, const std::shared_ptr<ExternalTexture>& sdr,
-+            const std::shared_ptr<ExternalTexture>& gainmap) override {
++            const std::shared_ptr<ExternalTexture>& gainmap,
++            const ftl::Flags<DrawingOptions> options) override {
 +        std::lock_guard lock(mMutex);
 +        RenderEngine& engine = startLocked("a gainmap");
 +        return engine.tonemapAndDrawGainmap(hdr, std::move(hdrFence), hdrSdrRatio, dataspace, sdr,
-+                                            gainmap);
++                                            gainmap, options);
 +    }
 +
 +    void cleanupPostRender() override {
@@ -201,15 +211,16 @@ index 0000000..833eb6b
 +    // drawLayers and tonemapAndDrawGainmap go to the real engine whole.
 +    void drawLayersInternal(const std::shared_ptr<std::promise<FenceResult>>&& resultPromise,
 +                            const DisplaySettings&, const std::vector<LayerSettings>&,
-+                            const std::shared_ptr<ExternalTexture>&, base::unique_fd&&) override {
++                            const std::shared_ptr<ExternalTexture>&, base::unique_fd&&,
++                            const ftl::Flags<DrawingOptions>) override {
 +        resultPromise->set_value(base::unexpected(INVALID_OPERATION));
 +    }
 +
 +    void tonemapAndDrawGainmapInternal(
 +            const std::shared_ptr<std::promise<FenceResult>>&& resultPromise,
 +            const std::shared_ptr<ExternalTexture>&, base::borrowed_fd&&, float, ui::Dataspace,
-+            const std::shared_ptr<ExternalTexture>&,
-+            const std::shared_ptr<ExternalTexture>&) override {
++            const std::shared_ptr<ExternalTexture>&, const std::shared_ptr<ExternalTexture>&,
++            const ftl::Flags<DrawingOptions>) override {
 +        resultPromise->set_value(base::unexpected(INVALID_OPERATION));
 +    }
 +
@@ -292,10 +303,10 @@ index 0000000..833eb6b
 +
 +} // namespace android::renderengine
 diff --git a/libs/renderengine/include/renderengine/RenderEngine.h b/libs/renderengine/include/renderengine/RenderEngine.h
-index 3dd2faa..833396f 100644
+index 325bf1e..c2146ba 100644
 --- a/libs/renderengine/include/renderengine/RenderEngine.h
 +++ b/libs/renderengine/include/renderengine/RenderEngine.h
-@@ -30,6 +30,7 @@
+@@ -32,6 +32,7 @@
  #include <ui/GraphicTypes.h>
  #include <ui/Transform.h>
  
@@ -303,7 +314,7 @@ index 3dd2faa..833396f 100644
  #include <future>
  #include <memory>
  
-@@ -103,6 +104,8 @@ namespace threaded {
+@@ -113,6 +114,8 @@ namespace threaded {
  class RenderEngineThreaded;
  }
  
@@ -312,8 +323,8 @@ index 3dd2faa..833396f 100644
  namespace impl {
  class RenderEngine;
  class ExternalTexture;
-@@ -174,6 +177,11 @@ public:
- 
+@@ -197,6 +200,11 @@ public:
+     // deferred to a background thread (e.g. GL + threaded).
      static std::unique_ptr<RenderEngine> create(const RenderEngineCreationArgs& args);
  
 +    // Droidloom: a RenderEngine that starts its GPU context for the first
@@ -321,10 +332,10 @@ index 3dd2faa..833396f 100644
 +    static std::unique_ptr<RenderEngine> createOnDemand(const RenderEngineCreationArgs& args,
 +                                                        std::chrono::nanoseconds idle);
 +
-     // Check if the device supports the given GraphicsApi.
-     //
-     // If called for GraphicsApi::VK then underlying (unprotected) VK resources will be preserved
-@@ -332,6 +340,7 @@ protected:
+     virtual ~RenderEngine() = 0;
+ 
+     // ----- BEGIN DEPRECATED INTERFACE -----
+@@ -350,6 +358,7 @@ protected:
  
      friend class impl::ExternalTexture;
      friend class threaded::RenderEngineThreaded;
@@ -403,18 +414,18 @@ index e7d3e1e..9df5109 100644
      std::vector<uint64_t> mScene;
      // Shape of the last scene the host could not place, composed until it changes.
 diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
-index d12dc33..52b3d5f 100644
+index 8c6ed18..36086e6 100644
 --- a/services/surfaceflinger/SurfaceFlinger.cpp
 +++ b/services/surfaceflinger/SurfaceFlinger.cpp
-@@ -977,7 +977,10 @@ void SurfaceFlinger::init() FTL_FAKE_GUARD(kMainThreadContext) {
-                                            ? renderengine::RenderEngine::ContextPriority::Realtime
-                                            : renderengine::RenderEngine::ContextPriority::Medium);
-     chooseRenderEngineType(builder);
--    mRenderEngine = renderengine::RenderEngine::create(builder.build());
-+    // Droidloom: the host shows frames itself, and SF draws only what cannot
-+    // go direct and captures; its GPU context runs only while it does.
-+    mRenderEngine = renderengine::RenderEngine::createOnDemand(builder.build(),
-+                                                               std::chrono::seconds(10));
+@@ -1080,7 +1080,10 @@ void SurfaceFlinger::init() FTL_FAKE_GUARD(kMainThreadContext) {
+         const auto creationArgs = builder.build();
+         mGraphiteEnabled =
+                 creationArgs.skiaBackend == renderengine::RenderEngine::SkiaBackend::Graphite;
+-        mRenderEngine = renderengine::RenderEngine::create(creationArgs);
++        // Droidloom: the host shows frames itself, and SF draws only what cannot
++        // go direct and captures; its GPU context runs only while it does.
++        mRenderEngine = renderengine::RenderEngine::createOnDemand(creationArgs,
++                                                                   std::chrono::seconds(10));
+     }
      mCompositionEngine->setRenderEngine(mRenderEngine.get());
      mOffloadedCompositionEngine->setRenderEngine(mRenderEngine.get());
-     mMaxRenderTargetSize =
