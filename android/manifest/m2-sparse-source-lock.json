@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "selected_at": "2026-12-27",
-  "status": "seed_not_yet_build_proven",
+  "status": "build_proven",
   "remote_base": "https://android.googlesource.com/",
   "superproject": {
     "name": "platform/superproject",
