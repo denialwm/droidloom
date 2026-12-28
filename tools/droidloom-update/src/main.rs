@@ -367,9 +367,7 @@ fn execute(args: Args) -> Result<()> {
                 },
             ),
         )?;
-        if product == "droidloom_arm64" {
-            assemble::mesa_tools(&work, jobs, true)?;
-        }
+        assemble::mesa_tools(&work, jobs, product == "droidloom_arm64")?;
         return android::build(&repo, &source, &out, &work, &work, product, jobs);
     }
     if matches!(args.command, Some(Action::FrameworkBuild { .. })) {

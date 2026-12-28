@@ -54,7 +54,7 @@
       "name": "platform/frameworks/wilhelm",
       "commit": "70738feb68fd7e9b2f75ddc99dc4371cd823d919",
       "purpose": "OpenSL ES and OpenMAX AL public headers for the NativeBridge audio proxies",
-      "sparse_paths": ["include"]
+      "sparse_paths": ["include", "src"]
     },
     {
       "path": "frameworks/libs/native_bridge_support",
