@@ -90,6 +90,10 @@ fn find_build_id(original: &str) -> Option<&str> {
     })
 }
 
+fn is_eng_incremental(value: &str) -> bool {
+    value == "eng" || value.starts_with("eng.")
+}
+
 fn normalize_fingerprint(
     value: &str,
     identity: &Identity,
@@ -102,7 +106,7 @@ fn normalize_fingerprint(
     }
     let (_, version_part) = left.split_once(':')?;
     let cleaned_version = match version_part.split('/').collect::<Vec<_>>().as_slice() {
-        [release, build_id, incremental] if incremental.starts_with("eng.") => {
+        [release, build_id, incremental] if is_eng_incremental(incremental) => {
             let replacement = fallback_incremental.unwrap_or(build_id);
             format!("{release}/{build_id}/{replacement}")
         }
@@ -132,7 +136,7 @@ fn release_properties(original: &str, identity: &Identity) -> String {
                     match build_field(key)? {
                         "type" => "user".to_owned(),
                         "tags" => "release-keys".to_owned(),
-                        "version.incremental" if value.starts_with("eng.") => {
+                        "version.incremental" if is_eng_incremental(value) => {
                             fallback_incremental?.to_owned()
                         }
                         "fingerprint" => {
@@ -303,6 +307,31 @@ mod tests {
             "ro.build.display.id=droidloom_nx809j-user 17 CP2A.260605.016 release-keys\n"
         ));
         assert_eq!(release_properties(&result, &identity), result);
+    }
+
+    #[test]
+    fn normalizes_bare_eng_vendor_incremental_from_qpr2() {
+        let identity = test_identity();
+        let input = "\
+ro.vendor.build.id=CP4A.261205.010
+ro.vendor.build.version.incremental=eng
+ro.vendor.build.fingerprint=Droidloom/droidloom_x86_64/droidloom_x86_64:17/CP4A.261205.010/eng:userdebug/test-keys
+ro.vendor_dlkm.build.version.incremental=eng
+ro.vendor_dlkm.build.fingerprint=Droidloom/droidloom_x86_64/droidloom_x86_64:17/CP4A.261205.010/eng:userdebug/test-keys
+ro.build.version.incremental=english
+";
+        let result = release_properties(input, &identity);
+        assert!(result.contains("ro.vendor.build.version.incremental=CP4A.261205.010\n"));
+        assert!(result.contains(
+            "ro.vendor.build.fingerprint=Nubia/droidloom_nx809j/nx809j:17/CP4A.261205.010/CP4A.261205.010:user/release-keys\n"
+        ));
+        assert!(result.contains("ro.vendor_dlkm.build.version.incremental=CP4A.261205.010\n"));
+        assert!(result.contains(
+            "ro.vendor_dlkm.build.fingerprint=Nubia/droidloom_nx809j/nx809j:17/CP4A.261205.010/CP4A.261205.010:user/release-keys\n"
+        ));
+        assert!(result.contains("ro.build.version.incremental=english\n"));
+        assert!(!result.contains("/eng:"));
+        assert!(!result.contains("=eng\n"));
     }
 
     #[test]
