@@ -83,6 +83,9 @@ public final class DroidloomFrameworkControl {
         // yet they take Android's focus. Without them Android kills an app that stops
         // responding, as it does wherever it cannot show the dialog.
         Settings.Global.putInt(context.getContentResolver(), "hide_error_dialogs", 1);
+        // The host charges the device and says so. Android's chime for it would come
+        // from the media volume, which the person may have for music.
+        Settings.Secure.putIntForUser(context.getContentResolver(), Settings.Secure.CHARGING_SOUNDS_ENABLED, 0, 0);
         new LockPatternUtils(context).setLockScreenDisabled(true, 0);
         Settings.System.putIntForUser(context.getContentResolver(), "screen_off_timeout", Integer.MAX_VALUE, 0);
         // Every rate up to the host's; none forced, so a game's 60 fps vote switches the display.
