@@ -225,8 +225,10 @@ needed with `droidloom-gapps`.
 
 `droidloom-base` comes with them as a dependency.
 
-When the Play Store says the device is not certified, register this Android
-with Google:
+When the Play Store says the device is not certified, open Droidloom's window
+(`droidloom-gui`) and use **Google Play certification** (which reads the ID
+automatically, copies it to the clipboard, opens Google's registration page,
+and offers **Clear Play & restart**), or run from a terminal:
 
 ```console
 droidloomctl google-id

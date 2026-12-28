@@ -9,8 +9,10 @@ look, for the desktop and the phones:
   Start, Stop and Restart;
 - Droidloom's settings: the size Android apps draw at, the OpenGL driver
   games start with, the renderer apps draw with (Automatic, OpenGL or
-  Vulkan), and, where braun does not serve the cameras, **Webcams**: whether
-  Android apps may use this computer's webcams, off until turned on;
+  Vulkan), **Webcams** where braun does not serve the cameras (off until turned
+  on), and **Google Play certification** when `droidloom-gapps` is active (reads
+  the registration ID automatically, copies it and opens Google's registration
+  page, and offers a one-click clear-Play-and-restart action);
 - Android's apps, each with Open;
 - a page per app, with Open, its storage and actions, and two switches:
   **Run in the background** (Android's own "Allow background usage") and

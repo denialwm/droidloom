@@ -10,7 +10,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use denial_look::mobile::{CONTENT_EDGE, GROUP_HEIGHT, ISLAND_GAP, content_bottom, content_top};
 use denial_look::motion::DIM_ALPHA;
@@ -20,19 +20,22 @@ use denial_look_gpui::{
     island_list, keep_count, list_state, modal_island, modal_layer, solid,
 };
 use gpui::{
-    AnyElement, App, AsyncApp, Context, Div, FocusHandle, Focusable, Font, FontWeight, ListState,
-    ObjectFit, SharedString, Stateful, Subscription, Task, WeakEntity, Window, actions, div, img,
-    prelude::*, px, relative,
+    AnyElement, App, AsyncApp, ClipboardItem, Context, Div, FocusHandle, Focusable, Font,
+    FontWeight, ListState, ObjectFit, SharedString, Stateful, Subscription, Task, WeakEntity,
+    Window, actions, div, img, prelude::*, px, relative,
 };
 
 use crate::droidloom::{
-    self, Action, Details, Figures, GamesDriver, Renderer, RendererState, State,
+    self, Action, Details, Figures, GamesDriver, GoogleRegistration, Renderer, RendererState, State,
 };
 
 actions!(droidloom_gui, [Back]);
 
 /// How often the window asks whether Android runs, while it shows.
 const POLL: Duration = Duration::from_secs(2);
+/// How often the window re-checks for a Google registration ID while waiting
+/// for Play services' first check-in.
+const GOOGLE_ID_RETRY: Duration = Duration::from_secs(10);
 /// An app's icon in the list, and on its page.
 const ROW_ICON: f32 = 40.0;
 const PAGE_ICON: f32 = 56.0;
@@ -119,6 +122,16 @@ pub struct Droidloom {
     /// Whether Android apps may use the webcams; `None` until read, and
     /// where braun serves the cameras.
     webcams: Option<bool>,
+    /// Google Play uncertified-device registration state when Google apps run.
+    google_id: GoogleRegistration,
+    /// When the window last asked droidloomd for the Google registration ID.
+    google_checked_at: Option<Instant>,
+    /// Feedback shown inside the Google Play certification row.
+    google_note: Option<SharedString>,
+    /// Checking the Google ID or clearing Play storage and restarting.
+    google_busy: bool,
+    /// Whether the Clear Play & restart confirmation dialog is open.
+    confirm_clear_play: bool,
     /// The last thing that went wrong, until the next change.
     note: Option<SharedString>,
     apps: Apps,
@@ -148,6 +161,9 @@ impl Droidloom {
                 cx.observe_window_visibility(window, |this, visibility, _, _| {
                     this.visible = visibility.is_visible();
                     if this.visible {
+                        if this.google_id == GoogleRegistration::Waiting {
+                            this.google_checked_at = None;
+                        }
                         let _ = this.poke.try_send(());
                     }
                 }),
@@ -172,6 +188,11 @@ impl Droidloom {
             choosing: false,
             density: DENSITY,
             webcams: None,
+            google_id: GoogleRegistration::NotApplicable,
+            google_checked_at: None,
+            google_note: None,
+            google_busy: false,
+            confirm_clear_play: false,
             note: None,
             apps: Apps::None,
             list: list_state(HOME_ISLANDS + 1),
@@ -257,6 +278,15 @@ impl Droidloom {
             cx.notify();
         }
         if state == self.state {
+            if matches!(self.state, State::Ready(_))
+                && self.google_id == GoogleRegistration::Waiting
+                && !self.google_busy
+                && self
+                    .google_checked_at
+                    .is_none_or(|checked| checked.elapsed() >= GOOGLE_ID_RETRY)
+            {
+                self.read_google_id(cx);
+            }
             return;
         }
         let was_ready = matches!(self.state, State::Ready(_));
@@ -264,13 +294,19 @@ impl Droidloom {
         (self.headline, self.detail) = describe(&state);
         self.state = state;
         if ready && !was_ready {
+            self.google_note = None;
             self.read_apps(cx);
             self.read_driver(cx);
             self.read_renderer(cx);
+            self.read_google_id(cx);
         } else if !ready {
             self.apps = Apps::None;
             self.driver = None;
             self.renderer = None;
+            self.google_id = GoogleRegistration::NotApplicable;
+            self.google_checked_at = None;
+            self.google_busy = false;
+            self.confirm_clear_play = false;
             if let Screen::App(page) = &mut self.screen {
                 page.details = None;
                 page.confirm = None;
@@ -343,6 +379,72 @@ impl Droidloom {
                     view.renderer = renderer.ok();
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn read_google_id(&mut self, cx: &mut Context<Self>) {
+        if self.google_busy {
+            return;
+        }
+        self.google_busy = true;
+        self.google_checked_at = Some(Instant::now());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let registration = cx.background_spawn(async { droidloom::google_id() }).await;
+            let _ = this.update(cx, |view, cx| {
+                view.google_busy = false;
+                if matches!(view.state, State::Ready(_)) {
+                    view.google_id = registration;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn copy_google_id_and_open(&mut self, id: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(id));
+        cx.open_url(droidloom::GOOGLE_UNCERTIFIED_URL);
+        self.note = None;
+        self.google_note = Some(
+            "ID copied. Paste it on Google's page, wait a few minutes, then tap Clear Play & restart."
+                .into(),
+        );
+        cx.notify();
+    }
+
+    fn clear_play_and_restart(&mut self, cx: &mut Context<Self>) {
+        self.confirm_clear_play = false;
+        if self.google_busy || self.busy.is_some() {
+            cx.notify();
+            return;
+        }
+        self.google_busy = true;
+        self.busy = Some("Restarting…");
+        self.note = None;
+        self.google_note = Some("Clearing Play Store and Play services…".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_spawn(async { droidloom::clear_google_play_and_restart() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.google_busy = false;
+                view.busy = None;
+                match done {
+                    Ok(()) => {
+                        view.google_note =
+                            Some("Play storage cleared. Android is restarting.".into());
+                    }
+                    Err(why) => {
+                        view.google_note = None;
+                        view.note = Some(why.into());
+                    }
+                }
+                let _ = view.poke.try_send(());
+                cx.notify();
             });
         })
         .detach();
@@ -616,6 +718,10 @@ impl Droidloom {
                 self.note = None;
                 cx.notify();
             }
+            Screen::Home if self.confirm_clear_play => {
+                self.confirm_clear_play = false;
+                cx.notify();
+            }
             Screen::Home => window.remove_window(),
         }
     }
@@ -855,6 +961,80 @@ impl Droidloom {
             })
     }
 
+    /// Guided Google Play uncertified-device registration when Google apps run.
+    fn google_registration_row(&self, cx: &mut Context<Self>) -> Div {
+        let idle = !self.google_busy && self.busy.is_none();
+        let (detail, controls) = match &self.google_id {
+            GoogleRegistration::Ready(id) => {
+                let id_for_copy = id.clone();
+                let mut copy_open =
+                    self.button("google-copy-open", "Copy ID & open Google", true, idle);
+                if idle {
+                    copy_open = copy_open.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.copy_google_id_and_open(id_for_copy.clone(), cx);
+                    }));
+                }
+                let mut clear_restart =
+                    self.button("google-clear-restart", "Clear Play & restart", false, idle);
+                if idle {
+                    clear_restart = clear_restart.on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.confirm_clear_play = true;
+                        cx.notify();
+                    }));
+                }
+                (
+                    "If Play Store says this device is not certified, copy this Android's ID and register it on Google's page once, then clear Play storage and restart.",
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(copy_open.flex_1())
+                        .child(clear_restart.flex_1()),
+                )
+            }
+            GoogleRegistration::Waiting => {
+                let mut check = self.button(
+                    "google-check-again",
+                    if self.google_busy {
+                        "Checking…"
+                    } else {
+                        "Check again"
+                    },
+                    false,
+                    !self.google_busy,
+                );
+                if !self.google_busy {
+                    check = check.on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.read_google_id(cx);
+                    }));
+                }
+                (
+                    "Google has not assigned an ID yet. Open Play Store with a working internet connection and wait a moment.",
+                    div().flex().child(check),
+                )
+            }
+            GoogleRegistration::NotApplicable => ("", div()),
+        };
+        div()
+            .px(px(16.))
+            .py(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child("Google Play certification")
+                    .child(self.secondary(detail)),
+            )
+            .child(controls)
+            .children(self.google_note.clone().map(|note| self.secondary(note)))
+    }
+
     /// Droidloom's own settings: how big apps draw, how they draw, the
     /// games driver, and the webcams where braun does not serve the cameras.
     fn settings_island(&self, cx: &mut Context<Self>) -> Div {
@@ -945,6 +1125,14 @@ impl Droidloom {
                     .child(self.separator())
                     .child(self.webcams_row(on, cx))
             })
+            .when(
+                ready && !matches!(self.google_id, GoogleRegistration::NotApplicable),
+                |island| {
+                    island
+                        .child(self.separator())
+                        .child(self.google_registration_row(cx))
+                },
+            )
     }
 
     /// One island that says something about the apps.
@@ -1443,6 +1631,67 @@ impl Droidloom {
             .into_any_element()
     }
 
+    /// Confirmation before clearing Play Store and Play services storage.
+    fn clear_play_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = div()
+            .flex()
+            .gap(px(8.))
+            .child(
+                self.button("clear-play-cancel", "Cancel", false, true)
+                    .flex_1()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.confirm_clear_play = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                self.button("clear-play-confirm", "Clear & restart", true, true)
+                    .flex_1()
+                    .bg(solid(self.look.palette.error))
+                    .text_color(solid(0xffffff))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.clear_play_and_restart(cx);
+                    })),
+            );
+        modal_layer(DIM_ALPHA)
+            .id("clear-play-dim")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.confirm_clear_play = false;
+                cx.notify();
+            }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(CONTENT_EDGE))
+            .child(
+                modal_island(&self.look)
+                    .id("clear-play-dialog")
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .w_full()
+                    .max_w(px(420.))
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(19.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(relative(1.25))
+                            .child("Clear Play Store and Play services?"),
+                    )
+                    .child(self.secondary(
+                        "Clears only Google Play Store and Google Play services storage so they \
+                         pick up your Google registration, then restarts Android. Your other apps \
+                         and data stay.",
+                    ))
+                    .child(buttons),
+            )
+            .into_any_element()
+    }
+
     fn top_group(&self, cx: &mut Context<Self>) -> Div {
         let title = match &self.screen {
             Screen::Home => SharedString::from("Droidloom"),
@@ -1609,7 +1858,11 @@ fn waiting(details: &Option<Result<Details, SharedString>>) -> SharedString {
 impl Render for Droidloom {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (content, dialog) = match &self.screen {
-            Screen::Home => (self.home(cx), None),
+            Screen::Home => (
+                self.home(cx),
+                self.confirm_clear_play
+                    .then(|| self.clear_play_dialog(cx)),
+            ),
             Screen::App(page) => (
                 self.page(page, cx),
                 page.confirm.map(|action| self.dialog(page, action, cx)),
