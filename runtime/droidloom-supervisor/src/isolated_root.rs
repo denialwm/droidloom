@@ -58,14 +58,14 @@ pub(crate) fn mount_points() -> impl Iterator<Item = &'static Path> {
 const BPF_DELEGATION: [(&CStr, &CStr); 5] = [
     (c"delegate_cmds", c"map_create:prog_load:btf_load"),
     (c"delegate_maps", c"0xb000a46"),
-    (c"delegate_progs", c"0x8204031a"),
+    (c"delegate_progs", c"0x8204231a"),
     (
         c"delegate_attachs",
         c"cgroup_inet_ingress:cgroup_inet_egress:cgroup_inet_sock_create:cgroup_inet_sock_release:cgroup_inet4_bind:cgroup_inet6_bind:cgroup_inet4_connect:cgroup_inet6_connect",
     ),
     (
         c"delegate_attachs",
-        c"cgroup_udp4_recvmsg:cgroup_udp6_recvmsg:cgroup_udp4_sendmsg:cgroup_udp6_sendmsg:cgroup_getsockopt:cgroup_setsockopt",
+        c"cgroup_udp4_recvmsg:cgroup_udp6_recvmsg:cgroup_udp4_sendmsg:cgroup_udp6_sendmsg:cgroup_getsockopt:cgroup_setsockopt:cgroup_sock_ops",
     ),
 ];
 
