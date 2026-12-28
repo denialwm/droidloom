@@ -14,7 +14,9 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const STATE: &str = ".droidloom-gapps.json";
+/// Marker file below Android's `/data` recording the Google apps that
+/// initialized the storage.
+pub const STATE: &str = ".droidloom-gapps.json";
 /// The images the last successful verification covered. Hashing them takes
 /// seconds on every start, and Android cannot boot before they are checked.
 const VERIFIED: &str = "/var/cache/droidloom/gapps-verified.json";

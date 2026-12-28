@@ -242,19 +242,66 @@ fn environment(graphics: &Graphics) -> String {
 fn fresh_storage(data: &Path) -> bool {
     fs::read_dir(data.join("data")).map_or(true, |mut entries| entries.next().is_none())
 }
-/// Google apps start with Android's storage and can neither join nor leave it
-/// later, so on storage where Android never started the add-on's presence
-/// decides; on any other storage this is `None` and the choice stays.
-fn wanted_gapps(addon: &Path, data: &Path) -> Option<bool> {
-    fresh_storage(data).then(|| addon.is_dir())
+/// Whether Android already started on `data` with Google apps.
+fn storage_has_gapps(data: &Path) -> bool {
+    let android_data = data.join("data");
+    fs::symlink_metadata(&android_data).is_ok_and(|meta| meta.is_dir())
+        && fs::symlink_metadata(android_data.join(droidloom_supervisor::gapps::STATE))
+            .is_ok_and(|meta| meta.is_file())
 }
-/// Setup has work to do before a start: storage is missing, or fresh storage
-/// would start with a different choice of Google apps than the spec holds.
+/// Whether `spec` selects a Google apps add-on directory.
+fn has_gapps_dir(spec: &Value) -> bool {
+    spec.get("gapps_dir").and_then(Value::as_str).is_some()
+}
+/// Google apps start with Android's storage and can neither join nor leave it
+/// later: on storage where Android never started the add-on's presence
+/// decides; on storage initialized with Google apps they stay selected; on any
+/// other storage this is `None` and the choice stays.
+fn wanted_gapps(addon: &Path, data: &Path) -> Option<bool> {
+    if fresh_storage(data) {
+        Some(addon.is_dir())
+    } else if storage_has_gapps(data) {
+        Some(true)
+    } else {
+        None
+    }
+}
+/// Update `spec`'s Google apps selection for `data` and return any mismatch
+/// notice for the caller to print.
+fn apply_gapps(spec: &mut Value, addon: &Path, data: &Path) -> Option<String> {
+    let installed = addon.is_dir();
+    match wanted_gapps(addon, data) {
+        Some(true) => {
+            if !has_gapps_dir(spec) {
+                spec["gapps_dir"] = json!(GAPPS);
+            }
+        }
+        Some(false) => {
+            if let Some(spec) = spec.as_object_mut() {
+                spec.remove("gapps_dir");
+            }
+        }
+        None => {}
+    }
+    match (has_gapps_dir(spec), installed) {
+        (false, true) => Some(format!(
+            "Google apps are installed but not active: Android already started on {} without them, and they need new storage. To start over with them: droidloomctl reset-data (the current storage is kept beside it)",
+            data.display()
+        )),
+        (true, false) => Some(format!(
+            "Google apps are not installed, but Android started on {} with them and cannot start without them. Install droidloom-gapps again, or start over without them: droidloomctl reset-data (the current storage is kept beside it)",
+            data.display()
+        )),
+        _ => None,
+    }
+}
+/// Setup has work to do before a start: storage is missing, or the storage
+/// wants a different choice of Google apps than the spec holds.
 fn storage_needs_setup(spec: &Value, addon: &Path, data: &Path) -> bool {
     droidloom_supervisor::host_storage::DIRECTORIES
         .iter()
         .any(|name| !data.join(name).is_dir())
-        || wanted_gapps(addon, data).is_some_and(|wanted| wanted != spec.get("gapps_dir").is_some())
+        || wanted_gapps(addon, data).is_some_and(|wanted| wanted != has_gapps_dir(spec))
 }
 fn configuration(
     mut recipe: Value,
@@ -475,23 +522,8 @@ fn setup(
         &graphics,
     )?;
     let data = PathBuf::from(spec["data_dir"].as_str().unwrap());
-    let installed = Path::new(GAPPS).is_dir();
-    match (wanted_gapps(Path::new(GAPPS), &data), spec.get("gapps_dir").is_some()) {
-        (Some(true), _) => spec["gapps_dir"] = json!(GAPPS),
-        (Some(false), _) => {
-            if let Some(spec) = spec.as_object_mut() {
-                spec.remove("gapps_dir");
-            }
-        }
-        (None, false) if installed => println!(
-            "Google apps are installed but not active: Android already started on {} without them, and they need new storage. To start over with them: droidloomctl reset-data (the current storage is kept beside it)",
-            data.display()
-        ),
-        (None, true) if !installed => println!(
-            "Google apps are not installed, but Android started on {} with them and cannot start without them. Install droidloom-gapps again, or start over without them: droidloomctl reset-data (the current storage is kept beside it)",
-            data.display()
-        ),
-        (None, _) => {}
+    if let Some(notice) = apply_gapps(&mut spec, Path::new(GAPPS), &data) {
+        println!("{notice}");
     }
     let data = data.as_path();
     root_directory(data, 0o700)?;
@@ -834,7 +866,7 @@ mod tests {
         assert!(configuration(recipe(), Some(&previous), 1000, &GpuChoice::Auto, &drm(128)).is_err());
     }
     #[test]
-    fn gapps_follow_the_addon_on_fresh_storage_only() {
+    fn gapps_follow_addon_on_fresh_storage_and_marker_on_migrated_storage() {
         let root = tempfile::tempdir().unwrap();
         let (addon, data) = (root.path().join("gapps"), root.path().join("storage"));
         assert_eq!(wanted_gapps(&addon, &data), Some(false));
@@ -842,8 +874,29 @@ mod tests {
         assert_eq!(wanted_gapps(&addon, &data), Some(true));
         fs::create_dir_all(data.join("data")).unwrap();
         assert_eq!(wanted_gapps(&addon, &data), Some(true));
+        // Non-GApps existing storage never enables GApps.
         fs::create_dir(data.join("data/system")).unwrap();
         assert_eq!(wanted_gapps(&addon, &data), None);
+        // Non-regular marker files are ignored.
+        let marker = data.join("data").join(droidloom_supervisor::gapps::STATE);
+        fs::create_dir(&marker).unwrap();
+        assert_eq!(wanted_gapps(&addon, &data), None);
+        fs::remove_dir(&marker).unwrap();
+        let target = root.path().join("target.json");
+        fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+        assert_eq!(wanted_gapps(&addon, &data), None);
+        fs::remove_file(&marker).unwrap();
+        // Regular marker file keeps GApps selected whether or not the add-on is present.
+        fs::write(&marker, "{}").unwrap();
+        assert_eq!(wanted_gapps(&addon, &data), Some(true));
+        fs::remove_dir(&addon).unwrap();
+        assert_eq!(wanted_gapps(&addon, &data), Some(true));
+        // A symlinked data/data directory is not trusted as GApps storage.
+        let linked = root.path().join("linked");
+        fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(data.join("data"), linked.join("data")).unwrap();
+        assert_eq!(wanted_gapps(&addon, &linked), None);
     }
     #[test]
     fn start_sets_up_missing_storage_and_a_changed_gapps_choice() {
@@ -861,11 +914,81 @@ mod tests {
         fs::create_dir(&addon).unwrap();
         assert!(storage_needs_setup(&without, &addon, &data));
         assert!(!storage_needs_setup(&with, &addon, &data));
-        // Once Android started, the choice stays.
+        // Once Android started without GApps, the choice stays.
         fs::create_dir(data.join("data/system")).unwrap();
         assert!(!storage_needs_setup(&without, &addon, &data));
         fs::remove_dir(&addon).unwrap();
         assert!(!storage_needs_setup(&with, &addon, &data));
+        // Migrated GApps storage catches a missing gapps_dir, with or without the add-on.
+        fs::write(data.join("data").join(droidloom_supervisor::gapps::STATE), "{}").unwrap();
+        assert!(storage_needs_setup(&without, &addon, &data));
+        assert!(!storage_needs_setup(&with, &addon, &data));
+        fs::create_dir(&addon).unwrap();
+        assert!(storage_needs_setup(&without, &addon, &data));
+        assert!(!storage_needs_setup(&with, &addon, &data));
+    }
+    #[test]
+    fn apply_gapps_handles_fresh_migrated_and_non_gapps_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let (addon, data) = (root.path().join("gapps"), root.path().join("storage"));
+        fs::create_dir_all(data.join("data")).unwrap();
+
+        // Fresh storage follows the add-on without warnings.
+        let mut spec = json!({});
+        assert_eq!(apply_gapps(&mut spec, &addon, &data), None);
+        assert!(spec.get("gapps_dir").is_none());
+
+        fs::create_dir(&addon).unwrap();
+        assert_eq!(apply_gapps(&mut spec, &addon, &data), None);
+        assert_eq!(spec["gapps_dir"], GAPPS);
+
+        fs::remove_dir(&addon).unwrap();
+        assert_eq!(apply_gapps(&mut spec, &addon, &data), None);
+        assert!(spec.get("gapps_dir").is_none());
+
+        // Non-GApps existing storage never enables GApps and warns when add-on is installed.
+        fs::create_dir(data.join("data/system")).unwrap();
+        assert_eq!(apply_gapps(&mut spec, &addon, &data), None);
+        assert!(spec.get("gapps_dir").is_none());
+
+        fs::create_dir(&addon).unwrap();
+        let notice = apply_gapps(&mut spec, &addon, &data).unwrap();
+        assert!(notice.contains("without them"));
+        assert!(notice.contains("droidloomctl reset-data"));
+        assert!(spec.get("gapps_dir").is_none());
+
+        // Existing spec with gapps_dir warns when add-on is removed.
+        let mut existing_with = json!({"gapps_dir": GAPPS});
+        fs::remove_dir(&addon).unwrap();
+        let notice = apply_gapps(&mut existing_with, &addon, &data).unwrap();
+        assert!(notice.contains("not installed"));
+        assert!(notice.contains("droidloom-gapps"));
+        assert!(notice.contains("droidloomctl reset-data"));
+        assert_eq!(existing_with["gapps_dir"], GAPPS);
+
+        // Migrated GApps storage with add-on installed enables gapps_dir cleanly.
+        fs::write(data.join("data").join(droidloom_supervisor::gapps::STATE), "{}").unwrap();
+        fs::create_dir(&addon).unwrap();
+        let mut migrated = json!({});
+        assert_eq!(apply_gapps(&mut migrated, &addon, &data), None);
+        assert_eq!(migrated["gapps_dir"], GAPPS);
+
+        let mut null_gapps = json!({"gapps_dir": null});
+        assert_eq!(apply_gapps(&mut null_gapps, &addon, &data), None);
+        assert_eq!(null_gapps["gapps_dir"], GAPPS);
+
+        // Migrated GApps storage without add-on keeps/sets gapps_dir and warns clearly.
+        fs::remove_dir(&addon).unwrap();
+        let mut migrated_no_addon = json!({});
+        let notice = apply_gapps(&mut migrated_no_addon, &addon, &data).unwrap();
+        assert!(notice.contains("not installed"));
+        assert!(notice.contains("droidloom-gapps"));
+        assert!(notice.contains("droidloomctl reset-data"));
+        assert_eq!(migrated_no_addon["gapps_dir"], GAPPS);
+
+        let notice = apply_gapps(&mut migrated, &addon, &data).unwrap();
+        assert!(notice.contains("not installed"));
+        assert_eq!(migrated["gapps_dir"], GAPPS);
     }
     #[test]
     fn gpu_choice_reaches_the_spec_and_the_server() {
