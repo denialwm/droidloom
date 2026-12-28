@@ -39,6 +39,7 @@ const ANDROID_SHARED_STORAGE_ROOT: &str = "data/media/0";
 const ANDROID_MEDIA_RW_ID: u32 = 1023;
 const MEDIA_PROVIDER_PACKAGE: &str = "com.android.providers.media.module";
 const DEVELOPMENT_SYSTEM_LOWER: &str = "system-lower";
+const GAPPS_OVERLAY_LOWER: &str = "gapps-lower";
 const BINDERFS_NAME_MAX: usize = 255;
 const BINDERFS_DEVICE_NAME_BYTES: usize = BINDERFS_NAME_MAX + 1;
 const ANDROID_DENIAL_SOCKET: &str = "dev/socket/droidloom/denial";
@@ -149,6 +150,15 @@ pub enum DevelopmentError {
 /// sparse/non-ext4 vendor images, unsupported base image formats, non-device
 /// render paths, and non-socket Denial endpoints.
 pub fn validate_development_inputs(spec: &CellSpec) -> Result<(), DevelopmentError> {
+    validate_inputs(spec).map(|_| ())
+}
+
+type ValidatedAddon = (
+    droidloom_contracts::gapps::Variant,
+    droidloom_contracts::gapps::ImageLayout,
+);
+
+fn validate_inputs(spec: &CellSpec) -> Result<Option<ValidatedAddon>, DevelopmentError> {
     spec.validate()?;
     let cpuinfo = fs::read_to_string("/proc/cpuinfo")
         .map_err(|source| io_error("read /proc/cpuinfo", source))?;
@@ -166,11 +176,20 @@ pub fn validate_development_inputs(spec: &CellSpec) -> Result<(), DevelopmentErr
         ));
     }
 
-    crate::gapps::validate(spec)
+    let addon = crate::gapps::validated_addon(spec)
         .map_err(|error| DevelopmentError::InvalidInput(error.to_string()))?;
-    for name in ["system", "system_ext", "product"] {
-        let image = crate::gapps::partition_image(spec, name);
+    for name in droidloom_contracts::gapps::BASE_ROLES {
+        let image = spec.image_dir.join("images").join(format!("{name}.img"));
         detect_read_only_filesystem(&image)?;
+    }
+    if let Some((variant, layout)) = addon {
+        for name in variant.addon_roles() {
+            let image = crate::gapps::partition_image(spec, name);
+            detect_read_only_filesystem(&image)?;
+        }
+        if layout == droidloom_contracts::gapps::ImageLayout::Overlay {
+            escape_overlay_lowerdir(&spec.runtime_dir)?;
+        }
     }
     if starts_with_magic(&spec.vendor_image, 0, &ANDROID_SPARSE_MAGIC)? {
         return Err(DevelopmentError::InvalidInput(format!(
@@ -215,7 +234,7 @@ pub fn validate_development_inputs(spec: &CellSpec) -> Result<(), DevelopmentErr
             spec.denial_socket.display()
         )));
     }
-    Ok(())
+    Ok(addon)
 }
 
 fn validate_android_init_override(path: &Path) -> Result<(), DevelopmentError> {
@@ -790,6 +809,23 @@ fn cleanup_runtime_directory(spec: &CellSpec) -> Result<(), DevelopmentError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(io_error("remove private Android sysctl directory", source)),
     }
+    let gapps_lower = spec.runtime_dir.join(GAPPS_OVERLAY_LOWER);
+    for role in droidloom_contracts::gapps::ADDON_ROLES {
+        for layer in ["base", "addon"] {
+            match fs::remove_dir(gapps_lower.join(format!("{role}-{layer}"))) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(io_error("remove GApps overlay lower directory", source));
+                }
+            }
+        }
+    }
+    match fs::remove_dir(&gapps_lower) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error("remove GApps overlay lower directory", source)),
+    }
     for (directory, context) in [
         ("root", "remove development runtime root"),
         (
@@ -821,12 +857,12 @@ fn cleanup_runtime_directory(spec: &CellSpec) -> Result<(), DevelopmentError> {
 /// Returns when a required mount/device operation or final `chroot` exec
 /// fails. Successful execution never returns.
 pub fn enter_development_cell(spec: &CellSpec) -> Result<(), DevelopmentError> {
-    validate_development_inputs(spec)?;
+    let addon = validate_inputs(spec)?;
     let root = spec.runtime_dir.join("root");
     if spec.isolated_root {
         let error = crate::isolated_root::run(
             |outside| {
-                build_cell(spec, &root).map_err(io::Error::other)?;
+                build_cell(spec, &root, addon).map_err(io::Error::other)?;
                 fs::create_dir(root.join(OLD_ROOT))?;
                 outside.give_owners(&root)?;
                 pivot_into_cell_root(&root).map_err(io::Error::other)?;
@@ -841,7 +877,7 @@ pub fn enter_development_cell(spec: &CellSpec) -> Result<(), DevelopmentError> {
         );
         return Err(io_error("start the cell with a root of its own", error));
     }
-    build_cell(spec, &root)?;
+    build_cell(spec, &root, addon)?;
 
     // The reusable base is a system-as-root image, but Droidloom has already
     // supplied the mounts that Android first-stage init normally constructs.
@@ -855,19 +891,17 @@ pub fn enter_development_cell(spec: &CellSpec) -> Result<(), DevelopmentError> {
 }
 
 /// Mounts Android's root file system at `root`, with all it finds there.
-fn build_cell(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentError> {
+fn build_cell(
+    spec: &CellSpec,
+    root: &Path,
+    addon: Option<ValidatedAddon>,
+) -> Result<(), DevelopmentError> {
     make_mounts_private()?;
     let system_lower = spec.runtime_dir.join(DEVELOPMENT_SYSTEM_LOWER);
     mount_read_only_image(&spec.image_dir.join("images/system.img"), &system_lower)?;
     mount_synthetic_system_root(&system_lower, root)?;
-    mount_read_only_image(
-        &crate::gapps::partition_image(spec, "system_ext"),
-        &root.join("system_ext"),
-    )?;
-    mount_read_only_image(
-        &crate::gapps::partition_image(spec, "product"),
-        &root.join("product"),
-    )?;
+    mount_android_partition(spec, root, "system_ext", addon)?;
+    mount_android_partition(spec, root, "product", addon)?;
     mount_image("ext4", &spec.vendor_image, &root.join("vendor"), true)?;
     crate::apex::mount_modules(root)
         .map_err(|source| io_error("mount Android's system modules", source))?;
@@ -1152,6 +1186,77 @@ fn mount_read_only_image(image: &Path, target: &Path) -> Result<(), DevelopmentE
         target,
         true,
     )
+}
+
+fn mount_android_partition(
+    spec: &CellSpec,
+    root: &Path,
+    role: &str,
+    addon: Option<ValidatedAddon>,
+) -> Result<(), DevelopmentError> {
+    let target = root.join(role);
+    let layout = addon
+        .filter(|(variant, _)| variant.addon_roles().contains(&role))
+        .map(|(_, layout)| layout);
+    match layout {
+        None => mount_read_only_image(
+            &spec.image_dir.join("images").join(format!("{role}.img")),
+            &target,
+        ),
+        Some(droidloom_contracts::gapps::ImageLayout::Full) => {
+            mount_read_only_image(&crate::gapps::partition_image(spec, role), &target)
+        }
+        Some(droidloom_contracts::gapps::ImageLayout::Overlay) => {
+            let lower_root = spec.runtime_dir.join(GAPPS_OVERLAY_LOWER);
+            let base_lower = lower_root.join(format!("{role}-base"));
+            let addon_lower = lower_root.join(format!("{role}-addon"));
+            fs::create_dir_all(&base_lower)
+                .map_err(|source| io_error("create add-on base lower mountpoint", source))?;
+            fs::create_dir_all(&addon_lower)
+                .map_err(|source| io_error("create add-on overlay lower mountpoint", source))?;
+            mount_read_only_image(
+                &spec.image_dir.join("images").join(format!("{role}.img")),
+                &base_lower,
+            )?;
+            mount_read_only_image(&crate::gapps::partition_image(spec, role), &addon_lower)?;
+            mount_read_only_overlay(&addon_lower, &base_lower, &target)
+        }
+    }
+}
+
+fn mount_read_only_overlay(
+    upper_lower: &Path,
+    base_lower: &Path,
+    target: &Path,
+) -> Result<(), DevelopmentError> {
+    let options = format!(
+        "ro,nodev,nosuid,lowerdir={}:{}",
+        escape_overlay_lowerdir(upper_lower)?,
+        escape_overlay_lowerdir(base_lower)?,
+    );
+    mount_filesystem("overlay", target, &options)
+}
+
+fn escape_overlay_lowerdir(path: &Path) -> Result<String, DevelopmentError> {
+    let text = path.to_str().ok_or_else(|| {
+        DevelopmentError::InvalidInput(format!(
+            "overlay lower path is not valid UTF-8: {}",
+            path.display()
+        ))
+    })?;
+    if text.contains(',') {
+        return Err(DevelopmentError::InvalidInput(format!(
+            "overlay lower path cannot contain a comma: {text}"
+        )));
+    }
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\\' | ':') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    Ok(escaped)
 }
 
 fn mount_host_storage(source: &Path, target: &Path) -> Result<(), DevelopmentError> {
@@ -2930,6 +3035,19 @@ mod tests {
             detect_read_only_filesystem(ext4.path()).unwrap(),
             ReadOnlyFilesystem::Ext4
         );
+    }
+
+    #[test]
+    fn overlay_lowerdir_escapes_colons_and_backslashes_and_rejects_commas() {
+        assert_eq!(
+            escape_overlay_lowerdir(Path::new("/run/droidloom/cells/u1000/gapps-lower")).unwrap(),
+            "/run/droidloom/cells/u1000/gapps-lower"
+        );
+        assert_eq!(
+            escape_overlay_lowerdir(Path::new(r"/run/a:b\c")).unwrap(),
+            r"/run/a\:b\\c"
+        );
+        assert!(escape_overlay_lowerdir(Path::new("/run/a,b")).is_err());
     }
 
     #[test]

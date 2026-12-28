@@ -39,6 +39,8 @@ const LOOP_CONFIGURE: libc::c_ulong = 0x4c0a;
 const LO_FLAGS_READ_ONLY: u32 = 1;
 const LO_FLAGS_AUTOCLEAR: u32 = 4;
 const LO_FLAGS_DIRECT_IO: u32 = 16;
+/// `OVERLAYFS_SUPER_MAGIC` in linux/magic.h.
+const OVERLAYFS_SUPER_MAGIC: libc::c_long = 0x794c_7630;
 /// Another program can take a free loop device before it is set up here.
 const LOOP_ATTEMPTS: u32 = 64;
 
@@ -167,11 +169,17 @@ fn attach(control: &File, file: &File, payload: &Payload) -> io::Result<(PathBuf
     let mut config: LoopConfig = unsafe { std::mem::zeroed() };
     config.fd = u32::try_from(file.as_raw_fd()).map_err(io::Error::other)?;
     // Direct I/O keeps one copy of the module in memory. The kernel falls back
-    // to buffered reads where the image's filesystem cannot do it.
+    // to buffered reads where a direct filesystem cannot do it, but overlayfs
+    // advertises FMODE_CAN_ODIRECT even when its lower compressed EROFS file
+    // does not, causing loop DIO reads to fail with EINVAL in
+    // backing_file_read_iter().
     config.block_size = 4096;
     config.info.offset = payload.offset;
     config.info.size_limit = payload.size;
-    config.info.flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR | LO_FLAGS_DIRECT_IO;
+    config.info.flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR;
+    if !is_overlayfs(file) {
+        config.info.flags |= LO_FLAGS_DIRECT_IO;
+    }
     for _ in 0..LOOP_ATTEMPTS {
         // SAFETY: the request takes no argument.
         let index = unsafe { libc::ioctl(control.as_raw_fd(), LOOP_CTL_GET_FREE as _) };
@@ -192,6 +200,14 @@ fn attach(control: &File, file: &File, payload: &Payload) -> io::Result<(PathBuf
         }
     }
     Err(io::Error::from_raw_os_error(libc::EBUSY))
+}
+
+fn is_overlayfs(file: &File) -> bool {
+    // SAFETY: zero is a valid statfs, which the kernel fills.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a live descriptor and one writable structure.
+    let result = unsafe { libc::fstatfs(file.as_raw_fd(), &raw mut stat) };
+    result == 0 && stat.f_type == OVERLAYFS_SUPER_MAGIC
 }
 
 fn mount(

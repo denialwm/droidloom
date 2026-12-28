@@ -1,4 +1,4 @@
-//! Rootless additive EROFS derivation with retained content and metadata checks.
+//! Rootless additive EROFS overlay derivation with base collision and metadata checks.
 use crate::util::*;
 use droidloom_contracts::gapps::FileDigest;
 use std::{
@@ -12,6 +12,7 @@ use std::{
 };
 
 const EPOCH: u64 = 1_230_768_000;
+const SYSTEM_FILE_SELINUX_HEX: &str = "0x753a6f626a6563745f723a73797374656d5f66696c653a733000";
 
 pub fn is_erofs(image: &Path) -> Result<bool> {
     let mut file = fs::File::open(image)?;
@@ -60,7 +61,7 @@ fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, Entry>> {
                 .arg(&path),
         )?
         .lines()
-        .filter(|line| !line.starts_with("# file:"))
+        .filter(|line| !line.starts_with("# file:") && !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
         entries.insert(
@@ -149,7 +150,9 @@ pub fn derive_worker(
     }) {
         return Err("base already contains Google or microG core applications".into());
     }
-    let mut directories = BTreeSet::new();
+    let mut merged_dirs = BTreeSet::new();
+    merged_dirs.insert(PathBuf::new());
+    let mut new_dirs = BTreeSet::new();
     for (path, expected) in additions {
         if !normal_relative(path) || before.contains_key(Path::new(path)) {
             return Err(format!("GApps must not overwrite an existing base file: {path}").into());
@@ -163,52 +166,81 @@ pub fn derive_worker(
                 if entry.mode & 0o170000 != 0o040000 {
                     return Err("GApps path crosses a non-directory base inode".into());
                 }
+                merged_dirs.insert(path.to_owned());
             } else {
-                directories.insert(path.to_owned());
+                new_dirs.insert(path.to_owned());
             }
             parent = path.parent();
         }
     }
-    for path in &directories {
-        fs::create_dir(extracted.join(path))?;
+    let overlay = work.path().join("overlay");
+    fs::create_dir(&overlay)?;
+    let mut merged_by_depth: Vec<_> = merged_dirs.iter().cloned().collect();
+    merged_by_depth.sort_by_key(|path| (path.components().count(), path.clone()));
+    for path in &merged_by_depth {
+        if !path.as_os_str().is_empty() {
+            fs::create_dir(overlay.join(path))?;
+        }
+    }
+    let mut new_by_depth: Vec<_> = new_dirs.iter().cloned().collect();
+    new_by_depth.sort_by_key(|path| (path.components().count(), path.clone()));
+    for path in &new_by_depth {
+        fs::create_dir(overlay.join(path))?;
     }
     for path in additions.keys() {
-        fs::copy(tree.join(path), extracted.join(path))?;
+        fs::copy(tree.join(path), overlay.join(path))?;
     }
-    for (path, mode) in directories
+    for (path, mode) in new_by_depth
         .iter()
+        .rev()
         .map(|p| (p.as_path(), 0o755))
         .chain(additions.keys().map(|p| (Path::new(p), 0o644)))
     {
-        let path = extracted.join(path);
+        let path = overlay.join(path);
         run(Command::new("chown").arg("0:0").arg(&path))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
         run(Command::new("setfattr")
-            .args([
-                "-n",
-                "security.selinux",
-                "-v",
-                "0x753a6f626a6563745f723a73797374656d5f66696c653a733000",
-            ])
+            .args(["-h", "-n", "security.selinux", "-v", SYSTEM_FILE_SELINUX_HEX])
             .arg(&path))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
         fs::File::open(path)?.set_modified(UNIX_EPOCH + Duration::from_secs(EPOCH))?;
     }
-    for (path, entry) in &before {
-        if entry.mode & 0o170000 == 0o040000 {
-            fs::File::open(extracted.join(path))?.set_modified(
-                UNIX_EPOCH
-                    + Duration::new(entry.modified.0.try_into()?, entry.modified.1.try_into()?),
-            )?;
+    // Overlayfs reports merged directory attributes from the upper layer, so
+    // copy the base image's exact owner, mode, xattrs and mtime onto every
+    // merged parent directory (including the root).
+    for path in merged_by_depth.iter().rev() {
+        let entry = before
+            .get(path)
+            .ok_or("missing base directory for merged overlay parent")?;
+        let target = overlay.join(path);
+        run(Command::new("chown")
+            .arg(format!("{}:{}", entry.uid, entry.gid))
+            .arg(&target))?;
+        apply_attributes(&target, &entry.attributes)?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(entry.mode & 0o7777))?;
+        fs::File::open(&target)?.set_modified(
+            UNIX_EPOCH + Duration::new(entry.modified.0.try_into()?, entry.modified.1.try_into()?),
+        )?;
+    }
+    let expected = inventory(&overlay)?;
+    if expected.len() != merged_dirs.len() + new_dirs.len() + additions.len() {
+        return Err("unexpected overlay EROFS entries".into());
+    }
+    for path in &merged_dirs {
+        if expected.get(path) != before.get(path) {
+            return Err(format!("merged parent metadata differs from base: {path:?}").into());
         }
     }
-    let expected = inventory(&extracted)?;
-    for (path, entry) in &before {
-        if expected.get(path) != Some(entry) {
-            return Err(format!("base metadata changed while adding GApps: {path:?}").into());
+    let added_selinux = format!("security.selinux={SYSTEM_FILE_SELINUX_HEX}");
+    for path in &new_dirs {
+        let entry = expected.get(path).ok_or("missing added directory")?;
+        if entry.uid != 0
+            || entry.gid != 0
+            || entry.mode != 0o040755
+            || entry.modified != (EPOCH as i64, 0)
+            || entry.attributes != added_selinux
+        {
+            return Err(format!("wrong added directory metadata: {path:?}: {entry:?}").into());
         }
-    }
-    if expected.len() != before.len() + directories.len() + additions.len() {
-        return Err("unexpected added EROFS entries".into());
     }
     for (path, digest) in additions {
         let entry = expected.get(Path::new(path)).ok_or("missing addition")?;
@@ -216,6 +248,8 @@ pub fn derive_worker(
             || entry.uid != 0
             || entry.gid != 0
             || entry.mode != 0o100644
+            || entry.modified != (EPOCH as i64, 0)
+            || entry.attributes != added_selinux
         {
             return Err("wrong added APK content or metadata".into());
         }
@@ -230,7 +264,7 @@ pub fn derive_worker(
             "--preserve-mtime",
         ])
         .arg(&rebuilt)
-        .arg(&extracted))?;
+        .arg(&overlay))?;
     let checked = work.path().join("checked");
     extract(&rebuilt, &checked)?;
     let actual = inventory(&checked)?;
@@ -241,12 +275,32 @@ pub fn derive_worker(
             .filter(|path| expected.get(*path) != actual.get(*path))
             .take(8)
             .collect();
-        return Err(format!("EROFS rebuild changed file contents or metadata: {changed:?}").into());
+        return Err(format!("EROFS overlay changed file contents or metadata: {changed:?}").into());
     }
     if FileDigest::read(source)? != digest {
         return Err("base image changed during derivation".into());
     }
     fs::rename(rebuilt, destination)?;
+    Ok(())
+}
+
+fn apply_attributes(path: &Path, attributes: &str) -> Result<()> {
+    for line in attributes.lines().filter(|line| !line.trim().is_empty()) {
+        let (name, value) = match line.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (line, None),
+        };
+        if name.starts_with("trusted.overlay.") || name.starts_with("user.overlay.") {
+            return Err(format!("base directory carries private overlay xattr: {name}").into());
+        }
+        let mut command = Command::new("setfattr");
+        command.args(["-h", "-n", name]);
+        if let Some(value) = value {
+            command.args(["-v", value]);
+        }
+        command.arg(path);
+        run(&mut command)?;
+    }
     Ok(())
 }
 
@@ -271,16 +325,24 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let root = work.path().join("input");
         fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("priv-app")).unwrap();
         fs::write(root.join("retained"), b"original").unwrap();
         run(Command::new("chown")
             .arg("1000:2000")
             .arg(root.join("retained")))
         .unwrap();
         fs::set_permissions(root.join("retained"), fs::Permissions::from_mode(0o640)).unwrap();
-        run(Command::new("setfattr")
-            .args(["-n", "security.selinux", "-v", "u:object_r:system_file:s0"])
-            .arg(root.join("retained")))
+        for path in [root.as_path(), root.join("priv-app").as_path(), root.join("retained").as_path()] {
+            run(Command::new("setfattr")
+                .args(["-h", "-n", "security.selinux", "-v", SYSTEM_FILE_SELINUX_HEX])
+                .arg(path))
+            .unwrap();
+        }
+        run(Command::new("chown")
+            .arg("0:2000")
+            .arg(root.join("priv-app")))
         .unwrap();
+        fs::set_permissions(root.join("priv-app"), fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("retained", root.join("link")).unwrap();
         let source = work.path().join("base.img");
         run(Command::new("mkfs.erofs")
@@ -288,6 +350,9 @@ mod tests {
             .arg(&source)
             .arg(&root))
         .unwrap();
+        let base_extracted = work.path().join("base-extracted");
+        extract(&source, &base_extracted).unwrap();
+        let base_entries = inventory(&base_extracted).unwrap();
         let payload = work.path().join("payload");
         fs::create_dir_all(payload.join("priv-app/Phonesky")).unwrap();
         fs::write(payload.join("priv-app/Phonesky/Phonesky.apk"), b"apk").unwrap();
@@ -296,7 +361,27 @@ mod tests {
             FileDigest::read(&payload.join("priv-app/Phonesky/Phonesky.apk")).unwrap(),
         )]
         .into();
-        derive_worker(&source, &work.path().join("good.img"), &additions, &payload).unwrap();
+        let good = work.path().join("good.img");
+        derive_worker(&source, &good, &additions, &payload).unwrap();
+        let overlay_extracted = work.path().join("overlay-extracted");
+        extract(&good, &overlay_extracted).unwrap();
+        let overlay_entries = inventory(&overlay_extracted).unwrap();
+        assert_eq!(
+            overlay_entries.keys().cloned().collect::<Vec<_>>(),
+            vec![
+                PathBuf::from(""),
+                PathBuf::from("priv-app"),
+                PathBuf::from("priv-app/Phonesky"),
+                PathBuf::from("priv-app/Phonesky/Phonesky.apk"),
+            ]
+        );
+        assert_eq!(overlay_entries.get(Path::new("")), base_entries.get(Path::new("")));
+        assert_eq!(
+            overlay_entries.get(Path::new("priv-app")),
+            base_entries.get(Path::new("priv-app"))
+        );
+        assert!(!overlay_entries.contains_key(Path::new("retained")));
+        assert!(!overlay_entries.contains_key(Path::new("link")));
         let collision = [(
             "retained".into(),
             FileDigest::read(&root.join("retained")).unwrap(),

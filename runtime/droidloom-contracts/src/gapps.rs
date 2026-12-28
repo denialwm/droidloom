@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::Architecture;
 
 /// Current add-on integration policy and manifest revision.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 /// First supported Android API level.
 pub const SDK: u32 = 37;
 /// Baseline partitions that must match, including the unmodified framework.
@@ -94,6 +94,18 @@ impl Variant {
     pub const fn is_gapps(&self) -> bool {
         matches!(self, Self::Gapps)
     }
+}
+
+/// How the add-on's partition images apply to the base.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageLayout {
+    /// Complete replacement partition images containing base and added files.
+    #[default]
+    Full,
+    /// Small read-only images containing only added files and parent
+    /// directories, laid over the base partitions with a read-only overlay.
+    Overlay,
 }
 
 /// Exact identity of an image or APK file.
@@ -216,11 +228,14 @@ pub const SYNC_APPS: [(&str, &str); 2] = [
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    /// Must equal [`SCHEMA_VERSION`].
+    /// Must equal `1` (legacy full-copy images) or [`SCHEMA_VERSION`].
     pub schema_version: u32,
     /// Add-on variant; omitted in legacy GApps manifests, which means [`Variant::Gapps`].
     #[serde(default, skip_serializing_if = "Variant::is_gapps")]
     pub variant: Variant,
+    /// How the add-on's partition images combine with the base images.
+    #[serde(default)]
+    pub layout: ImageLayout,
     /// Guest architecture, independent of the machine that builds the package.
     pub architecture: Architecture,
     /// Android API level.
@@ -263,8 +278,11 @@ impl Manifest {
     /// # Errors
     /// Returns the first incompatible contract value.
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
-        if self.schema_version != SCHEMA_VERSION || self.sdk != SDK {
+        if !matches!(self.schema_version, 1 | SCHEMA_VERSION) || self.sdk != SDK {
             return Err("unsupported add-on manifest or Android SDK".into());
+        }
+        if self.schema_version == 1 && self.layout != ImageLayout::Full {
+            return Err("add-on schema v1 supports only full partition images".into());
         }
         if self.upstream_version.is_empty() || self.upstream_version.len() > 64 {
             return Err("invalid add-on upstream identity".into());
@@ -369,8 +387,9 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         fs::create_dir_all(&addon).unwrap();
         let mut manifest = Manifest {
-            schema_version: 1,
+            schema_version: SCHEMA_VERSION,
             variant: Variant::Gapps,
+            layout: ImageLayout::Overlay,
             architecture: Architecture::Aarch64,
             sdk: SDK,
             upstream_version: "v4.9".into(),
@@ -415,8 +434,9 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         fs::create_dir_all(&addon).unwrap();
         let mut manifest = Manifest {
-            schema_version: 1,
+            schema_version: SCHEMA_VERSION,
             variant: Variant::Microg,
+            layout: ImageLayout::Overlay,
             architecture: Architecture::Aarch64,
             sdk: SDK,
             upstream_version: "0.3.19.252432".into(),
@@ -497,6 +517,26 @@ mod tests {
         let mut manifest = fixture(root.path());
         manifest.apks[1].signer_sha256.clear();
         assert!(manifest.validate().is_err());
+        let mut manifest = fixture(root.path());
+        manifest.schema_version = 1;
+        assert!(manifest.validate().is_err());
+        manifest.layout = ImageLayout::Full;
+        manifest.validate().unwrap();
+        manifest.schema_version = SCHEMA_VERSION + 1;
+        assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_schema_v1_manifest_defaults_to_full_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let mut manifest = fixture(root.path());
+        manifest.schema_version = 1;
+        manifest.layout = ImageLayout::Full;
+        let mut value = serde_json::to_value(&manifest).unwrap();
+        value.as_object_mut().unwrap().remove("layout");
+        let parsed: Manifest = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.layout, ImageLayout::Full);
+        parsed.validate().unwrap();
     }
     #[test]
     fn validates_microg_manifest_and_pins_signer_and_product_only_role() {
@@ -521,6 +561,11 @@ mod tests {
         let mut with_sync = manifest.clone();
         with_sync.sync_adapters = true;
         assert!(with_sync.validate().is_err());
+        let mut legacy_overlay = manifest.clone();
+        legacy_overlay.schema_version = 1;
+        assert!(legacy_overlay.validate().is_err());
+        legacy_overlay.layout = ImageLayout::Full;
+        legacy_overlay.validate().unwrap();
         // Legacy GApps manifest without a variant field still loads as Gapps.
         let legacy = fixture(root.path());
         let legacy_json = serde_json::to_string(&legacy).unwrap();

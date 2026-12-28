@@ -5,7 +5,7 @@ pub use droidloom_contracts::gapps::{MICROG_DIRECTORY, PACKAGE_DIRECTORY, Varian
 use droidloom_contracts::{
     TARGET_ARCHITECTURE,
     gapps::{
-        ADDON_ROLES, CORE_APPS, CORE_MICROG_APPS, FileDigest, Manifest, SYNC_APPS,
+        ADDON_ROLES, CORE_APPS, CORE_MICROG_APPS, FileDigest, ImageLayout, Manifest, SYNC_APPS,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -113,8 +113,13 @@ fn trusted_file(path: &Path) -> Result<()> {
 /// # Errors
 /// Rejects missing, mutable or incompatible add-on inputs before Android starts.
 pub fn validate(spec: &CellSpec) -> Result<()> {
+    validated_addon(spec).map(|_| ())
+}
+
+/// Validate the configured add-on and return its variant and partition layout when enabled.
+pub(crate) fn validated_addon(spec: &CellSpec) -> Result<Option<(Variant, ImageLayout)>> {
     let Some(directory) = &spec.gapps_dir else {
-        return Ok(());
+        return Ok(None);
     };
     if !directory.exists() {
         let expected = variant_of_dir(directory);
@@ -145,13 +150,13 @@ pub fn validate(spec: &CellSpec) -> Result<()> {
     let checked = Verified::now(spec, directory, &manifest)?;
     let record = Path::new(VERIFIED);
     if trusted_file(record).is_ok() && Verified::read(record).ok().as_ref() == Some(&checked) {
-        return Ok(());
+        return Ok(Some((manifest.variant, manifest.layout)));
     }
     manifest.verify_images(&spec.image_dir, directory, TARGET_ARCHITECTURE)?;
     if let Err(error) = checked.write(record) {
         eprintln!("droidloom-supervisor: add-on verification not recorded: {error}");
     }
-    Ok(())
+    Ok(Some((manifest.variant, manifest.layout)))
 }
 
 /// The manifest and the image files a verification covered, as the kernel

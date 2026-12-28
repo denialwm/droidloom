@@ -72,8 +72,11 @@ struct Native {
 /// The add-on manifest fields a release checks.
 #[derive(Deserialize)]
 struct Manifest {
+    schema_version: u32,
     #[serde(default)]
     variant: Option<String>,
+    #[serde(default)]
+    layout: Option<String>,
     architecture: String,
     #[serde(default)]
     upstream_version: Option<String>,
@@ -117,7 +120,7 @@ fn base_release(version: &str) -> Result<&str> {
         .ok_or_else(|| format!("base version {version} has no release").into())
 }
 
-/// Whether the add-on in `addon` was built for exactly these base images.
+/// Whether the add-on in `addon` was built as an overlay for exactly these base images.
 fn matches(addon: &Path, architecture: &str, images: &BTreeMap<String, String>) -> bool {
     let Ok(bytes) = fs::read(addon.join("manifest.json")) else {
         return false;
@@ -125,14 +128,16 @@ fn matches(addon: &Path, architecture: &str, images: &BTreeMap<String, String>) 
     let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes) else {
         return false;
     };
-    manifest.variant.as_deref().unwrap_or("gapps") == "gapps"
+    manifest.schema_version == 2
+        && manifest.layout.as_deref() == Some("overlay")
+        && manifest.variant.as_deref().unwrap_or("gapps") == "gapps"
         && manifest.architecture == architecture
         && ROLES.iter().all(|role| {
             manifest.base_images.get(*role).map(|d| &d.sha256) == images.get(&format!("{role}.img"))
         })
 }
 
-/// Whether the microG add-on in `addon` matches these base images and locked APKs.
+/// Whether the microG add-on in `addon` was built as an overlay for these base images and locked APKs.
 fn matches_microg(
     addon: &Path,
     architecture: &str,
@@ -152,7 +157,9 @@ fn matches_microg(
             .find(|apk| apk.package == package)
             .map(|apk| apk.digest.sha256.as_str())
     };
-    manifest.variant.as_deref() == Some("microg")
+    manifest.schema_version == 2
+        && manifest.layout.as_deref() == Some("overlay")
+        && manifest.variant.as_deref() == Some("microg")
         && manifest.architecture == architecture
         && manifest.upstream_version.as_deref() == Some(lock.version.as_str())
         && apk_hash("com.google.android.gms") == Some(lock.gms_apk.sha256.as_str())
@@ -519,11 +526,6 @@ mod tests {
     #[test]
     fn an_addon_matches_only_its_own_base_images() {
         let temp = tempfile::tempdir().unwrap();
-        fs::write(
-            temp.path().join("manifest.json"),
-            r#"{"architecture":"aarch64","base_images":{"product":{"size":1,"sha256":"a"},"system":{"size":1,"sha256":"b"},"system_ext":{"size":1,"sha256":"c"}}}"#,
-        )
-        .unwrap();
         let mut images: BTreeMap<String, String> = [
             ("product.img", "a"),
             ("system.img", "b"),
@@ -532,6 +534,17 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
+        fs::write(
+            temp.path().join("manifest.json"),
+            r#"{"schema_version":1,"architecture":"aarch64","base_images":{"product":{"size":1,"sha256":"a"},"system":{"size":1,"sha256":"b"},"system_ext":{"size":1,"sha256":"c"}}}"#,
+        )
+        .unwrap();
+        assert!(!matches(temp.path(), "aarch64", &images));
+        fs::write(
+            temp.path().join("manifest.json"),
+            r#"{"schema_version":2,"layout":"overlay","architecture":"aarch64","base_images":{"product":{"size":1,"sha256":"a"},"system":{"size":1,"sha256":"b"},"system_ext":{"size":1,"sha256":"c"}}}"#,
+        )
+        .unwrap();
         assert!(matches(temp.path(), "aarch64", &images));
         assert!(!matches(temp.path(), "x86_64", &images));
         images.insert("system.img".into(), "d".into());
@@ -544,7 +557,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         fs::write(
             temp.path().join("manifest.json"),
-            r#"{"variant":"microg","architecture":"aarch64","upstream_version":"0.3.19","base_images":{"product":{"size":1,"sha256":"a"},"system":{"size":1,"sha256":"b"},"system_ext":{"size":1,"sha256":"c"}},"apks":[{"package":"com.google.android.gms","digest":{"size":1,"sha256":"gms1"}},{"package":"com.android.vending","digest":{"size":1,"sha256":"comp1"}}]}"#,
+            r#"{"schema_version":1,"variant":"microg","architecture":"aarch64","upstream_version":"0.3.19","base_images":{"product":{"size":1,"sha256":"a"},"system":{"size":1,"sha256":"b"},"system_ext":{"size":1,"sha256":"c"}},"apks":[{"package":"com.google.android.gms","digest":{"size":1,"sha256":"gms1"}},{"package":"com.android.vending","digest":{"size":1,"sha256":"comp1"}}]}"#,
         )
         .unwrap();
         let images: BTreeMap<String, String> = [
@@ -573,6 +586,12 @@ mod tests {
                 sha256: "comp1".into(),
             },
         };
+        assert!(!matches_microg(temp.path(), "aarch64", &images, &lock));
+        fs::write(
+            temp.path().join("manifest.json"),
+            r#"{"schema_version":2,"layout":"overlay","variant":"microg","architecture":"aarch64","upstream_version":"0.3.19","base_images":{"product":{"size":1,"sha256":"a"},"system":{"size":1,"sha256":"b"},"system_ext":{"size":1,"sha256":"c"}},"apks":[{"package":"com.google.android.gms","digest":{"size":1,"sha256":"gms1"}},{"package":"com.android.vending","digest":{"size":1,"sha256":"comp1"}}]}"#,
+        )
+        .unwrap();
         assert!(!matches(temp.path(), "aarch64", &images));
         assert!(matches_microg(temp.path(), "aarch64", &images, &lock));
         lock.gms_apk.sha256 = "gms2".into();

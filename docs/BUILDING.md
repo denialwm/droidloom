@@ -878,11 +878,17 @@ phone setup wizard configuration and unrelated applications are excluded.
 `import-report.json` lists selected files and excluded upstream files. Original
 license comments and the archive's license notice are retained.
 
-Only `product` and `system_ext` are derived. Assembly checks every retained
-file's contents, symlink target, UID/GID, mode, mtime and xattrs and checks filesystem
-integrity. The manifest binds the outputs to all three exact base image hashes,
-the source archive, SDK, architecture and verified APK signers. A failed build
-does not publish the destination. Keep images, APKs and packages outside Git.
+Only `product` and `system_ext` are extended. For EROFS bases, assembly checks
+the base images for collisions and non-directory parents, copies each merged
+parent directory's exact ownership, mode, timestamps and xattrs, and packs only
+the added files and their parent directories into small read-only overlay images
+that the supervisor layers over the unmodified base partitions with read-only
+overlayfs. For raw ext4 developer bases, assembly checks every retained file's
+contents, symlink target, UID/GID, mode, mtime and xattrs and writes full
+replacement images. In both layouts the manifest binds the outputs to all three
+exact base image hashes, the source archive, SDK, architecture and verified APK
+signers. A failed build does not publish the destination. Keep images, APKs and
+packages outside Git.
 
 For a separately maintained ARM developer runtime:
 

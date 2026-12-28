@@ -10,10 +10,13 @@ mod xml;
 use clap::{Parser, Subcommand};
 use droidloom_contracts::{
     Architecture,
-    gapps::{ADDON_ROLES, BASE_ROLES, FileDigest, MICROG_ADDON_ROLES, Manifest, SDK, Variant},
+    gapps::{
+        ADDON_ROLES, BASE_ROLES, FileDigest, ImageLayout, MICROG_ADDON_ROLES, Manifest,
+        SCHEMA_VERSION, SDK, Variant,
+    },
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -352,6 +355,7 @@ fn build(
         .map(|(role, image)| Ok((role.clone(), FileDigest::read(image)?)))
         .collect::<Result<_>>()?;
     let mut images = BTreeMap::new();
+    let mut layouts = BTreeSet::new();
     for role in ADDON_ROLES {
         let prefix = format!("{role}/");
         let files = imported
@@ -363,22 +367,37 @@ fn build(
             })
             .collect();
         let destination = stage.join("images").join(format!("{role}.img"));
-        let derive = if erofs::is_erofs(&inputs[role])? {
-            erofs::derive
+        let layout = if erofs::is_erofs(&inputs[role])? {
+            erofs::derive(
+                &inputs[role],
+                &destination,
+                &files,
+                &imported.tree.join(role),
+            )?;
+            ImageLayout::Overlay
         } else {
-            ext4::derive
+            ext4::derive(
+                &inputs[role],
+                &destination,
+                &files,
+                &imported.tree.join(role),
+            )?;
+            ImageLayout::Full
         };
-        derive(
-            &inputs[role],
-            &destination,
-            &files,
-            &imported.tree.join(role),
-        )?;
+        layouts.insert(layout);
         images.insert(role.into(), FileDigest::read(&destination)?);
     }
+    if layouts.len() != 1 {
+        return Err("system_ext and product base images must use the same filesystem format".into());
+    }
+    let layout = layouts
+        .into_iter()
+        .next()
+        .ok_or("no add-on partition layout was produced")?;
     let manifest = Manifest {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         variant: Variant::Gapps,
+        layout,
         architecture,
         sdk: SDK,
         upstream_version: imported.version,
@@ -453,6 +472,7 @@ fn build_microg(
         .map(|(role, image)| Ok((role.clone(), FileDigest::read(image)?)))
         .collect::<Result<_>>()?;
     let mut images = BTreeMap::new();
+    let mut layouts = BTreeSet::new();
     for role in MICROG_ADDON_ROLES {
         let prefix = format!("{role}/");
         let files = imported
@@ -464,22 +484,37 @@ fn build_microg(
             })
             .collect();
         let destination = stage.join("images").join(format!("{role}.img"));
-        let derive = if erofs::is_erofs(&inputs[role])? {
-            erofs::derive
+        let layout = if erofs::is_erofs(&inputs[role])? {
+            erofs::derive(
+                &inputs[role],
+                &destination,
+                &files,
+                &imported.tree.join(role),
+            )?;
+            ImageLayout::Overlay
         } else {
-            ext4::derive
+            ext4::derive(
+                &inputs[role],
+                &destination,
+                &files,
+                &imported.tree.join(role),
+            )?;
+            ImageLayout::Full
         };
-        derive(
-            &inputs[role],
-            &destination,
-            &files,
-            &imported.tree.join(role),
-        )?;
+        layouts.insert(layout);
         images.insert(role.into(), FileDigest::read(&destination)?);
     }
+    if layouts.len() != 1 {
+        return Err("microG base images must use the same filesystem format".into());
+    }
+    let layout = layouts
+        .into_iter()
+        .next()
+        .ok_or("no microG partition layout was produced")?;
     let manifest = Manifest {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         variant: Variant::Microg,
+        layout,
         architecture,
         sdk: SDK,
         upstream_version: imported.version,
