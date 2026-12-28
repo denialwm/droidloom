@@ -49,6 +49,8 @@ struct Package {
     built: String,
     /// Other Droidloom packages: name, and comparison with version when given.
     depends: Vec<(String, Option<(String, String)>)>,
+    /// Conflicting Droidloom packages (such as droidloom-gapps vs droidloom-microg).
+    conflicts: Vec<String>,
 }
 
 impl Package {
@@ -90,6 +92,10 @@ impl Package {
                 }
             })
             .collect();
+        let conflicts = values("conflict")
+            .into_iter()
+            .filter(|name| name.starts_with("droidloom-"))
+            .collect();
         Ok(Self {
             name: one("pkgname")?,
             description: one("pkgdesc")?,
@@ -98,6 +104,7 @@ impl Package {
             version: version.to_owned(),
             release: release.to_owned(),
             depends,
+            conflicts,
         })
     }
     fn runtime(&self) -> bool {
@@ -140,8 +147,13 @@ impl Package {
         } else {
             format!("Depends: {}\n", depends.join(", "))
         };
+        let conflicts = if self.conflicts.is_empty() {
+            String::new()
+        } else {
+            format!("Conflicts: {}\n", self.conflicts.join(", "))
+        };
         format!(
-            "Package: {}\nVersion: {}-{}\nArchitecture: amd64\nMaintainer: Doctor Logix <doctor.logix@gmail.com>\nInstalled-Size: {kilobytes}\n{depends}{recommends}Section: otherosfs\nPriority: optional\nHomepage: https://github.com/denialwm/droidloom\nDescription: {}\n",
+            "Package: {}\nVersion: {}-{}\nArchitecture: amd64\nMaintainer: Doctor Logix <doctor.logix@gmail.com>\nInstalled-Size: {kilobytes}\n{depends}{conflicts}{recommends}Section: otherosfs\nPriority: optional\nHomepage: https://github.com/denialwm/droidloom\nDescription: {}\n",
             self.name, self.version, self.release, self.description
         )
     }
@@ -162,7 +174,7 @@ impl Package {
                 ),
                 ("postinst", script(&configure)),
             ],
-            "droidloom-gapps" => vec![
+            "droidloom-gapps" | "droidloom-microg" => vec![
                 ("preinst", script(&stop)),
                 ("prerm", script(&stop)),
                 ("postinst", script(&configure)),
@@ -181,6 +193,9 @@ impl Package {
                 }
             })
             .collect();
+        for conflict in &self.conflicts {
+            requires.push_str(&format!("Conflicts: {conflict}\n"));
+        }
         let stop = format!("[ ! -x {HELPER} ] || {HELPER} before-upgrade\n");
         let configure = format!("[ ! -x {HELPER} ] || {HELPER} after-install\n");
         let mut scripts = format!("%pre\n{stop}\n");
@@ -192,7 +207,7 @@ impl Package {
             scripts.push_str(&format!(
                 "%preun\n[ \"$1\" -ne 0 ] || {HELPER} before-remove\n\n%postun\nif [ \"$1\" -eq 0 ] && command -v semodule >/dev/null; then\n  semodule -X 200 -r droidloom >/dev/null 2>&1 || :\nfi\n\n%posttrans\nif command -v semodule >/dev/null; then\n  semodule -X 200 -i /usr/share/selinux/packages/droidloom.cil || :\nfi\n{configure}\n"
             ));
-        } else if self.name == "droidloom-gapps" {
+        } else if matches!(self.name.as_str(), "droidloom-gapps" | "droidloom-microg") {
             scripts.push_str(&format!("%preun\n{stop}\n%posttrans\n{configure}\n"));
         }
         format!(
@@ -487,7 +502,7 @@ pub fn release(repo: &Path) -> Result<()> {
         {
             continue;
         }
-        if name.starts_with("droidloom-gapps-") {
+        if name.starts_with("droidloom-gapps-") || name.starts_with("droidloom-microg-") {
             lasting.push(name);
         } else if name != decision.file() {
             link(&packages.join(&name), &staging.path().join(&name))?;
@@ -619,5 +634,20 @@ mod tests {
             43
         );
         assert_eq!(newest_glibc(""), 0);
+    }
+
+    #[test]
+    fn microg_and_gapps_carry_conflicts_and_lifecycle_scripts() {
+        let microg = Package::parse(
+            "pkgname = droidloom-microg\npkgver = 0.3.19.252432-49\npkgdesc = Optional microG services\nbuilddate = 1\nlicense = Apache-2.0\ndepend = droidloom-runtime\ndepend = droidloom-image\nconflict = droidloom-gapps\n",
+        )
+        .unwrap();
+        let control = microg.control(10);
+        assert!(control.contains("Conflicts: droidloom-gapps\n"));
+        assert_eq!(microg.debian_scripts().len(), 3);
+        let spec = microg.spec(Path::new("/packages/microg"));
+        assert!(spec.contains("Conflicts: droidloom-gapps\n"));
+        assert!(spec.contains("%preun\n"));
+        assert!(spec.contains("%posttrans\n"));
     }
 }

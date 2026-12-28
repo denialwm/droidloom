@@ -226,13 +226,18 @@ pub fn derive(
             parent = path.parent();
         }
     }
-    // Refuse any base already carrying the named Google apps, even at another path.
+    // Refuse any base already carrying the named Google or microG apps, even at another path.
     if before.keys().any(|p| {
-        ["/GmsCore/", "/Phonesky/", "/GoogleServicesFramework/"]
-            .iter()
-            .any(|name| p.contains(name))
+        [
+            "/GmsCore/",
+            "/Phonesky/",
+            "/Companion/",
+            "/GoogleServicesFramework/",
+        ]
+        .iter()
+        .any(|name| p.contains(name))
     }) {
-        return Err("base already contains Google core applications".into());
+        return Err("base already contains Google or microG core applications".into());
     }
     run(Command::new("cp")
         .args(["--reflink=auto", "--sparse=always", "--"])

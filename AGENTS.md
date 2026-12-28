@@ -72,14 +72,15 @@ one (its Android partitions changed); the package hooks stop Droidloom and keep
 its data and setup. Copy them with `cat FILE | ssh HOST 'cat > /tmp/NAME'`.
 `pacman -Syu` goes back to the published release.
 
-Google apps are bound to the pinned Android base images, not to a Droidloom
-release: one `droidloom-gapps` package serves every release until the base
-moves, and the supervisor checks the base's hashes at each start. With the
-local add-on in `.work/gapps-arm64` (its version in `package-version`; built
-once with `droidloom-gapps build`, see docs/BUILDING.md), the build checks it
-against the candidate's Android images and packs it; a phone that has the
-package needs it installed once. Releases publish it too (`pacman -S
-droidloom-gapps`), pkgrel = the base's release.
+Google apps and microG are bound to the pinned Android base images, not to a
+Droidloom release: one `droidloom-gapps` or `droidloom-microg` package serves
+every release until the base (or `android/manifest/microg-lock.json`) moves,
+and the supervisor checks the base's hashes at each start. With local add-ons
+in `.work/gapps-arm64` or `.work/microg-arm64` (built once with
+`droidloom-gapps build` or `build-microg`, see docs/BUILDING.md), the build
+checks them against the candidate's Android images and packs them; a phone that
+has the package needs it installed once. Releases publish both (`pacman -S
+droidloom-gapps` or `pacman -S droidloom-microg`), pkgrel = the base's release.
 
 The user's manager is reached as root with
 `sudo -u USER XDG_RUNTIME_DIR=/run/user/UID DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/UID/bus systemctl --user`.

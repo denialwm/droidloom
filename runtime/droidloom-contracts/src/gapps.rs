@@ -1,7 +1,9 @@
-//! Optional Google-app images are bound to the exact base partitions they extend.
+//! Optional Android service add-on images (`droidloom-gapps` or `droidloom-microg`),
+//! bound to the exact base partitions they extend.
 //!
-//! This manifest records locally imported proprietary inputs. A checksum proves
-//! identity, not permission to redistribute the payload or Google certification.
+//! For GApps, this manifest records locally imported proprietary inputs; a checksum
+//! proves identity, not permission to redistribute the payload or Google certification.
+//! For microG, it records official open-source microG Services and Companion APKs.
 
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
@@ -10,16 +12,89 @@ use sha2::{Digest, Sha256};
 
 use crate::Architecture;
 
-/// Current Google-app integration policy and manifest revision.
+/// Current add-on integration policy and manifest revision.
 pub const SCHEMA_VERSION: u32 = 1;
 /// First supported Android API level.
 pub const SDK: u32 = 37;
 /// Baseline partitions that must match, including the unmodified framework.
 pub const BASE_ROLES: [&str; 3] = ["system", "system_ext", "product"];
-/// Add-on partitions selected before Android init starts.
+/// Add-on partitions selected before Android init starts for GApps.
 pub const ADDON_ROLES: [&str; 2] = ["system_ext", "product"];
-/// Default package-owned add-on directory; activation is separately explicit.
+/// Add-on partitions selected before Android init starts for microG.
+pub const MICROG_ADDON_ROLES: [&str; 1] = ["product"];
+/// Default package-owned GApps add-on directory; activation is separately explicit.
 pub const PACKAGE_DIRECTORY: &str = "/usr/lib/droidloom/addons/gapps";
+/// Default package-owned microG add-on directory; mutually exclusive with GApps.
+pub const MICROG_DIRECTORY: &str = "/usr/lib/droidloom/addons/microg";
+/// Official microG release signing certificate SHA-256 (`O=NOGAPPS Project, C=DE`).
+pub const MICROG_SIGNER_SHA256: &str =
+    "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165";
+
+/// Which mutually exclusive Android service add-on a manifest describes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Variant {
+    /// Proprietary Google apps (Google Services Framework, Play Services, Play Store).
+    #[default]
+    Gapps,
+    /// Open-source microG Services and microG Companion.
+    Microg,
+}
+
+impl Variant {
+    /// Short identifier used in paths, CLI flags and JSON.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gapps => "gapps",
+            Self::Microg => "microg",
+        }
+    }
+
+    /// Human-readable name for user messages.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Gapps => "Google apps",
+            Self::Microg => "microG",
+        }
+    }
+
+    /// Pacman / Debian / RPM package name.
+    pub const fn package_name(self) -> &'static str {
+        match self {
+            Self::Gapps => "droidloom-gapps",
+            Self::Microg => "droidloom-microg",
+        }
+    }
+
+    /// Default root-owned package directory on the host.
+    pub const fn package_directory(self) -> &'static str {
+        match self {
+            Self::Gapps => PACKAGE_DIRECTORY,
+            Self::Microg => MICROG_DIRECTORY,
+        }
+    }
+
+    /// Derived partition roles supplied by this variant.
+    pub const fn addon_roles(self) -> &'static [&'static str] {
+        match self {
+            Self::Gapps => &ADDON_ROLES,
+            Self::Microg => &MICROG_ADDON_ROLES,
+        }
+    }
+
+    /// The other mutually exclusive variant.
+    pub const fn other(self) -> Self {
+        match self {
+            Self::Gapps => Self::Microg,
+            Self::Microg => Self::Gapps,
+        }
+    }
+
+    /// Used by serde to keep legacy GApps manifest JSON unchanged.
+    pub const fn is_gapps(&self) -> bool {
+        matches!(self, Self::Gapps)
+    }
+}
 
 /// Exact identity of an image or APK file.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -99,7 +174,7 @@ pub struct Apk {
     pub digest: FileDigest,
 }
 
-/// Relative paths and identities of the supported core applications.
+/// Relative paths and identities of the supported core GApps applications.
 pub const CORE_APPS: [(&str, &str); 3] = [
     (
         "com.google.android.gsf",
@@ -114,6 +189,17 @@ pub const CORE_APPS: [(&str, &str); 3] = [
         "product/priv-app/Phonesky/Phonesky.apk",
     ),
 ];
+/// Relative paths and identities of the supported core microG applications.
+pub const CORE_MICROG_APPS: [(&str, &str); 2] = [
+    (
+        "com.google.android.gms",
+        "product/priv-app/GmsCore/GmsCore.apk",
+    ),
+    (
+        "com.android.vending",
+        "product/priv-app/Companion/Companion.apk",
+    ),
+];
 /// Optional synchronization adapters imported only when explicitly selected.
 pub const SYNC_APPS: [(&str, &str); 2] = [
     (
@@ -126,27 +212,33 @@ pub const SYNC_APPS: [(&str, &str); 2] = [
     ),
 ];
 
-/// Provenance and compatibility contract for a complete optional image pair.
+/// Provenance and compatibility contract for a complete optional add-on image set.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// Must equal [`SCHEMA_VERSION`].
     pub schema_version: u32,
+    /// Add-on variant; omitted in legacy GApps manifests, which means [`Variant::Gapps`].
+    #[serde(default, skip_serializing_if = "Variant::is_gapps")]
+    pub variant: Variant,
     /// Guest architecture, independent of the machine that builds the package.
     pub architecture: Architecture,
     /// Android API level.
     pub sdk: u32,
-    /// `LiteGapps` version recorded in `module.prop`.
+    /// Upstream version (`LiteGapps` `module.prop` version or microG release version).
     pub upstream_version: String,
-    /// Original, locally supplied ZIP identity.
-    pub archive: FileDigest,
+    /// Original, locally supplied ZIP identity for GApps; omitted for microG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<FileDigest>,
     /// Exact system, `system_ext` and product inputs, keyed by role.
     pub base_images: BTreeMap<String, FileDigest>,
-    /// Derived `system_ext` and product outputs, keyed by role.
+    /// Derived add-on outputs, keyed by role (`system_ext` + `product` for GApps,
+    /// `product` for microG).
     pub images: BTreeMap<String, FileDigest>,
     /// Imported applications and verified signers.
     pub apks: Vec<Apk>,
-    /// Whether the two synchronization adapters were selected.
+    /// Whether the two Google synchronization adapters were selected (GApps only).
+    #[serde(default)]
     pub sync_adapters: bool,
 }
 
@@ -159,7 +251,7 @@ impl Manifest {
         let mut bytes = Vec::new();
         fs::File::open(path)?.take(65_537).read_to_end(&mut bytes)?;
         if bytes.len() > 65_536 {
-            return Err("GApps manifest exceeds 64 KiB".into());
+            return Err("add-on manifest exceeds 64 KiB".into());
         }
         let manifest: Self = serde_json::from_slice(&bytes)?;
         manifest.validate()?;
@@ -172,17 +264,27 @@ impl Manifest {
     /// Returns the first incompatible contract value.
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
         if self.schema_version != SCHEMA_VERSION || self.sdk != SDK {
-            return Err("unsupported GApps manifest or Android SDK".into());
+            return Err("unsupported add-on manifest or Android SDK".into());
         }
-        if self.upstream_version.is_empty()
-            || self.upstream_version.len() > 64
-            || !self.archive.is_valid()
-        {
-            return Err("invalid GApps upstream identity".into());
+        if self.upstream_version.is_empty() || self.upstream_version.len() > 64 {
+            return Err("invalid add-on upstream identity".into());
         }
+        match self.variant {
+            Variant::Gapps => {
+                if !self.archive.as_ref().is_some_and(FileDigest::is_valid) {
+                    return Err("invalid GApps upstream archive identity".into());
+                }
+            }
+            Variant::Microg => {
+                if self.archive.is_some() || self.sync_adapters {
+                    return Err("invalid microG manifest fields".into());
+                }
+            }
+        }
+        let addon_roles = self.variant.addon_roles();
         for (images, roles) in [
             (&self.base_images, BASE_ROLES.as_slice()),
-            (&self.images, ADDON_ROLES.as_slice()),
+            (&self.images, addon_roles),
         ] {
             if images.len() != roles.len()
                 || roles
@@ -190,15 +292,18 @@ impl Manifest {
                     .any(|role| !images.get(*role).is_some_and(FileDigest::is_valid))
             {
                 return Err(
-                    "GApps manifest must contain exactly the required image roles and hashes"
+                    "add-on manifest must contain exactly the required image roles and hashes"
                         .into(),
                 );
             }
         }
-        let expected: BTreeMap<_, _> = CORE_APPS
-            .into_iter()
-            .chain(SYNC_APPS.into_iter().filter(|_| self.sync_adapters))
-            .collect();
+        let expected: BTreeMap<_, _> = match self.variant {
+            Variant::Gapps => CORE_APPS
+                .into_iter()
+                .chain(SYNC_APPS.into_iter().filter(|_| self.sync_adapters))
+                .collect(),
+            Variant::Microg => CORE_MICROG_APPS.into_iter().collect(),
+        };
         let mut seen = std::collections::BTreeSet::new();
         let abi = match self.architecture {
             Architecture::Aarch64 => "arm64-v8a",
@@ -215,12 +320,15 @@ impl Manifest {
                 || apk.signer_sha256.len() > 8
                 || apk.signer_sha256.iter().any(|s| !is_sha256(s))
                 || (!apk.native_abis.is_empty() && !apk.native_abis.iter().any(|s| s == abi))
+                || (self.variant == Variant::Microg
+                    && (apk.signer_sha256.len() != 1
+                        || apk.signer_sha256[0] != MICROG_SIGNER_SHA256))
             {
-                return Err(format!("incompatible or duplicate GApps APK: {}", apk.package).into());
+                return Err(format!("incompatible or duplicate add-on APK: {}", apk.package).into());
             }
         }
         if seen.len() != expected.len() {
-            return Err("GApps manifest is missing selected applications".into());
+            return Err("add-on manifest is missing selected applications".into());
         }
         Ok(())
     }
@@ -238,13 +346,13 @@ impl Manifest {
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.validate()?;
         if self.architecture != architecture {
-            return Err("GApps architecture does not match the Android runtime".into());
+            return Err("add-on architecture does not match the Android runtime".into());
         }
         for (directory, images) in [(base, &self.base_images), (addon, &self.images)] {
             for (role, expected) in images {
                 let path = directory.join("images").join(format!("{role}.img"));
                 if FileDigest::read(&path)? != *expected {
-                    return Err(format!("GApps image identity mismatch: {}; rebuild the add-on for the installed base", path.display()).into());
+                    return Err(format!("add-on image identity mismatch: {}; rebuild the add-on for the installed base", path.display()).into());
                 }
             }
         }
@@ -262,13 +370,14 @@ mod tests {
         fs::create_dir_all(&addon).unwrap();
         let mut manifest = Manifest {
             schema_version: 1,
+            variant: Variant::Gapps,
             architecture: Architecture::Aarch64,
             sdk: SDK,
             upstream_version: "v4.9".into(),
-            archive: FileDigest {
+            archive: Some(FileDigest {
                 size: 1,
                 sha256: "a".repeat(64),
-            },
+            }),
             base_images: BTreeMap::new(),
             images: BTreeMap::new(),
             sync_adapters: false,
@@ -291,6 +400,53 @@ mod tests {
         for (directory, roles, map) in [
             (&base, BASE_ROLES.as_slice(), &mut manifest.base_images),
             (&addon, ADDON_ROLES.as_slice(), &mut manifest.images),
+        ] {
+            for role in roles {
+                let path = directory.join(format!("{role}.img"));
+                fs::write(&path, role).unwrap();
+                map.insert((*role).into(), FileDigest::read(&path).unwrap());
+            }
+        }
+        manifest
+    }
+    fn microg_fixture(root: &Path) -> Manifest {
+        let base = root.join("base/images");
+        let addon = root.join("microg/images");
+        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(&addon).unwrap();
+        let mut manifest = Manifest {
+            schema_version: 1,
+            variant: Variant::Microg,
+            architecture: Architecture::Aarch64,
+            sdk: SDK,
+            upstream_version: "0.3.19.252432".into(),
+            archive: None,
+            base_images: BTreeMap::new(),
+            images: BTreeMap::new(),
+            sync_adapters: false,
+            apks: CORE_MICROG_APPS
+                .into_iter()
+                .map(|(package, path)| Apk {
+                    package: package.into(),
+                    path: path.into(),
+                    version_code: 1,
+                    min_sdk: 19,
+                    native_abis: if package == "com.google.android.gms" {
+                        vec!["arm64-v8a".into(), "x86_64".into()]
+                    } else {
+                        vec![]
+                    },
+                    signer_sha256: vec![MICROG_SIGNER_SHA256.into()],
+                    digest: FileDigest {
+                        size: 1,
+                        sha256: "c".repeat(64),
+                    },
+                })
+                .collect(),
+        };
+        for (directory, roles, map) in [
+            (&base, BASE_ROLES.as_slice(), &mut manifest.base_images),
+            (&addon, MICROG_ADDON_ROLES.as_slice(), &mut manifest.images),
         ] {
             for role in roles {
                 let path = directory.join(format!("{role}.img"));
@@ -330,7 +486,7 @@ mod tests {
         let mut manifest = fixture(root.path());
         manifest
             .images
-            .insert("../../escape".into(), manifest.archive.clone());
+            .insert("../../escape".into(), manifest.archive.clone().unwrap());
         assert!(manifest.validate().is_err());
         let mut manifest = fixture(root.path());
         manifest.apks[0].path = "../escape.apk".into();
@@ -341,5 +497,35 @@ mod tests {
         let mut manifest = fixture(root.path());
         manifest.apks[1].signer_sha256.clear();
         assert!(manifest.validate().is_err());
+    }
+    #[test]
+    fn validates_microg_manifest_and_pins_signer_and_product_only_role() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = microg_fixture(root.path());
+        let base = root.path().join("base");
+        let addon = root.path().join("microg");
+        manifest
+            .verify_images(&base, &addon, Architecture::Aarch64)
+            .unwrap();
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(json.contains("\"variant\":\"microg\""));
+        assert!(!json.contains("\"archive\""));
+        let mut wrong_signer = manifest.clone();
+        wrong_signer.apks[0].signer_sha256 = vec!["a".repeat(64)];
+        assert!(wrong_signer.validate().is_err());
+        let mut with_system_ext = manifest.clone();
+        with_system_ext
+            .images
+            .insert("system_ext".into(), manifest.base_images["system_ext"].clone());
+        assert!(with_system_ext.validate().is_err());
+        let mut with_sync = manifest.clone();
+        with_sync.sync_adapters = true;
+        assert!(with_sync.validate().is_err());
+        // Legacy GApps manifest without a variant field still loads as Gapps.
+        let legacy = fixture(root.path());
+        let legacy_json = serde_json::to_string(&legacy).unwrap();
+        assert!(!legacy_json.contains("\"variant\""));
+        let decoded: Manifest = serde_json::from_str(&legacy_json).unwrap();
+        assert_eq!(decoded.variant, Variant::Gapps);
     }
 }

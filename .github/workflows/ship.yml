@@ -62,8 +62,8 @@ jobs:
           wait "$x86_64" || status=1
           wait "$aarch64" || status=1
           exit "$status"
-      # Built again only when a release moves the Android base.
-      - name: Pack Google apps for each architecture's base
+      # Built again only when a release moves the Android base or microG lock.
+      - name: Pack Google apps and microG for each architecture's base
         run: cargo run --locked -j 1 -p droidloom-package -- ship gapps
       - name: Make the Debian and RPM packages
         run: cargo run --locked -j 1 -p droidloom-package -- ship distros

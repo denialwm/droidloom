@@ -1,8 +1,12 @@
-//! Explicit, pre-boot selection of optional, base-bound Google-app images.
+//! Explicit, pre-boot selection of optional, base-bound service add-on images
+//! (`droidloom-gapps` or `droidloom-microg`).
 use crate::CellSpec;
+pub use droidloom_contracts::gapps::{MICROG_DIRECTORY, PACKAGE_DIRECTORY, Variant};
 use droidloom_contracts::{
     TARGET_ARCHITECTURE,
-    gapps::{ADDON_ROLES, CORE_APPS, FileDigest, Manifest, SYNC_APPS},
+    gapps::{
+        ADDON_ROLES, CORE_APPS, CORE_MICROG_APPS, FileDigest, Manifest, SYNC_APPS,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,17 +18,70 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-/// Marker file below Android's `/data` recording the Google apps that
+/// Marker file below Android's `/data` recording the service add-on that
 /// initialized the storage.
 pub const STATE: &str = ".droidloom-gapps.json";
 /// The images the last successful verification covered. Hashing them takes
 /// seconds on every start, and Android cannot boot before they are checked.
 const VERIFIED: &str = "/var/cache/droidloom/gapps-verified.json";
 
-/// Choose only product/`system_ext` from the add-on; system always uses the base.
+/// Infer the variant of an add-on directory from its manifest, falling back to
+/// the standard package directory path when the manifest is not present.
+pub fn variant_of_dir(directory: &Path) -> Variant {
+    if let Ok(manifest) = Manifest::load(&directory.join("manifest.json")) {
+        return manifest.variant;
+    }
+    if directory == Path::new(MICROG_DIRECTORY) {
+        Variant::Microg
+    } else {
+        Variant::Gapps
+    }
+}
+
+/// Which add-on variant `spec` selects, if any.
+pub fn active_variant(spec: &CellSpec) -> Option<Variant> {
+    spec.gapps_dir.as_deref().map(variant_of_dir)
+}
+
+/// Read the add-on variant recorded in initialized Android storage, if any.
+/// Returns `None` for uninitialized storage, bare AOSP storage, or symlinks.
+pub fn storage_variant(data_dir: &Path) -> Option<Variant> {
+    let android_data = data_dir.join("data");
+    if !fs::symlink_metadata(&android_data).is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let state_path = android_data.join(STATE);
+    let meta = fs::symlink_metadata(&state_path).ok()?;
+    if !meta.is_file() || meta.len() > 65_536 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&state_path)
+        .ok()?
+        .take(65_537)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 65_536 {
+        return None;
+    }
+    // Existing pre-microG markers have no `variant` field, which means GApps.
+    let parsed: Option<DataState> = serde_json::from_slice(&bytes).ok();
+    Some(
+        parsed
+            .and_then(|state| state.variant)
+            .unwrap_or(Variant::Gapps),
+    )
+}
+
+/// Choose derived partitions provided by the add-on; system always uses the base,
+/// and roles the add-on does not derive (such as `system_ext` for microG) also
+/// use the base.
 pub(crate) fn partition_image(spec: &CellSpec, role: &str) -> PathBuf {
     let directory = if ADDON_ROLES.contains(&role) {
-        spec.gapps_dir.as_ref().unwrap_or(&spec.image_dir)
+        spec.gapps_dir
+            .as_ref()
+            .filter(|dir| variant_of_dir(dir).addon_roles().contains(&role))
+            .unwrap_or(&spec.image_dir)
     } else {
         &spec.image_dir
     };
@@ -39,14 +96,14 @@ fn trusted_file(path: &Path) -> Result<()> {
         let meta = fs::symlink_metadata(entry)?;
         if meta.file_type().is_symlink() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
             return Err(format!(
-                "GApps path must be root-owned, without writable ancestors or symlinks: {}",
+                "add-on path must be root-owned, without writable ancestors or symlinks: {}",
                 entry.display()
             )
             .into());
         }
     }
     if !fs::metadata(path)?.is_file() {
-        return Err("GApps input must be a regular file".into());
+        return Err("add-on input must be a regular file".into());
     }
     Ok(())
 }
@@ -60,13 +117,30 @@ pub fn validate(spec: &CellSpec) -> Result<()> {
         return Ok(());
     };
     if !directory.exists() {
-        return Err("Android's storage started with Google apps, and they are not installed any more. Install droidloom-gapps again, or start over on new storage without them with droidloomctl reset-data (the current storage is kept beside it)".into());
+        let expected = variant_of_dir(directory);
+        let other = expected.other();
+        if Path::new(other.package_directory()).is_dir() {
+            return Err(format!(
+                "Android's storage started with {}, but {} is installed instead. Run droidloomctl reset-data to start over on new storage with {} (the current storage is kept beside it), or install {} again",
+                expected.label(),
+                other.package_name(),
+                other.label(),
+                expected.package_name(),
+            )
+            .into());
+        }
+        return Err(format!(
+            "Android's storage started with {}, and it is not installed any more. Install {} again, or start over on new storage without it with droidloomctl reset-data (the current storage is kept beside it)",
+            expected.label(),
+            expected.package_name(),
+        )
+        .into());
     }
     trusted_file(&directory.join("manifest.json"))?;
-    for role in ADDON_ROLES {
-        trusted_file(&partition_image(spec, role))?;
-    }
     let manifest = Manifest::load(&directory.join("manifest.json"))?;
+    for role in manifest.variant.addon_roles() {
+        trusted_file(&directory.join("images").join(format!("{role}.img")))?;
+    }
     // Taken before hashing, so an image rewritten meanwhile no longer matches.
     let checked = Verified::now(spec, directory, &manifest)?;
     let record = Path::new(VERIFIED);
@@ -75,7 +149,7 @@ pub fn validate(spec: &CellSpec) -> Result<()> {
     }
     manifest.verify_images(&spec.image_dir, directory, TARGET_ARCHITECTURE)?;
     if let Err(error) = checked.write(record) {
-        eprintln!("droidloom-supervisor: GApps verification not recorded: {error}");
+        eprintln!("droidloom-supervisor: add-on verification not recorded: {error}");
     }
     Ok(())
 }
@@ -169,11 +243,20 @@ impl Verified {
 #[serde(deny_unknown_fields)]
 struct DataState {
     schema_version: u32,
+    /// Add-on variant; absent in pre-microG markers, which means GApps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    variant: Option<Variant>,
     manifest: FileDigest,
     signers: BTreeMap<String, Vec<String>>,
 }
 
-/// Guard data transitions and refresh only Google apps' parser caches.
+impl DataState {
+    fn variant(&self) -> Variant {
+        self.variant.unwrap_or(Variant::Gapps)
+    }
+}
+
+/// Guard data transitions and refresh only the selected add-on's parser caches.
 /// Called after mounting cell-owned /data and before Android init executes.
 pub(crate) fn prepare_data(spec: &CellSpec, root: &Path) -> Result<()> {
     let current = spec
@@ -184,6 +267,10 @@ pub(crate) fn prepare_data(spec: &CellSpec, root: &Path) -> Result<()> {
             let manifest = Manifest::load(&path)?;
             Ok(DataState {
                 schema_version: 1,
+                variant: match manifest.variant {
+                    Variant::Gapps => None,
+                    Variant::Microg => Some(Variant::Microg),
+                },
                 manifest: FileDigest::read(&path)?,
                 signers: manifest
                     .apks
@@ -201,14 +288,14 @@ fn reconcile_data(data: &Path, current: Option<DataState>) -> Result<()> {
     let previous: Option<DataState> = match fs::symlink_metadata(&state) {
         Ok(meta) => {
             if !meta.is_file() || meta.len() > 65_536 {
-                return Err("invalid GApps data state".into());
+                return Err("invalid add-on data state".into());
             }
             let mut bytes = Vec::new();
             fs::File::open(&state)?
                 .take(65_537)
                 .read_to_end(&mut bytes)?;
             if bytes.len() > 65_536 {
-                return Err("GApps data state exceeds limit".into());
+                return Err("add-on data state exceeds limit".into());
             }
             Some(serde_json::from_slice(&bytes)?)
         }
@@ -216,7 +303,7 @@ fn reconcile_data(data: &Path, current: Option<DataState>) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     if previous.as_ref().is_some_and(|s| s.schema_version != 1) {
-        return Err("unsupported GApps data state".into());
+        return Err("unsupported add-on data state".into());
     }
     if previous.is_none() && current.is_none() {
         return Ok(());
@@ -238,16 +325,33 @@ fn reconcile_data(data: &Path, current: Option<DataState>) -> Result<()> {
     };
     match (&previous, &current) {
         (None, None) => return Ok(()),
-        (Some(_), None) => return Err("this Android data was initialized with GApps; restore a pre-GApps backup or select fresh data before disabling it. Removing the image package does not remove Google APK updates or accounts from /data".into()),
-        (None, Some(_)) if initialized => {
-            return Err("first GApps activation requires fresh Android data; existing accounts and applications were preserved".into());
+        (Some(previous), None) => {
+            let label = previous.variant().label();
+            return Err(format!(
+                "this Android data was initialized with {label}; restore a clean backup or run droidloomctl reset-data before disabling it. Removing the image package does not remove app updates or accounts from /data"
+            )
+            .into());
         }
-        (Some(previous), Some(current)) if previous.signers != current.signers => {
-            return Err("GApps application selection or signing certificates changed; use fresh data or a separately validated migration".into());
+        (None, Some(current)) if initialized => {
+            let label = current.variant().label();
+            return Err(format!(
+                "first {label} activation requires fresh Android data; existing accounts and applications were preserved. Run droidloomctl reset-data to start on fresh storage"
+            )
+            .into());
+        }
+        (Some(previous), Some(current))
+            if previous.variant() != current.variant() || previous.signers != current.signers =>
+        {
+            return Err(format!(
+                "add-on selection or signing certificates changed ({} vs {}); run droidloomctl reset-data for fresh storage or restore a matching backup",
+                previous.variant().label(),
+                current.variant().label(),
+            )
+            .into());
         }
         _ => {}
     }
-    let current = current.ok_or("missing current GApps state")?;
+    let current = current.ok_or("missing current add-on state")?;
     if previous.as_ref() == Some(&current) {
         return Ok(());
     }
@@ -287,11 +391,16 @@ fn invalidate_cache(directory: &Path) -> Result<()> {
             invalidate_cache(&entry.path())?;
         } else if kind.is_file()
             && entry.file_name().to_str().is_some_and(|name| {
-                CORE_APPS.into_iter().chain(SYNC_APPS).any(|(_, path)| {
-                    let apk = Path::new(path).file_name().unwrap().to_str().unwrap();
-                    let stem = apk.strip_suffix(".apk").unwrap();
-                    name.starts_with(&format!("{stem}-")) || name.starts_with(&format!("{apk}-"))
-                })
+                CORE_APPS
+                    .into_iter()
+                    .chain(SYNC_APPS)
+                    .chain(CORE_MICROG_APPS)
+                    .any(|(_, path)| {
+                        let apk = Path::new(path).file_name().unwrap().to_str().unwrap();
+                        let stem = apk.strip_suffix(".apk").unwrap();
+                        name.starts_with(&format!("{stem}-"))
+                            || name.starts_with(&format!("{apk}-"))
+                    })
             })
         {
             fs::remove_file(entry.path())?;
@@ -306,11 +415,23 @@ mod tests {
     fn state(hash: char) -> DataState {
         DataState {
             schema_version: 1,
+            variant: None,
             manifest: FileDigest {
                 size: 1,
                 sha256: hash.to_string().repeat(64),
             },
             signers: [("com.google.android.gms".into(), vec!["a".repeat(64)])].into(),
+        }
+    }
+    fn microg_state(hash: char) -> DataState {
+        DataState {
+            schema_version: 1,
+            variant: Some(Variant::Microg),
+            manifest: FileDigest {
+                size: 1,
+                sha256: hash.to_string().repeat(64),
+            },
+            signers: [("com.google.android.gms".into(), vec!["m".repeat(64)])].into(),
         }
     }
     #[test]
@@ -331,6 +452,32 @@ mod tests {
         let mut changed = state('b');
         changed.signers.clear();
         assert!(reconcile_data(fresh.path(), Some(changed)).is_err());
+        // Switching between GApps and microG on initialized storage is refused.
+        assert!(reconcile_data(fresh.path(), Some(microg_state('c'))).is_err());
+    }
+    #[test]
+    fn storage_variant_identifies_gapps_and_microg_markers() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = root.path().join("storage");
+        fs::create_dir_all(storage.join("data")).unwrap();
+        assert_eq!(storage_variant(&storage), None);
+        reconcile_data(&storage.join("data"), Some(state('a'))).unwrap();
+        assert_eq!(storage_variant(&storage), Some(Variant::Gapps));
+
+        let microg = root.path().join("microg");
+        fs::create_dir_all(microg.join("data")).unwrap();
+        reconcile_data(&microg.join("data"), Some(microg_state('a'))).unwrap();
+        assert_eq!(storage_variant(&microg), Some(Variant::Microg));
+        // Updating microG with the same signer invalidates Companion and GmsCore caches.
+        let cache = microg.join("data/system/package_cache/37");
+        fs::create_dir_all(&cache).unwrap();
+        for name in ["GmsCore-1", "Companion-2", "Settings-3"] {
+            fs::write(cache.join(name), "cache").unwrap();
+        }
+        reconcile_data(&microg.join("data"), Some(microg_state('b'))).unwrap();
+        assert!(!cache.join("GmsCore-1").exists());
+        assert!(!cache.join("Companion-2").exists());
+        assert!(cache.join("Settings-3").exists());
     }
     #[test]
     fn update_invalidates_only_google_parser_cache_without_following_links() {

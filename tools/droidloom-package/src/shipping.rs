@@ -76,17 +76,21 @@ fn packages(repo: &Path, version: &Version) -> Result<Release> {
         packages.push(checked(output.join(decision.file()))?);
     }
     let suffix = format!("-{}.pkg.tar.zst", version.architecture);
-    let mut gapps = Vec::new();
-    for entry in fs::read_dir(&output)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if name.starts_with("droidloom-gapps-") && name.ends_with(&suffix) {
-            gapps.push(name);
+    for prefix in ["droidloom-gapps-", "droidloom-microg-"] {
+        let mut addons = Vec::new();
+        for entry in fs::read_dir(&output)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name.starts_with(prefix) && name.ends_with(&suffix) {
+                addons.push(name);
+            }
         }
-    }
-    match gapps.as_slice() {
-        [] => {}
-        [name] => packages.push(checked(output.join(name))?),
-        _ => return Err(format!("more than one droidloom-gapps in {}", output.display()).into()),
+        match addons.as_slice() {
+            [] => {}
+            [name] => packages.push(checked(output.join(name))?),
+            _ => {
+                return Err(format!("more than one {prefix} package in {}", output.display()).into());
+            }
+        }
     }
     Ok(Release { packages, decision })
 }
@@ -320,22 +324,31 @@ pub fn execute(action: Action) -> Result<()> {
                     fs::copy(database.join(format!("{name}.tar.gz")), database.join(name))?;
                 }
             }
-            // Phones flash Google apps before Android first starts: this page
-            // is where they find the current file.
-            let gapps: Vec<String> = packages
-                .iter()
-                .filter_map(|path| path.file_name()?.to_str())
-                .filter(|name| name.starts_with("droidloom-gapps-"))
-                .map(|name| format!("<a href=\"{DOWNLOADS}/{name}\">{name}</a>"))
-                .collect();
-            let gapps = if gapps.is_empty() {
-                String::new()
-            } else {
-                format!(
+            // Phones flash optional add-ons before Android first starts: this page
+            // is where they find the current files.
+            let addon_links = |prefix: &str| -> Vec<String> {
+                packages
+                    .iter()
+                    .filter_map(|path| path.file_name()?.to_str())
+                    .filter(|name| name.starts_with(prefix))
+                    .map(|name| format!("<a href=\"{DOWNLOADS}/{name}\">{name}</a>"))
+                    .collect()
+            };
+            let gapps = addon_links("droidloom-gapps-");
+            let microg = addon_links("droidloom-microg-");
+            let mut addons_html = String::new();
+            if !gapps.is_empty() {
+                addons_html.push_str(&format!(
                     "<p>Google apps, to flash on a phone with its image: {}</p>\n",
                     gapps.join(" · ")
-                )
-            };
+                ));
+            }
+            if !microg.is_empty() {
+                addons_html.push_str(&format!(
+                    "<p>microG, to flash on a phone with its image: {}</p>\n",
+                    microg.join(" · ")
+                ));
+            }
             fs::copy(repo.join("install.sh"), site.join("install.sh"))?;
             fs::write(site.join(".nojekyll"), "")?;
             // The workflow signs these APT and DNF indexes before it publishes them.
@@ -347,9 +360,9 @@ pub fn execute(action: Action) -> Result<()> {
             fs::write(
                 site.join("index.html"),
                 format!(
-                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux, Ubuntu, Debian, Fedora, openSUSE and NixOS on x86_64, Arch Linux ARM on aarch64.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, or <code>sh install.sh --gapps</code> to add Google apps.</p>\n{}<p>The pacman, APT and DNF repositories are signed; the installer adds the key for the Droidloom repository only.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/tag/packages\">Packages and source</a></p></html>\n",
+                    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Droidloom packages</title>\n<h1>Droidloom {}</h1><p>Arch Linux, Ubuntu, Debian, Fedora, openSUSE and NixOS on x86_64, Arch Linux ARM on aarch64.</p>\n<p>Download and review <a href=\"install.sh\">install.sh</a>, then run <code>sh install.sh</code> to install or update, <code>sh install.sh --gapps</code> to add Google apps, or <code>sh install.sh --microg</code> to add microG.</p>\n{}<p>The pacman, APT and DNF repositories are signed; the installer adds the key for the Droidloom repository only.</p>\n<p><a href=\"https://github.com/denialwm/droidloom/blob/main/docs/INSTALL.md\">Installation guide</a> · <a href=\"https://github.com/denialwm/droidloom/releases/tag/packages\">Packages and source</a></p></html>\n",
                     version.directory(),
-                    gapps
+                    addons_html
                 ),
             )?;
         }
@@ -501,6 +514,12 @@ mod tests {
         .unwrap();
         assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 4);
         fs::write(
+            output.join("droidloom-microg-0.3.19-2-x86_64.pkg.tar.zst"),
+            "microg",
+        )
+        .unwrap();
+        assert_eq!(packages(temp.path(), &version).unwrap().packages.len(), 5);
+        fs::write(
             output.join("droidloom-gapps-4.9-1-x86_64.pkg.tar.zst"),
             "old",
         )
@@ -508,6 +527,7 @@ mod tests {
         assert!(packages(temp.path(), &version).is_err());
         fs::remove_file(output.join("droidloom-gapps-4.9-1-x86_64.pkg.tar.zst")).unwrap();
         fs::remove_file(output.join("droidloom-gapps-4.9-2-x86_64.pkg.tar.zst")).unwrap();
+        fs::remove_file(output.join("droidloom-microg-0.3.19-2-x86_64.pkg.tar.zst")).unwrap();
         fs::write(
             output.join("base.json"),
             serde_json::to_vec(&decision(true)).unwrap(),

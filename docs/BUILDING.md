@@ -941,12 +941,42 @@ including repeat boots and package changes, before considering the integration
 ready for use. Google certification and redistribution rights are separate from
 successful image assembly; see [third-party scope](../THIRD_PARTY.md).
 
+### Optional microG
+
+Releases also publish `droidloom-microg` beside `droidloom-gapps` for both
+architectures, conflicting with `droidloom-gapps`. Its upstream inputs (official
+Apache-2.0 microG Services and microG Companion APKs) are pinned in
+`android/manifest/microg-lock.json`.
+
+Unlike `droidloom-gapps`, `droidloom-microg` derives only `product.img`
+(leaving `system_ext.img` on `droidloom-base`), verifies microG's pinned
+signing certificate and `fake-signature` metadata, keeps both APKs untouched,
+pre-extracts the guest ABI's native libraries from `GmsCore.apk` into
+`product/priv-app/GmsCore/lib/<isa>/`, and emits audited `privapp-permissions`,
+`sysconfig` (including enabling `org.microg.gms.ui.SettingsActivity` in the
+launcher), and non-fixed `default-permissions` XML. Restricted signature
+spoofing is handled inside `services.jar` (`android/framework/0019-droidloom-microg-signature-spoofing.patch`).
+
+To build a local microG add-on and package:
+
+```console
+cargo run --locked -j 1 -p droidloom-gapps -- build-microg \
+  --gms-apk /path/to/com.google.android.gms.apk --gms-sha256 <gms-sha256> \
+  --companion-apk /path/to/com.android.vending.apk --companion-sha256 <companion-sha256> \
+  --version 0.3.19.252432 \
+  --base /path/to/active-image-set --output .work/microg-arm64 \
+  --aapt2 /path/to/aapt2 --apksigner /path/to/apksigner
+cargo run --locked -j 1 -p droidloom-gapps -- package \
+  --addon .work/microg-arm64 --version 0.3.19.252432 --release 49 \
+  --output dist/droidloom-microg-0.3.19.252432-49-aarch64.pkg.tar.zst
+```
+
 ### Google apps in releases
 
-Every release publishes `droidloom-gapps` for both architectures beside the
-other packages (`ship gapps` in `.github/workflows/ship.yml`). Its pkgver comes
-from the inputs and its pkgrel is the release of the Android base it was built
-for, `4.9.20260513-49` for base `0.1.0-49`, so a new base upgrades it.
+Every release publishes `droidloom-gapps` and `droidloom-microg` for both architectures beside the
+other packages (`ship gapps` in `.github/workflows/ship.yml`). Their pkgver comes
+from `inputs.json` / `android/manifest/microg-lock.json` and their pkgrel is the release of the Android base they were built
+for, `4.9.20260513-49` or `0.3.19.252432-49` for base `0.1.0-49`, so a new base upgrades them.
 
 The worker keeps everything in `/mnt/puck/logix/droidloom/gapps`, named to the
 job by `DROIDLOOM_GAPPS`; `runner start` refuses without it:

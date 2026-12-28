@@ -1662,7 +1662,7 @@ impl Daemon {
 
     fn google_id(&self, peer_uid: u32) -> Result<ControlResponse, ControlError> {
         let active = self.require_active_cell(peer_uid, None)?;
-        let id = google_registration::id(active.ready_init(&self.progress)?)?;
+        let id = google_registration::id(&active.spec, active.ready_init(&self.progress)?)?;
         let mut response = self.success(format!("Google registration ID: {id}"));
         response.google_id = Some(id);
         Ok(response)

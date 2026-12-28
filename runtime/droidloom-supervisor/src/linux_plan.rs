@@ -960,6 +960,15 @@ mod tests {
         let encoded = serde_json::to_string(&addon).unwrap();
         assert!(encoded.contains("/usr/lib/droidloom/addons/gapps/images/system_ext.img"));
         assert!(encoded.contains("/usr/lib/droidloom/addons/gapps/images/product.img"));
+        cell.gapps_dir = Some("/usr/lib/droidloom/addons/microg".into());
+        let microg = partition_mounts(&cell);
+        assert_eq!(base[0], microg[0]);
+        assert_eq!(base[1], microg[1]);
+        assert_ne!(base[2], microg[2]);
+        assert_eq!(base[3], microg[3]);
+        let microg_encoded = serde_json::to_string(&microg).unwrap();
+        assert!(!microg_encoded.contains("/usr/lib/droidloom/addons/microg/images/system_ext.img"));
+        assert!(microg_encoded.contains("/usr/lib/droidloom/addons/microg/images/product.img"));
         cell.gapps_dir = Some("/usr/lib/droidloom/../escape".into());
         assert!(cell.validate().is_err());
     }

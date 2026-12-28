@@ -31,16 +31,16 @@ your ordinary user. Do not run `droidloomctl start` or app launches with sudo.
 
 ## 2. Install the packages
 
-On every system but NixOS, install or update with the same script. `--gapps` adds
-Google apps:
+On every system but NixOS, install or update with the same script. `--gapps`
+adds Google apps, or `--microg` adds microG instead:
 
 ```console
 curl -fLO https://denialwm.github.io/droidloom/install.sh
 less install.sh
-sh install.sh --gapps
+sh install.sh --gapps   # or: sh install.sh --microg
 ```
 
-Plain `sh install.sh` installs Droidloom without Google apps. The script adds
+Plain `sh install.sh` installs Droidloom without Google apps or microG. The script adds
 Droidloom's repository to the system's package manager, so Droidloom updates
 with the rest of the system from then on.
 
@@ -136,7 +136,7 @@ END
 sudo zypper install droidloom-runtime droidloom-image
 ```
 
-Add `droidloom-gapps` to the last command for Google apps.
+Add `droidloom-gapps` (for Google apps) or `droidloom-microg` (for microG) to the last command.
 
 ### Bazzite, Silverblue and other image-based Fedoras
 
@@ -150,7 +150,7 @@ droidloom-applications --remove-managed
 rpm-ostree uninstall droidloom-runtime droidloom-image
 ```
 
-Add `droidloom-gapps` to the last command if it is installed.
+Add `droidloom-gapps` or `droidloom-microg` to the last command if installed.
 
 ### NixOS
 
@@ -167,7 +167,7 @@ Droidloom is a flake. Add it to your system's inputs and import its module:
         droidloom.nixosModules.default
         {
           programs.droidloom.enable = true;
-          programs.droidloom.gapps = true; # Google apps; leave out for none
+          programs.droidloom.gapps = true; # or microg = true; leave both out for none
         }
       ];
     };
@@ -178,38 +178,50 @@ Droidloom is a flake. Add it to your system's inputs and import its module:
 `nix flake update droidloom` followed by `nixos-rebuild switch` updates it. The new
 version runs from Droidloom's next start.
 
-### Google apps
+### Google apps and microG
 
 `droidloom-gapps` holds Google Services Framework, Play services and Play
-Store, for both architectures, about 500 MiB to download. `sh install.sh
---gapps` installs it; on an existing installation, `sudo pacman -S
-droidloom-gapps` does the same. Pacman upgrades it with the rest of Droidloom.
+Store, for both architectures, about 500 MiB to download. `droidloom-microg`
+holds open-source microG Services and microG Companion instead, for both
+architectures, and conflicts with `droidloom-gapps`. `sh install.sh --gapps` or
+`sh install.sh --microg` installs either; on an existing installation,
+`sudo pacman -S droidloom-gapps` or `sudo pacman -S droidloom-microg` does the
+same (installing one removes the other). Pacman upgrades it with the rest of
+Droidloom.
 
-Google apps start with Android's storage and stay with it: they can neither
-join storage where Android already started nor leave it. On a new installation,
-or one where Android has never started, installing the package is all it takes.
-Where Android already started, the package says so and leaves that storage
-alone. To start over on new storage, with Google apps:
+Google apps and microG start with Android's storage and stay with it: they can
+neither join storage where Android already started, nor switch in place, nor
+leave it. On a new installation, or one where Android has never started,
+installing the package is all it takes. Where Android already started, the
+package says so and leaves that storage alone. To start over on new storage,
+with Google apps or microG (or switching between them):
 
 ```console
-sudo pacman -S droidloom-gapps
+sudo pacman -S droidloom-microg   # or droidloom-gapps
 droidloomctl reset-data
 ```
 
-or without them:
+or without either:
 
 ```console
-sudo pacman -R droidloom-gapps
+sudo pacman -R droidloom-gapps    # or droidloom-microg
 droidloomctl reset-data
 ```
 
 `reset-data` asks for administrator rights, stops Droidloom, renames the
 storage to `DATA_DIR.before-reset-DATE` and sets up new, empty storage, with
-Google apps when `droidloom-gapps` is installed. Droidloom starts again on it
-if it was running. Android's apps, their data and accounts stay in the renamed
-folder, never deleted: `droidloomctl backup` before the reset keeps a copy as
-an archive too, which `restore` can bring back later. The renamed folder keeps
-taking its space until you delete it.
+Google apps or microG when `droidloom-gapps` or `droidloom-microg` is
+installed. Droidloom starts again on it if it was running. Android's apps,
+their data and accounts stay in the renamed folder, never deleted:
+`droidloomctl backup` before the reset keeps a copy as an archive too, which
+`restore` can bring back later (only onto storage matching the same add-on).
+The renamed folder keeps taking its space until you delete it.
+
+With `droidloom-microg`, open **microG Settings** from the app launcher to
+configure Cloud Messaging, location backends or a Google account, and install
+your preferred Android app store (such as Aurora Store or F-Droid) directly.
+Google uncertified-device registration (`droidloomctl google-id`) is only
+needed with `droidloom-gapps`.
 
 `droidloom-base` comes with them as a dependency.
 

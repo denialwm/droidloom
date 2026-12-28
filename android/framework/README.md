@@ -419,6 +419,14 @@ also hides the IME when a focused `FLAG_ALT_FOCUSABLE_IM` overlay window opens
 above an IME target, preventing the host on-screen keyboard from covering modal
 sheets and popups that stock Android Z-orders above its IME window.
 
+`0019-droidloom-microg-signature-spoofing.patch` enables restricted signature
+spoofing inside `services.jar` (`DroidloomMicrogSpoof`, `ComputerEngine`,
+`AppsFilterImpl`) strictly for official microG Services (`com.google.android.gms`)
+and microG Companion (`com.android.vending`) signed with microG's release key
+and declaring Google's certificate in `fake-signature` metadata, and allows
+them to declare `forceQueryable`. No other package can spoof signatures, and
+neither `framework.jar` nor `framework-res.apk` is modified.
+
 Android auto-power modes are enabled by the vendor framework overlay. The cell
 does not require a motion sensor to enter Doze: host display state drives Android
 interactivity, while Linux owns whole-host suspend and notification recovery

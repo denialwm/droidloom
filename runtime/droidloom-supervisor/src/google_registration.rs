@@ -4,10 +4,19 @@
 //! `android_id` in its `gservices.db`, once Google has assigned one.
 
 use super::{ControlError, hwui_renderer::in_cell};
+use crate::{CellSpec, gapps};
+use droidloom_contracts::gapps::Variant;
 
 const CHECKIN: &str = "/data/data/com.google.android.gms/shared_prefs/Checkin.xml";
 
-pub(super) fn id(pid: u32) -> Result<String, ControlError> {
+pub(super) fn id(spec: &CellSpec, pid: u32) -> Result<String, ControlError> {
+    if gapps::active_variant(spec) == Some(Variant::Microg) {
+        return Err(ControlError::Invalid(
+            "microG is active in Android; Google uncertified-device registration is only needed \
+             with droidloom-gapps"
+                .into(),
+        ));
+    }
     if let Some(id) = in_cell(pid, &["/system/bin/cat", CHECKIN])
         .ok()
         .and_then(|settings| parse(&settings))

@@ -25,6 +25,47 @@ pub fn list(archive: &Path) -> Result<BTreeMap<String, bool>> {
     parse_listing(&names, &details)
 }
 
+/// List regular-file members directly under `prefix` (for example `lib/arm64-v8a/`)
+/// without rejecting unrelated resource entries elsewhere in an APK.
+pub fn list_regular_prefix(archive: &Path, prefix: &str) -> Result<Vec<String>> {
+    let names = String::from_utf8(capture(
+        Command::new("bsdtar").arg("-tf").arg(archive),
+        MAX_LIST * 4,
+    )?)?;
+    let details = String::from_utf8(capture(
+        Command::new("bsdtar").arg("-tvf").arg(archive),
+        MAX_LIST * 4,
+    )?)?;
+    parse_prefix_listing(&names, &details, prefix)
+}
+
+fn parse_prefix_listing(names: &str, details: &str, prefix: &str) -> Result<Vec<String>> {
+    let names: Vec<_> = names.lines().collect();
+    let details: Vec<_> = details.lines().collect();
+    if names.is_empty() || names.len() != details.len() {
+        return Err("invalid archive member list".into());
+    }
+    let mut found = BTreeSet::new();
+    for (name, detail) in names.into_iter().zip(details) {
+        let Some(rest) = name.strip_prefix(prefix) else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        if detail.as_bytes().first() != Some(&b'-') {
+            return Err(format!("non-regular archive member under {prefix}: {name:?}").into());
+        }
+        if rest.contains('/') || !normal_relative(name) || !found.insert(name.to_owned()) {
+            return Err(format!("unsafe or duplicate member under {prefix}: {name:?}").into());
+        }
+        if found.len() > 256 {
+            return Err(format!("too many archive members under {prefix}").into());
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
 fn parse_listing(names: &str, details: &str) -> Result<BTreeMap<String, bool>> {
     let names: Vec<_> = names.lines().collect();
     let details: Vec<_> = details.lines().collect();

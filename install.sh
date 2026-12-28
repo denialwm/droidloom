@@ -7,9 +7,10 @@ set -eu
 packages='droidloom-runtime droidloom-image'
 case "${1:-}" in
   --help|-h)
-    printf 'Usage: sh install.sh [--gapps]\nAdds the Droidloom package repository and installs/updates Droidloom.\n--gapps also installs Google apps (Play Store and Play services).\n'
+    printf 'Usage: sh install.sh [--gapps | --microg]\nAdds the Droidloom package repository and installs/updates Droidloom.\n--gapps also installs Google apps (Play Store and Play services).\n--microg also installs microG (open-source Services and Companion).\n'
     exit 0 ;;
   --gapps) packages="$packages droidloom-gapps" ;;
+  --microg) packages="$packages droidloom-microg" ;;
   '') ;;
   *) printf 'Unknown argument: %s\n' "$1" >&2; exit 1 ;;
 esac

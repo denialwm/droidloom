@@ -1,5 +1,5 @@
 use crate::util::*;
-use droidloom_contracts::gapps::{FileDigest, Manifest};
+use droidloom_contracts::gapps::{FileDigest, Manifest, Variant};
 use std::{fs, os::unix::fs::MetadataExt, path::Path, process::Command};
 
 fn version(value: &str) -> bool {
@@ -40,44 +40,65 @@ pub fn build(
         }
     }
     let work = tempfile::Builder::new()
-        .prefix("gapps-package-")
+        .prefix("addon-package-")
         .tempdir_in(output.parent().ok_or("output has no parent")?)?;
     let tree = work.path().join("payload");
-    let destination = tree.join("usr/lib/droidloom/addons/gapps");
+    let variant = manifest.variant;
+    let package_name = variant.package_name();
+    let destination = tree.join(variant.package_directory().trim_start_matches('/'));
     fs::create_dir_all(destination.join("images"))?;
-    for name in [
-        "manifest.json",
-        "import-report.json",
-        "LICENSE.LiteGapps",
-        "NOTICE",
-        "images/product.img",
-        "images/system_ext.img",
-    ] {
+    let mut payload_files = vec!["manifest.json", "import-report.json", "NOTICE"];
+    if variant == Variant::Gapps {
+        payload_files.push("LICENSE.LiteGapps");
+    }
+    for name in payload_files {
         run(Command::new("cp")
             .args(["--reflink=auto", "--sparse=always", "--"])
             .arg(addon.join(name))
             .arg(destination.join(name)))?;
     }
-    let license = tree.join("usr/share/licenses/droidloom-gapps");
-    write(
-        &license.join("LICENSE.LiteGapps"),
-        fs::read(addon.join("LICENSE.LiteGapps"))?,
-    )?;
+    for role in variant.addon_roles() {
+        let relative = format!("images/{role}.img");
+        run(Command::new("cp")
+            .args(["--reflink=auto", "--sparse=always", "--"])
+            .arg(addon.join(&relative))
+            .arg(destination.join(&relative)))?;
+    }
+    let license = tree.join("usr/share/licenses").join(package_name);
+    if variant == Variant::Gapps {
+        write(
+            &license.join("LICENSE.LiteGapps"),
+            fs::read(addon.join("LICENSE.LiteGapps"))?,
+        )?;
+    }
     write(&license.join("NOTICE"), fs::read(addon.join("NOTICE"))?)?;
     let guide = include_str!("../../../docs/BUILDING.md")
         .split_once("## Optional Google apps")
         .ok_or("missing optional package guide")?
         .1;
     write(
-        &tree.join("usr/share/doc/droidloom-gapps/README.md"),
+        &tree
+            .join("usr/share/doc")
+            .join(package_name)
+            .join("README.md"),
         format!("# Optional Google apps\n{guide}"),
     )?;
     // The managed package uses the existing runtime helper. Developer runtimes
     // are stopped explicitly before installing/replacing/removing this data package.
     if !standalone {
+        let (hook_name, hook_body) = match variant {
+            Variant::Gapps => (
+                "60-droidloom-gapps.hook",
+                include_str!("../../../packaging/arch/60-droidloom-gapps.hook"),
+            ),
+            Variant::Microg => (
+                "60-droidloom-microg.hook",
+                include_str!("../../../packaging/arch/60-droidloom-microg.hook"),
+            ),
+        };
         write(
-            &tree.join("usr/share/libalpm/hooks/60-droidloom-gapps.hook"),
-            include_str!("../../../packaging/arch/60-droidloom-gapps.hook"),
+            &tree.join("usr/share/libalpm/hooks").join(hook_name),
+            hook_body,
         )?;
     }
     // Any release: the add-on is bound to the pinned Android base images, which
@@ -87,10 +108,21 @@ pub fn build(
     } else {
         "depends=(droidloom-runtime droidloom-image)\n"
     };
+    let conflict = variant.other().package_name();
+    let (pkgdesc, pkglicense) = match variant {
+        Variant::Gapps => (
+            "Optional Google apps for Droidloom Android 17",
+            "(LicenseRef-Android LicenseRef-Google MIT)",
+        ),
+        Variant::Microg => (
+            "Optional microG services for Droidloom Android 17",
+            "(Apache-2.0 LicenseRef-Android)",
+        ),
+    };
     // Only validated scalar values enter PKGBUILD. Paths are supplied via the
     // process working directory, never interpolated into shell source.
     let recipe = format!(
-        "pkgname=droidloom-gapps\npkgver={package_version}\npkgrel={package_release}\narch=({})\npkgdesc='Optional Google apps for Droidloom Android 17'\nlicense=(LicenseRef-Android LicenseRef-Google MIT)\noptions=(!strip !debug !purge)\n{dependencies}package() {{\n  cp -a \"$startdir/payload/usr\" \"$pkgdir/\"\n  chown -R 0:0 \"$pkgdir/usr\"\n  chmod -R u=rwX,go=rX \"$pkgdir/usr\"\n}}\n",
+        "pkgname={package_name}\npkgver={package_version}\npkgrel={package_release}\narch=({})\npkgdesc='{pkgdesc}'\nlicense={pkglicense}\nconflicts=({conflict})\noptions=(!strip !debug !purge)\n{dependencies}package() {{\n  cp -a \"$startdir/payload/usr\" \"$pkgdir/\"\n  chown -R 0:0 \"$pkgdir/usr\"\n  chmod -R u=rwX,go=rX \"$pkgdir/usr\"\n}}\n",
         manifest.architecture.as_str()
     );
     write(&work.path().join("PKGBUILD"), recipe)?;
@@ -178,7 +210,9 @@ pub fn build(
     if !info
         .lines()
         .any(|line| line == format!("arch = {}", manifest.architecture.as_str()))
-        || !info.lines().any(|line| line == "pkgname = droidloom-gapps")
+        || !info
+            .lines()
+            .any(|line| line == format!("pkgname = {package_name}"))
     {
         return Err("makepkg produced incorrect package identity or guest architecture".into());
     }

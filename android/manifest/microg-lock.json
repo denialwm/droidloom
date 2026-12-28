@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "version": "0.3.19.252432",
+  "release_tag": "v0.3.19.252432",
+  "signer_sha256": "9bd06727e62796c0130eb6dab39b73157451582cbd138e86c468acc395d14165",
+  "gms_apk": {
+    "file": "com.google.android.gms-252432038.apk",
+    "url": "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.google.android.gms-252432038.apk",
+    "size": 108649515,
+    "sha256": "9538d04e2a9dec0d4bc6bf1fdc6f10fa1d538633b5c2bef828f4225ab3fe2390"
+  },
+  "companion_apk": {
+    "file": "com.android.vending-85222538.apk",
+    "url": "https://github.com/microg/GmsCore/releases/download/v0.3.19.252432/com.android.vending-85222538.apk",
+    "size": 4219114,
+    "sha256": "8d4cd000ea32321e6a26f5aa81781d38f9a245420a46061122564b7d284fc82e"
+  }
+}

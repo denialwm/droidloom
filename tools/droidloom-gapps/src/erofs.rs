@@ -142,12 +142,12 @@ pub fn derive_worker(
     let before = inventory(&extracted)?;
     if before.keys().any(|p| {
         p.components().any(|c| {
-            ["GmsCore", "Phonesky", "GoogleServicesFramework"]
+            ["GmsCore", "Phonesky", "Companion", "GoogleServicesFramework"]
                 .iter()
                 .any(|name| c.as_os_str() == *name)
         })
     }) {
-        return Err("base already contains Google core applications".into());
+        return Err("base already contains Google or microG core applications".into());
     }
     let mut directories = BTreeSet::new();
     for (path, expected) in additions {

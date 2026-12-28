@@ -70,8 +70,9 @@ enum Command {
         spec: PathBuf,
     },
     /// Start Android over on new, empty storage. The current storage is
-    /// renamed beside it, not deleted. Google apps come with the new storage
-    /// when droidloom-gapps is installed. Asks for administrator rights.
+    /// renamed beside it, not deleted. Google apps or microG come with the
+    /// new storage when droidloom-gapps or droidloom-microg is installed.
+    /// Asks for administrator rights.
     ResetData,
     /// Update a source installation.
     Update {

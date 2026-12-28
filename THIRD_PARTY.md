@@ -72,6 +72,14 @@ license Google's APKs. The build records source and APK hashes, preserves signer
 identity and includes the supplied notices; it does not establish Google device
 certification. Keep the archive, APKs and images out of source control.
 
+The optional `droidloom-microg` package (mutually exclusive with
+`droidloom-gapps`) is built from official microG Services and microG Companion
+APKs pinned in `android/manifest/microg-lock.json`. microG Services and
+Companion are licensed under the Apache License, Version 2.0
+(`https://github.com/microg/GmsCore`). The build verifies their SHA-256 digests
+and microG release signing certificate, preserves the APKs unmodified, and
+pre-extracts their native libraries for the target architecture.
+
 Both pacman packages include Droidloom's LICENSE, the full GPLv3 text and this
 scope document under `/usr/share/licenses/<package>/`. The runtime package also
 includes the Cargo dependency notices under `rust/`. The image package retains

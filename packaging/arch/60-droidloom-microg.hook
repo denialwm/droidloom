@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = droidloom-microg
+
+[Action]
+Description = Stopping Droidloom before changing its optional microG image...
+When = PreTransaction
+Exec = /usr/lib/droidloom/droidloom-package-helper before-upgrade
+AbortOnFail

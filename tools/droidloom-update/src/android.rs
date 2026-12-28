@@ -587,6 +587,10 @@ const PATCHES: &[(&str, &str)] = &[
         "frameworks/base",
         "android/framework/0018-droidloom-host-armed-timers.patch",
     ),
+    (
+        "frameworks/base",
+        "android/framework/0019-droidloom-microg-signature-spoofing.patch",
+    ),
 ];
 #[derive(Serialize, Deserialize)]
 struct Original {

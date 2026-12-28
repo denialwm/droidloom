@@ -166,12 +166,12 @@ pub fn validate_development_inputs(spec: &CellSpec) -> Result<(), DevelopmentErr
         ));
     }
 
+    crate::gapps::validate(spec)
+        .map_err(|error| DevelopmentError::InvalidInput(error.to_string()))?;
     for name in ["system", "system_ext", "product"] {
         let image = crate::gapps::partition_image(spec, name);
         detect_read_only_filesystem(&image)?;
     }
-    crate::gapps::validate(spec)
-        .map_err(|error| DevelopmentError::InvalidInput(error.to_string()))?;
     if starts_with_magic(&spec.vendor_image, 0, &ANDROID_SPARSE_MAGIC)? {
         return Err(DevelopmentError::InvalidInput(format!(
             "{} is Android-sparse; convert it with simg2img before boot",

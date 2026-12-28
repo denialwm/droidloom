@@ -15,9 +15,12 @@
   vulkan-loader,
   wayland,
   release ? lib.importJSON ./release.json,
-  # Google apps (Play Store and Play services).
+  # Google apps (Play Store and Play services), mutually exclusive with microg.
   gapps ? false,
+  # microG Services and Companion, mutually exclusive with gapps.
+  microg ? false,
 }:
+assert !(gapps && microg);
 let
   fetch = name: fetchurl { inherit (release.${name}) url hash; };
   # Changes far less often than the rest, so each version is stored once.
@@ -43,6 +46,7 @@ stdenv.mkDerivation {
       "image"
     ]
     ++ lib.optional gapps "gapps"
+    ++ lib.optional microg "microg"
   );
   nativeBuildInputs = [
     libarchive

@@ -101,21 +101,25 @@ This changes no native ABI, output-latency reports or presentation timestamps.
 Explicitly requested larger app buffers are preserved.
 
 An optional `gapps_dir` in the root-owned cell specification selects a derived
-`product`/`system_ext` image pair before Android init starts. `system` and `vendor`
-retain their normal sources. The add-on manifest binds all three base partitions
-and both derived outputs to exact hashes, Android SDK and native architecture.
-Its files and ancestors must be root-owned, without symlinks or group/other write
-access. Missing or mismatched selected images fail startup. Omission uses the
-base images; installing the optional package does not edit the specification.
+add-on before Android init starts: `product` and `system_ext` for
+`droidloom-gapps` (`/usr/lib/droidloom/addons/gapps`), or `product` only for
+`droidloom-microg` (`/usr/lib/droidloom/addons/microg`, leaving `system_ext`
+on the base image). `system` and `vendor` retain their normal sources. The
+add-on manifest binds all three base partitions and every derived output to
+exact hashes, Android SDK and native architecture. Its files and ancestors
+must be root-owned, without symlinks or group/other write access. Missing or
+mismatched selected images fail startup. Omission uses the base images;
+installing an optional package never switches already-initialized storage.
 Read-only Android image mounts detect raw ext4 or EROFS from the filesystem
 magic, including the selected add-on images.
 
-The first GApps activation refuses already initialized Android data. A marker
-inside the cell-owned data directory records selected packages, signers and manifest
-identity. Changing signers/selection or disabling the add-on requires fresh data
-or a suitable backup; images alone cannot roll back Google updates in `/data`.
-Manifest changes invalidate only the selected Google applications' parser cache.
-The runtime never deletes accounts or installed app updates as a side effect.
+The first GApps or microG activation refuses already initialized Android data.
+A marker inside the cell-owned data directory records the variant, selected
+packages, signers and manifest identity. Changing variants, signers/selection
+or disabling the add-on requires fresh data (`droidloomctl reset-data`) or a
+suitable backup; images alone cannot roll back updates in `/data`. Manifest
+changes invalidate only the selected add-on applications' parser cache. The
+runtime never deletes accounts or installed app updates as a side effect.
 
 The supervisor builds the complete tree before exec. Writable Android state is
 bind-mounted from root-private host directories, sharing host capacity without
