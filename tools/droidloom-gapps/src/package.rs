@@ -145,6 +145,7 @@ pub fn build(
     if !storage.is_absolute() {
         return Err("DROIDLOOM_PACKAGE_WORK must be an absolute path".into());
     }
+    let storage = storage.canonicalize().unwrap_or(storage);
     fs::create_dir_all(&storage)?;
     let podman = || {
         let mut command = Command::new("podman");

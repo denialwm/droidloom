@@ -71,6 +71,12 @@ enum Action {
         /// Build Teto directly from a local Git checkout, including edits.
         #[arg(long, conflicts_with = "component")]
         native_bridge_source: Option<PathBuf>,
+        /// Candidate number (pkgrel R.N) for phone test builds outside a release.
+        #[arg(long, conflicts_with = "component")]
+        candidate: Option<u32>,
+        /// Write built packages into this directory instead of dist/arch/...
+        #[arg(long)]
+        destination: Option<PathBuf>,
     },
     /// Pack a phone test payload (droidloom-update candidate-stage) as the
     /// package pair, with the release's recipe in the same Arch builder.
@@ -335,7 +341,7 @@ fn build_workspace(repo: &Path) -> Result<PathBuf> {
     if !work.is_absolute() {
         return Err("DROIDLOOM_PACKAGE_WORK must be an absolute path".into());
     }
-    Ok(work)
+    Ok(work.canonicalize().unwrap_or(work))
 }
 fn copy_inputs(repo: &Path, snapshot: &Path) -> Result<()> {
     fs::create_dir_all(snapshot)?;
@@ -371,6 +377,8 @@ fn build(
     source_cache: Option<PathBuf>,
     components: Vec<components::Component>,
     native_bridge_source: Option<PathBuf>,
+    candidate: Option<u32>,
+    destination: Option<PathBuf>,
 ) -> Result<()> {
     let started = Instant::now();
     require_user()?;
@@ -417,7 +425,8 @@ fn build(
     let work = build_workspace(&repo)?;
     fs::create_dir_all(&work)?;
     // One build per architecture; x86_64 and aarch64 may build together.
-    let _lock = lock(&work, architecture, false)?;
+    // A phone candidate waits politely if a release build is using the cache.
+    let _lock = lock(&work, architecture, candidate.is_some())?;
     let snapshot = work.join(format!("source-{}", architecture.name()));
     let baseline = if components.is_empty() {
         None
@@ -478,8 +487,9 @@ fn build(
             }
         }
     }
-    let output = version.output(&repo);
+    let output = destination.unwrap_or_else(|| version.output(&repo));
     fs::create_dir_all(&output)?;
+    let output = output.canonicalize()?;
     if fs::read_dir(&output)?
         .any(|e| e.is_ok_and(|e| e.path().extension() == Some(OsStr::new("zst"))))
     {
@@ -561,6 +571,11 @@ fn build(
         .arg(format!("{}:/build:rw", cache.display()))
         .arg("--volume")
         .arg(format!("{}:/output:rw", output.display()));
+    if let Some(number) = candidate.filter(|&n| n > 0) {
+        container
+            .arg("--env")
+            .arg(format!("DROIDLOOM_CANDIDATE={number}"));
+    }
     if let Some(sysroot) = &sysroot {
         container
             .arg("--volume")
@@ -1031,6 +1046,8 @@ fn execute() -> Result<()> {
             clean,
             source_cache,
             native_bridge_source,
+            candidate,
+            destination,
         } => build(
             source,
             Target {
@@ -1043,6 +1060,8 @@ fn execute() -> Result<()> {
             source_cache,
             component,
             native_bridge_source,
+            candidate,
+            destination,
         ),
         Action::Candidate {
             payload,

@@ -158,7 +158,11 @@ pub fn stage(
         &host,
         stage.path(),
     )?;
-    package_layout(repo, &host, stage.path(), arch, recipe, None)?;
+    let candidate = std::env::var("DROIDLOOM_CANDIDATE")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|&number| number > 0);
+    package_layout(repo, &host, stage.path(), arch, recipe, candidate)?;
     package_notices(repo, &work, &inputs, stage.path())?;
     if destination.exists() {
         fs::remove_dir_all(destination)?;
