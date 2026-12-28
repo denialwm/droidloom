@@ -32,7 +32,7 @@ index a483cce..6c2c5dd 100644
  
      /**
 diff --git a/services/core/java/com/android/server/wm/WindowManagerService.java b/services/core/java/com/android/server/wm/WindowManagerService.java
-index 9ebefe8..1ff66dc 100644
+index 9ebefe8..0383065 100644
 --- a/services/core/java/com/android/server/wm/WindowManagerService.java
 +++ b/services/core/java/com/android/server/wm/WindowManagerService.java
 @@ -8658,6 +8658,16 @@ public class WindowManagerService extends IWindowManager.Stub
@@ -44,7 +44,7 @@ index 9ebefe8..1ff66dc 100644
 +            synchronized (mGlobalLock) {
 +                WindowState target = mWindowMap.get(window);
 +                Task task = target == null ? null : target.getTask();
-+                return target != null && target.mOwnerUid == uid && task != null
++                return target != null && target.getOwningUid() == uid && task != null
 +                        ? task.mTaskId : 0;
 +            }
 +        }

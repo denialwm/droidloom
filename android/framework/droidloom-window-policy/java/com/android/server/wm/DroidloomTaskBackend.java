@@ -549,7 +549,8 @@ final class DroidloomTaskBackend {
                     mService.resizeTask(task.mTaskId, bounds, 0 /* RESIZE_MODE_SYSTEM */);
                     break;
                 case 3:
-                    mService.removeTask(task, "droidloom-host-close");
+                    mService.removeTask(task, "droidloom-host-close",
+                            Process.SYSTEM_UID, Process.INVALID_PID);
                     break;
                 case 4:
                 case 5:
@@ -735,7 +736,7 @@ final class DroidloomTaskBackend {
         final ActionChain chain = mService.mChainTracker.startTransit("droidloom-host-visibility");
         final TransitionController transitions = mService.getTransitionController();
         final Transition transition = !chain.isCollecting()
-                && transitions.isShellTransitionsEnabled()
+                && !transitions.isFlushing()
                 ? transitions.createTransition(hidden ? TRANSIT_TO_BACK : TRANSIT_TO_FRONT) : null;
         if (transition != null) {
             chain.attachTransition(transition);

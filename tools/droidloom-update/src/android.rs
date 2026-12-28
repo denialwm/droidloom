@@ -211,6 +211,10 @@ const PATCHES: &[(&str, &str)] = &[
         "android/aosp-patches/0003-connectivity-offline-rcu.patch",
     ),
     (
+        "packages/modules/Connectivity",
+        "android/aosp-patches/0054-connectivity-bpf-kernel-7-3.patch",
+    ),
+    (
         "system/netd",
         "android/aosp-patches/0006-netd-cell-kernel-policy.patch",
     ),

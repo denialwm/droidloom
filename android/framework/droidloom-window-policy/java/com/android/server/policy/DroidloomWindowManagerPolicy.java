@@ -606,7 +606,7 @@ public final class DroidloomWindowManagerPolicy implements WindowManagerPolicy {
     // Preserve Android credential locking for apps allowing lock while screen-on.
     @Override public boolean hasNavigationBar() { return false; }
     @Override public void setAllowLockscreenWhenOn(int displayId, boolean allow) {
-        if (UserManager.isVisibleBackgroundUsersEnabled()
+        if (UserManager.isVisibleBackgroundFullUsersEnabled()
                 && LocalServices.getService(UserManagerInternal.class)
                         .getUserAssignedToDisplay(displayId) != mCurrentUser) return;
         command(ALLOW_LOCKSCREEN_WHEN_ON, displayId, 0, allow);
@@ -637,7 +637,7 @@ public final class DroidloomWindowManagerPolicy implements WindowManagerPolicy {
     @Override public void dumpDebug(ProtoOutputStream proto, long fieldId) {
         long token = proto.start(fieldId);
         mKeyguard.dumpDebug(proto,
-                android.internal.perfetto.protos.Windowmanagerservice.WindowManagerPolicyProto.KEYGUARD_DELEGATE);
+                com.android.internal.tracing.winscope.protos.Windowmanagerservice.WindowManagerPolicyProto.KEYGUARD_DELEGATE);
         proto.end(token);
     }
 }

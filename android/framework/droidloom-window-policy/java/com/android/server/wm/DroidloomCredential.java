@@ -397,7 +397,7 @@ final class DroidloomCredential {
             synchronized (service.mGlobalLock) {
                 if (resultTo.finishing) return;
                 resultTo.sendResult(Process.INVALID_UID, resultWho, requestCode, code, data,
-                        null /* callerToken */, null /* dataGrants */);
+                        null /* callerToken */, null /* dataGrants */, null /* callerInfo */);
             }
         }
     }
@@ -425,7 +425,7 @@ final class DroidloomCredential {
                     || (fragment != null && fragment.startsWith(SETTINGS_PASSWORD + "ChooseLock"))) {
                 if (resultTo != null) {
                     resultTo.sendResult(Process.INVALID_UID, resultWho, requestCode,
-                            Activity.RESULT_CANCELED, null, null, null);
+                            Activity.RESULT_CANCELED, null, null, null, null);
                 }
                 boolean none = NONE.equals(state);
                 WORKER.execute(() -> notice(context, none));

@@ -1,0 +1,51 @@
+Subject: [PATCH] Connectivity: load 7.3+ netd BPF programs on Android 17 QPR2
+
+In Android 17 QPR2 (API level 26Q4), netd.c caps the 26Q2 ingress/stats,
+getsockopt/prog, and setsockopt/prog variants at kernel < 7.3 while gating
+their 7.3+ replacements behind 27Q2. On Linux 7.3+ kernels (such as Linux 7.4),
+NetBpfLoad skips both variants and leaves those three programs unpinned, so
+netd fails to attach them at boot. Lower the 7.3+ variants' minimum API level
+from 27Q2 to 26Q2, matching sockops/prog and egress/stats.
+
+diff --git a/bpf/progs/netd.c b/bpf/progs/netd.c
+index 3dc2d2d..fcdc605 100644
+--- a/bpf/progs/netd.c
++++ b/bpf/progs/netd.c
+@@ -1089,10 +1089,10 @@ function long bpf_traffic_account(struct __sk_buff* skb,
+ 
+ // ----- ingress/stats -----
+ 
+-// Android 27Q2+ 7.3+ (full featured + without tcpAccECN)
+-DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 7_3, INF, 27Q2, MAXAPI)
++// Android 26Q2+ 7.3+ (full featured + without tcpAccECN)
++DEFINE_NETD_BPF_PROG_RANGES(ingress, stats, 7_3, INF, 26Q2, MAXAPI)
+ (struct __sk_buff* skb) {
+-    return bpf_traffic_account(skb, INGRESS, KVER_7_3, API(27Q2));
++    return bpf_traffic_account(skb, INGRESS, KVER_7_3, API(26Q2));
+ }
+ 
+ // Android 26Q2+ 6.12.75+/6.18 (full featured + tcpAccECN)
+@@ -1575,9 +1575,9 @@ function long inet_getsockopt(struct bpf_sockopt *ctx,
+     return BPF_ALLOW;
+ }
+ 
+-DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 7_3, INF, 27Q2, MAXAPI)
++DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 7_3, INF, 26Q2, MAXAPI)
+ (struct bpf_sockopt *ctx) {
+-    return inet_getsockopt(ctx, KVER_7_3, API(27Q2));
++    return inet_getsockopt(ctx, KVER_7_3, API(26Q2));
+ }
+ 
+ DEFINE_NETD_BPF_PROG_RANGES(getsockopt, prog, 6_1, 7_3, 26Q2, MAXAPI)
+@@ -1684,9 +1684,9 @@ function long inet_setsockopt(struct bpf_sockopt *ctx,
+     return BPF_ALLOW;
+ }
+ 
+-DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 7_3, INF, 27Q2, MAXAPI)
++DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 7_3, INF, 26Q2, MAXAPI)
+ (struct bpf_sockopt *ctx) {
+-    return inet_setsockopt(ctx, KVER_7_3, API(27Q2));
++    return inet_setsockopt(ctx, KVER_7_3, API(26Q2));
+ }
+ 
+ DEFINE_NETD_BPF_PROG_RANGES(setsockopt, prog, 6_1, 7_3, 26Q2, MAXAPI)

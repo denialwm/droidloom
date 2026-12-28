@@ -20,7 +20,6 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.provider.Settings;
-import android.util.Pair;
 import android.util.Slog;
 import android.util.TypedValue;
 import com.android.internal.widget.LockPatternUtils;
@@ -30,8 +29,8 @@ import com.android.systemui.monet.ColorScheme;
 import com.android.systemui.monet.DynamicColors;
 import com.google.ux.material.libmonet.dynamiccolor.DynamicColor;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -264,8 +263,8 @@ public final class DroidloomFrameworkControl {
                         DYNAMIC_OVERLAY_OWNER, DYNAMIC_OVERLAY_NAME, DYNAMIC_OVERLAY_OWNER).build();
                 assignPaletteColors(fabricated, DynamicColors.getAllNeutralPalette(), light, dark);
                 assignPaletteColors(fabricated, DynamicColors.getAllAccentPalette(), light, dark);
+                assignPaletteColors(fabricated, DynamicColors.getAllErrorPalette(), light, dark);
                 assignPaletteColors(fabricated, DynamicColors.getAllDynamicColorsMapped(), light, dark);
-                assignPaletteColors(fabricated, DynamicColors.getFixedColorsMapped(), light, dark);
                 assignPaletteColors(fabricated, DynamicColors.getCustomColorsMapped(), light, dark);
                 OverlayManagerTransaction tx = new OverlayManagerTransaction.Builder()
                         .registerFabricatedOverlay(fabricated)
@@ -289,13 +288,13 @@ public final class DroidloomFrameworkControl {
     }
 
     private static void assignPaletteColors(FabricatedOverlay overlay,
-            List<Pair<String, DynamicColor>> colors, ColorScheme light, ColorScheme dark) {
-        for (Pair<String, DynamicColor> entry : colors) {
-            String prefix = "android:color/system_" + entry.first;
+            Map<String, DynamicColor> colors, ColorScheme light, ColorScheme dark) {
+        for (Map.Entry<String, DynamicColor> entry : colors.entrySet()) {
+            String prefix = "android:color/system_" + entry.getKey();
             overlay.setResourceValue(prefix + "_light", TypedValue.TYPE_INT_COLOR_ARGB8,
-                    entry.second.getArgb(light.getMaterialScheme()), null);
+                    entry.getValue().getArgb(light.getMaterialScheme()), null);
             overlay.setResourceValue(prefix + "_dark", TypedValue.TYPE_INT_COLOR_ARGB8,
-                    entry.second.getArgb(dark.getMaterialScheme()), null);
+                    entry.getValue().getArgb(dark.getMaterialScheme()), null);
         }
     }
 }
