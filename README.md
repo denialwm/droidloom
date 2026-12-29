@@ -23,6 +23,28 @@ Available as an **early preview** for Arch Linux, Ubuntu, Debian, Fedora, openSU
 and NixOS on x86_64, and Arch Linux ARM on aarch64. **[Install it](#install-the-preview)** ·
 **[Latest release](https://github.com/denialwm/droidloom/releases/latest)**
 
+## Linux runs the system. Android runs apps.
+
+Droidloom is for the Android apps you still need. Everything else is your Linux
+system's job, and we keep moving more of it there.
+
+- **The host decides.** Windows, files, sound, cameras, notifications and the
+  lock screen follow your Linux system. Android asks; it does not own them.
+- **Calls, messages and contacts belong to the host.** They have to work when
+  Android is stopped. Droidloom leaves out Android's own phone, messages,
+  contacts, calendar, clock, camera and gallery apps.
+- **If a program runs on Linux, run it on Linux.** File sharing, phone links and
+  sync work better on the host, which is on your network. Android sits behind it
+  and takes no connections from outside.
+- **Google is optional.** Google apps are a separate package, and nothing in
+  Droidloom needs them.
+- **Android's system side gets smaller.** Where the host can do a job, it takes
+  that job over, until Android keeps only what apps need to run.
+
+So we decline requests to give Android a job the host already does. An app that
+does not work, or does not fit in with your desktop, is what we want to hear
+about.
+
 ## Yes, NVIDIA too.
 
 Android's Vulkan runs on your host's NVIDIA driver through
