@@ -8,7 +8,7 @@ pkgdesc="Droidloom's window: whether Android runs, its apps, and how each runs"
 arch=(@ARCH@)
 url='https://github.com/denialwm/droidloom'
 license=(GPL-3.0-or-later)
-depends=(glibc gcc-libs wayland libxkbcommon fontconfig
+depends=(glibc libgcc wayland libxkbcommon fontconfig
   vulkan-icd-loader)
 options=(!strip !debug !lto)
 
