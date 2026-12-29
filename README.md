@@ -36,8 +36,8 @@ system's job, and we keep moving more of it there.
 - **If a program runs on Linux, run it on Linux.** File sharing, phone links and
   sync work better on the host, which is on your network. Android sits behind it
   and takes no connections from outside.
-- **Google is optional.** Google apps are a separate package, and nothing in
-  Droidloom needs them.
+- **Google is optional, and not recommended.** Google apps are a separate
+  package, and nothing in Droidloom needs them.
 - **Android's system side gets smaller.** Where the host can do a job, it takes
   that job over, until Android keeps only what apps need to run.
 
