@@ -359,6 +359,45 @@ level before the first window's, unless something else wrote the backlight
 meanwhile. Without a backlight the broker says so and Android's brightness
 stays inside it.
 
+## Contacts
+
+`"host_contacts": true` in `cell.json` makes the host's contacts Android's. It
+is off unless asked for; `droidloomctl contacts on|off` sets it through the
+package helper, and setup and updates keep it. An `android_file_overrides` entry
+with `"only_with": "host_contacts"` is mounted only then: the packaged
+`contacts/ContactsProvider.apk`, AOSP's contacts provider with
+`android/aosp-patches/0055-contacts-provider-from-the-host.patch` and
+`android/framework/droidloom-contacts`. Without the choice Android runs the
+provider of its image.
+
+`droidloom-devices.socket` owns `%t/droidloom/contacts.sock`. The supervisor
+binds it at `/dev/socket/droidloom-framework-host/contacts` with the choice
+only. `system_server` hands it to the contacts provider as host channel 10.
+Records are DLDEV001. The broker sends every contact Android may see when the
+provider connects, and all of them again half a second after the last change to
+the folder: `ContactsCard` with the contact's identifier (its `UID`, or its
+place in the folder without one), its vCard in `ContactsText` parts, and
+`ContactsEnd` after the last. The provider sends nothing back.
+
+The provider writes each card as a raw contact of the local account with the
+identifier as its source id and the card's hash in `sync1`, so only a changed
+card is written again. It refuses every other writer of these rows, and lets no
+other row have a source id in the local account. What Android keeps about a
+contact (starred, pinned, ringtone, voicemail) stays writable. The rows are in
+`host_contacts.db` and the photos in `files/host`, beside the untouched
+`contacts2.db` and `photos` of Android's own provider; the call log and
+voicemail are shared by both.
+
+A Google account gets no contacts: its sync adapter's writes fail, a contact an
+app saves there goes to the local account, and the provider turns the account's
+contacts sync off. The default account for new contacts is the local one.
+
+`HostContactsActivity` in the same package answers Android's intents to view,
+edit and add a contact. It sends one message on the links channel (7):
+`contact:IDENTIFIER` for a contact of the host, else a vCard of at most 16384
+bytes. The presenter writes the card to `$XDG_RUNTIME_DIR/droidloom/contact.vcf`
+and opens it through the desktop portal, with an activation token.
+
 ## Credential prompts
 
 Android never shows its own credential screen. An Android app that asks to

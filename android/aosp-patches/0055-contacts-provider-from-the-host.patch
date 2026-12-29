@@ -1,0 +1,268 @@
+diff --git a/Android.bp b/Android.bp
+index 734a033..7fab6b9 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -10,6 +10,7 @@ android_app {
+     srcs: [
+         "src/**/*.java",
+         "src/com/android/providers/contacts/EventLogTags.logtags",
++        ":droidloom-host-contacts-sources",
+     ],
+     libs: [
+         "ext",
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index af5bf33..53b5bc9 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -17,6 +17,7 @@
+     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+     <uses-permission android:name="android.permission.READ_PRIVILEGED_PHONE_STATE" />
+     <uses-permission android:name="android.permission.READ_SYNC_SETTINGS" />
++    <uses-permission android:name="android.permission.WRITE_SYNC_SETTINGS" />
+     <uses-permission android:name="android.permission.SEND_CALL_LOG_CHANGE" />
+     <uses-permission android:name="android.permission.UPDATE_APP_OPS_STATS" />
+     <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+@@ -202,6 +203,40 @@
+             </intent-filter>
+         </activity>
+ 
++        <!-- The host's contacts app shows, edits and adds contacts. In a task of
++             its own, so the asking app stays on top of its own. -->
++        <activity android:name=".HostContactsActivity"
++                  android:label="@string/provider_label"
++                  android:exported="true"
++                  android:excludeFromRecents="true"
++                  android:launchMode="singleInstance"
++                  android:taskAffinity="droidloom.contacts"
++                  android:theme="@android:style/Theme.NoDisplay">
++            <intent-filter>
++                <action android:name="android.intent.action.VIEW"/>
++                <action android:name="android.intent.action.EDIT"/>
++                <action android:name="android.intent.action.INSERT_OR_EDIT"/>
++                <action android:name="android.provider.action.QUICK_CONTACT"/>
++                <category android:name="android.intent.category.DEFAULT"/>
++                <data android:mimeType="vnd.android.cursor.item/contact"/>
++                <data android:mimeType="vnd.android.cursor.item/raw_contact"/>
++                <data android:mimeType="vnd.android.cursor.item/person"/>
++            </intent-filter>
++            <intent-filter>
++                <action android:name="android.intent.action.INSERT"/>
++                <category android:name="android.intent.category.DEFAULT"/>
++                <data android:mimeType="vnd.android.cursor.dir/contact"/>
++                <data android:mimeType="vnd.android.cursor.dir/raw_contact"/>
++                <data android:mimeType="vnd.android.cursor.dir/person"/>
++            </intent-filter>
++            <intent-filter>
++                <action android:name="com.android.contacts.action.SHOW_OR_CREATE_CONTACT"/>
++                <category android:name="android.intent.category.DEFAULT"/>
++                <data android:scheme="tel"/>
++                <data android:scheme="mailto"/>
++            </intent-filter>
++        </activity>
++
+         <provider android:name=".debug.DumpFileProvider"
+                   android:authorities="com.android.contacts.dumpfile"
+                   android:exported="true"/>
+diff --git a/src/com/android/providers/contacts/ContactsDatabaseHelper.java b/src/com/android/providers/contacts/ContactsDatabaseHelper.java
+index 804fbb4..10823f4 100644
+--- a/src/com/android/providers/contacts/ContactsDatabaseHelper.java
++++ b/src/com/android/providers/contacts/ContactsDatabaseHelper.java
+@@ -926,7 +926,7 @@ public class ContactsDatabaseHelper extends SQLiteOpenHelper {
+ 
+     private static final String TAG = "ContactsDatabaseHelper";
+ 
+-    private static final String DATABASE_NAME = "contacts2.db";
++    private static final String DATABASE_NAME = HostContacts.DATABASE_NAME;
+ 
+     private static ContactsDatabaseHelper sSingleton = null;
+ 
+diff --git a/src/com/android/providers/contacts/ContactsProvider2.java b/src/com/android/providers/contacts/ContactsProvider2.java
+index dad95d1..0cc4f1e 100644
+--- a/src/com/android/providers/contacts/ContactsProvider2.java
++++ b/src/com/android/providers/contacts/ContactsProvider2.java
+@@ -1950,6 +1950,7 @@ public class ContactsProvider2 extends AbstractContactsProvider
+         }
+ 
+         ContactsPackageMonitor.start(getContext());
++        new HostContacts(getContext()).start();
+ 
+         return true;
+     }
+@@ -1997,7 +1998,8 @@ public class ContactsProvider2 extends AbstractContactsProvider
+                 createPhotoPriorityResolver(context), mNameSplitter);
+         mProfileAggregator.setEnabled(ContactsProperties.aggregate_contacts().orElse(true));
+         mSearchIndexManager = new SearchIndexManager(this);
+-        mContactsPhotoStore = new PhotoStore(getContext().getFilesDir(), mContactsHelper);
++        mContactsPhotoStore =
++                new PhotoStore(HostContacts.photos(getContext()), mContactsHelper);
+         mProfilePhotoStore =
+                 new PhotoStore(new File(getContext().getFilesDir(), "profile"), mProfileHelper);
+ 
+@@ -2101,6 +2103,7 @@ public class ContactsProvider2 extends AbstractContactsProvider
+                 switchToContactMode();
+ 
+                 updateContactsAccountCount(accounts);
++                HostContacts.stopGoogleSync(accounts);
+                 updateDirectoriesInBackground(accountsChanged);
+                 break;
+             }
+@@ -3998,6 +4001,9 @@ public class ContactsProvider2 extends AbstractContactsProvider
+         if (TextUtils.isEmpty(mimeType)) {
+             throw new IllegalArgumentException(Data.MIMETYPE + " is required");
+         }
++        if (HostContacts.keeps(mDbHelper.get().getReadableDatabase(), rawContactId)) {
++            return -1;
++        }
+         LogFields.Builder logBuilder = mLogFieldsBuilderHolder.get();
+         if (logBuilder != null) {
+             logBuilder.addMimeType(LogUtils.getMimeTypeEnum(mimeType));
+@@ -4200,6 +4206,9 @@ public class ContactsProvider2 extends AbstractContactsProvider
+         try {
+             while(c.moveToNext()) {
+                 long rawContactId = c.getLong(DataRowHandler.DataDeleteQuery.RAW_CONTACT_ID);
++                if (HostContacts.keeps(db, rawContactId)) {
++                    continue;
++                }
+                 String mimeType = c.getString(DataRowHandler.DataDeleteQuery.MIMETYPE);
+                 DataRowHandler rowHandler = getDataRowHandler(mimeType);
+                 int deleted = rowHandler.delete(db, mTransactionContext.get(), c);
+@@ -4237,7 +4246,8 @@ public class ContactsProvider2 extends AbstractContactsProvider
+                 selection, mSelectionArgs1, null, null);
+ 
+         try {
+-            if (!c.moveToFirst()) {
++            if (!c.moveToFirst() || HostContacts.keeps(db,
++                    c.getLong(DataRowHandler.DataDeleteQuery.RAW_CONTACT_ID))) {
+                 return 0;
+             }
+ 
+@@ -4880,6 +4890,14 @@ public class ContactsProvider2 extends AbstractContactsProvider
+         ArrayList<Long> localRawContactIds = new ArrayList();
+ 
+         final SQLiteDatabase db = mDbHelper.get().getWritableDatabase();
++        final List<Long> others = HostContacts.others(db, contactId);
++        if (others != null) {
++            int count = 0;
++            for (long rawContactId : others) {
++                count += deleteRawContact(rawContactId, contactId, callerIsSyncAdapter);
++            }
++            return count;
++        }
+         mSelectionArgs1[0] = Long.toString(contactId);
+         Cursor c = db.query(Tables.RAW_CONTACTS, new String[] {RawContacts._ID},
+                 RawContacts.CONTACT_ID + "=?", mSelectionArgs1,
+@@ -4913,6 +4931,9 @@ public class ContactsProvider2 extends AbstractContactsProvider
+     }
+ 
+     public int deleteRawContact(long rawContactId, long contactId, boolean callerIsSyncAdapter) {
++        if (HostContacts.keeps(mDbHelper.get().getReadableDatabase(), rawContactId)) {
++            return 0;
++        }
+         mAggregator.get().invalidateAggregationExceptionCache();
+         mProviderStatusUpdateNeeded = true;
+ 
+@@ -5653,7 +5674,7 @@ public class ContactsProvider2 extends AbstractContactsProvider
+         final String selection = RawContactsColumns.CONCRETE_ID + " = ?";
+         mSelectionArgs1[0] = Long.toString(rawContactId);
+ 
+-        values = fixUpUsageColumnsForEdit(values);
++        values = HostContacts.update(db, rawContactId, fixUpUsageColumnsForEdit(values));
+ 
+         if (!android.app.Flags.messagingLights()) {
+             values.remove(RawContacts.COLOR_FLAGS);
+@@ -5710,14 +5731,18 @@ public class ContactsProvider2 extends AbstractContactsProvider
+                 values.clear();
+                 values.putAll(originalValues);
+ 
+-                final AccountWithDataSet newAccountWithDataSet = AccountWithDataSet.get(
++                final AccountWithDataSet newAccountWithDataSet = HostContacts.account(
++                        AccountWithDataSet.get(
+                         isAccountNameChanging
+                             ? values.getAsString(RawContacts.ACCOUNT_NAME) : oldAccountName,
+                         isAccountTypeChanging
+                             ? values.getAsString(RawContacts.ACCOUNT_TYPE) : oldAccountType,
+                         isDataSetChanging
+                             ? values.getAsString(RawContacts.DATA_SET) : oldDataSet
+-                        );
++                        ), callerIsSyncAdapter);
++                if (newAccountWithDataSet.isLocalAccount()) {
++                    values.putNull(RawContacts.SOURCE_ID);
++                }
+ 
+                 // The validateAccountForContactAddition has to be done at the level of attempting
+                 // to update each raw contacts, rather than at the beginning of attempting all
+@@ -5880,6 +5905,9 @@ public class ContactsProvider2 extends AbstractContactsProvider
+         }
+ 
+         final SQLiteDatabase db = mDbHelper.get().getWritableDatabase();
++        if (HostContacts.keeps(db, c.getLong(DataRowHandler.DataUpdateQuery.RAW_CONTACT_ID))) {
++            return 0;
++        }
+ 
+         final String mimeType = c.getString(DataRowHandler.DataUpdateQuery.MIMETYPE);
+ 
+@@ -11404,11 +11432,15 @@ public class ContactsProvider2 extends AbstractContactsProvider
+                     .setLocalAccount(validationResult.isLocalAccount())
+                     .setSimAccount(validationResult.getMatchingSimAccount());
+         }
+-        account =
++        account = HostContacts.account(
+                 mAccountResolver.resolveAccountWithDataSet(
+                         validationResult,
+                         applyDefaultAccount,
+-                        shouldValidateAccountForContactAddition);
++                        shouldValidateAccountForContactAddition),
++                readBooleanQueryParameter(uri, ContactsContract.CALLER_IS_SYNCADAPTER, false));
++        if (account.isLocalAccount() && !HostContacts.refilling()) {
++            values.remove(RawContacts.SOURCE_ID);
++        }
+         final long id = mDbHelper.get().getOrCreateAccountIdInTransaction(account);
+         values.put(RawContactsColumns.ACCOUNT_ID, id);
+ 
+diff --git a/src/com/android/providers/contacts/DefaultAccountManager.java b/src/com/android/providers/contacts/DefaultAccountManager.java
+index 6189519..06728ee 100644
+--- a/src/com/android/providers/contacts/DefaultAccountManager.java
++++ b/src/com/android/providers/contacts/DefaultAccountManager.java
+@@ -110,6 +110,9 @@ public class DefaultAccountManager {
+     }
+ 
+     private boolean isValidDefaultAccount(DefaultAccountAndState defaultAccount) {
++        if (HostContacts.OWNED) {
++            return defaultAccount.getState() == DefaultAccountAndState.DEFAULT_ACCOUNT_STATE_LOCAL;
++        }
+         if (defaultAccount.getState() == DefaultAccountAndState.DEFAULT_ACCOUNT_STATE_CLOUD) {
+             return defaultAccount.getAccount() != null
+                     && isCloudAccount(defaultAccount.getAccount());
+@@ -128,6 +131,9 @@ public class DefaultAccountManager {
+      */
+     public List<Account> getEligibleCloudAccounts() {
+         List<Account> eligibleAccounts = new ArrayList<>();
++        if (HostContacts.OWNED) {
++            return eligibleAccounts;
++        }
+         Account[] systemAccounts = mAccountManager.getAccounts();
+         for (Account account : systemAccounts) {
+             if (isEligibleSystemCloudAccount(account, systemAccounts)
+@@ -144,6 +150,9 @@ public class DefaultAccountManager {
+      */
+     @NeededForTesting
+     public DefaultAccountAndState pullDefaultAccount() {
++        if (HostContacts.OWNED) {
++            return DefaultAccountAndState.ofLocal();
++        }
+         DefaultAccountAndState defaultAccount = getDefaultAccountFromDb();
+         if (isValidDefaultAccount(defaultAccount)) {
+             return defaultAccount;
+diff --git a/src/com/android/providers/contacts/FastScrollingIndexCache.java b/src/com/android/providers/contacts/FastScrollingIndexCache.java
+index 99da602..bb67622 100644
+--- a/src/com/android/providers/contacts/FastScrollingIndexCache.java
++++ b/src/com/android/providers/contacts/FastScrollingIndexCache.java
+@@ -53,7 +53,7 @@ public class FastScrollingIndexCache {
+     private static final String TAG = "LetterCountCache";
+ 
+     @VisibleForTesting
+-    static final String PREFERENCE_KEY = "LetterCountCache";
++    static final String PREFERENCE_KEY = "HostLetterCountCache";
+ 
+     /**
+      * Separator used for in-memory structure.

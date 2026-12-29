@@ -77,7 +77,9 @@ final class DroidloomHostChannels {
                 // Check credentials before accepting any bytes from an untrusted process.
                 int ime = packageUid(context, "com.android.droidloom.ime");
                 int systemui = packageUid(context, "com.android.systemui");
-                if (uid != ime && uid != systemui) continue;
+                // The host has this one only where the user chose its contacts.
+                int contacts = packageUid(context, "com.android.providers.contacts");
+                if (uid != ime && uid != systemui && uid != contacts) continue;
                 int version = client.getInputStream().read();
                 int channel = client.getInputStream().read();
                 String name;
@@ -88,13 +90,14 @@ final class DroidloomHostChannels {
                 else if (channel == 4 && uid == systemui) name = "volume";
                 else if (channel == 5 && uid == systemui) name = "brightness";
                 else if (channel == 6 && uid == systemui) name = "media";
-                else if (channel == 7 && uid == systemui) name = "links";
+                else if (channel == 7 && (uid == systemui || uid == contacts)) name = "links";
                 else if (channel == 8 && uid == systemui) name = "push";
                 else if (channel == 9 && uid == systemui) name = "widgets";
+                else if (channel == 10 && uid == contacts) name = "contacts";
                 else continue;
                 String path = "/dev/socket/droidloom-framework-host/" + name;
                 // The device brokers and widget bridge keep record boundaries; the presenter streams.
-                int type = channel == 4 || channel == 5 || channel == 9
+                int type = channel == 4 || channel == 5 || channel == 9 || channel == 10
                         ? LocalSocket.SOCKET_SEQPACKET : LocalSocket.SOCKET_STREAM;
                 try (LocalSocket host = new LocalSocket(type)) {
                     host.connect(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));

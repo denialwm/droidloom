@@ -75,6 +75,39 @@ leads from the host back to the Android app. The app's desktop entry names these
 schemes, except those an application of the host already opens. By hand:
 `droidloomctl launch PACKAGE LINK`.
 
+## Contacts
+
+Android apps can use the contacts of your computer or phone instead of ones
+Android keeps:
+
+```sh
+droidloomctl contacts on
+droidloomctl restart
+```
+
+It is off unless you turn it on, and it needs administrator authentication.
+The contacts are the vCard files (`.vcf`) in `~/.local/share/contacts` and in
+the folders in it, where the Phone app keeps them. A change shows up in Android
+about a second later.
+
+- **You choose what Android sees.** A contact with "Hide from Android apps" on in
+  the Phone app never leaves the host. Its file then says `CLASS:PRIVATE`, which
+  any contacts program can write; `CLASS:CONFIDENTIAL` counts too. Android's own
+  permission still decides which app may read the others.
+- **Android cannot change them.** An app can star a contact or give it a
+  ringtone, and that stays in Android. Viewing, editing or adding a contact
+  from an app opens the program that handles `text/vcard` on the host. A new
+  contact is only filled in there: you save it.
+- **Google gets no say.** Contacts of a Google account do not come in, and a
+  contact saved to one stays in Android. Droidloom turns contacts sync off for
+  the account.
+- An app's own contacts, such as the ones a messenger adds to show who uses it,
+  stay in Android and never reach the host.
+
+Android's previous contacts are kept, and come back with
+`droidloomctl contacts off`. Turn contacts sync on again in the account's
+settings if you want Google's too.
+
 ## Media players
 
 Each active Android media session is an MPRIS player on the session bus,

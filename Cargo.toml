@@ -17,6 +17,7 @@ members = [
     "runtime/droidloom-package-support",
     "runtime/droidloom-contracts",
     "runtime/droidloom-doctor",
+    "runtime/droidloom-host-contacts",
     "runtime/droidloom-supervisor",
     "runtime/droidloom-window-policy",
     "graphics/droidloom-composer",

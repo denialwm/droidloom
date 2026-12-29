@@ -11,6 +11,7 @@ repository.workspace = true
 droidloom-timing = { path = "../../runtime/droidloom-timing" }
 droidloom-contracts = { path = "../../runtime/droidloom-contracts" }
 droidloom-cpu-placement = { path = "../../runtime/droidloom-cpu-placement" }
+droidloom-host-contacts = { path = "../../runtime/droidloom-host-contacts" }
 droidloom-surface-bridge = { path = "../droidloom-surface-bridge" }
 ash = "0.38.0"
 drm-fourcc.workspace = true

@@ -142,6 +142,12 @@ fn compatibility(root: &Path) -> Result<(String, u16)> {
     {
         return fail("SystemUI.apk lacks the notification adapter");
     }
+    if !dex(&runtime.join("contacts/ContactsProvider.apk"))?
+        .windows(b"DROIDLOOM_HOST_CONTACTS_ABI=1;".len())
+        .any(|w| w == b"DROIDLOOM_HOST_CONTACTS_ABI=1;")
+    {
+        return fail("ContactsProvider.apk does not read the host's contacts");
+    }
     let ime = dex(&runtime.join("ime/DroidloomIME.apk"))?;
     let composer =
         fs::read(runtime.join("bin/android.hardware.graphics.composer3-service.droidloom"))?;
@@ -430,7 +436,7 @@ mod artifact_tests {
         }
         let d = tempfile::tempdir().unwrap();
         let payload = format!(
-            "DROIDLOOM_FRAMEWORK_CONTROL_ABI=1;DROIDLOOM_INPUT_ABI={java};DROIDLOOM_SYSTEMUI_ABI=1;DROIDLOOM_CLIPBOARD_ABI=1;DROIDLOOM_HOST_CHANNELS_ABI=1;DROIDLOOM_NOTIFICATIONS_ABI=3;DROIDLOOM_WINDOW_POLICY_ABI=1;DROIDLOOM_VULKAN_CAPABILITIES_ABI=2;DROIDLOOM_TASK_BACKEND_ABI=5;DROIDLOOM_NATIVE_INPUT_ABI=2;Lcom/android/server/wm/DroidloomApplicationCatalog;Lcom/android/droidloom/home/HomeActivity;ro.vendor.droidloom.surfaceflinger_tasks"
+            "DROIDLOOM_FRAMEWORK_CONTROL_ABI=1;DROIDLOOM_INPUT_ABI={java};DROIDLOOM_SYSTEMUI_ABI=1;DROIDLOOM_CLIPBOARD_ABI=1;DROIDLOOM_HOST_CONTACTS_ABI=1;DROIDLOOM_HOST_CHANNELS_ABI=1;DROIDLOOM_NOTIFICATIONS_ABI=3;DROIDLOOM_WINDOW_POLICY_ABI=1;DROIDLOOM_VULKAN_CAPABILITIES_ABI=2;DROIDLOOM_TASK_BACKEND_ABI=5;DROIDLOOM_NATIVE_INPUT_ABI=2;Lcom/android/server/wm/DroidloomApplicationCatalog;Lcom/android/droidloom/home/HomeActivity;ro.vendor.droidloom.surfaceflinger_tasks"
         );
         write(
             &d.path().join("classes.dex"),
@@ -461,6 +467,11 @@ mod artifact_tests {
             &root.join("usr/lib/droidloom/runtime/systemui/SystemUI.apk"),
         )
         .unwrap();
+        copy(
+            &jar,
+            &root.join("usr/lib/droidloom/runtime/contacts/ContactsProvider.apk"),
+        )
+        .unwrap();
         write(
             &root.join("usr/lib/droidloom/runtime/ime/home-setup"),
             b"#!/system/bin/sh\n",
@@ -473,6 +484,7 @@ mod artifact_tests {
             "ime/DroidloomHome.apk",
             "ime/home-setup",
             "systemui/SystemUI.apk",
+            "contacts/ContactsProvider.apk",
             "lib64/libinputflinger.so",
         ] {
             let d = tempfile::tempdir().unwrap();

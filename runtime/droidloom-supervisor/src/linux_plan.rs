@@ -526,7 +526,7 @@ fn mount_operations(spec: &CellSpec) -> Vec<LinuxOperation> {
             false,
         ));
     }
-    operations.extend(spec.android_file_overrides.iter().map(|file_override| {
+    operations.extend(spec.file_overrides().map(|file_override| {
         mount(
             MountKind::FileBind,
             Some(file_override.source.clone()),
@@ -832,8 +832,7 @@ fn teardown_operations(spec: &CellSpec, step: LifecycleStep) -> Vec<LinuxOperati
                 .map(|directory| directory.target.clone())
                 .collect();
             targets.extend(
-                spec.android_file_overrides
-                    .iter()
+                spec.file_overrides()
                     .rev()
                     .map(|file_override| file_override.target.clone()),
             );
@@ -921,6 +920,7 @@ mod tests {
             android_file_overrides: vec![crate::AndroidFileOverride {
                 source: "/usr/lib/droidloom/android/lib64/libbinder.so".into(),
                 target: "/system/lib64/libbinder.so".into(),
+                only_with: None,
             }],
             android_runtime_directories: vec![crate::AndroidRuntimeDirectory {
                 source: "/usr/lib/droidloom/android/runtime".into(),
@@ -929,6 +929,7 @@ mod tests {
             shared_storage_directories: Vec::new(),
             share_user_folders: false,
             isolated_root: false,
+            host_contacts: false,
             data_dir: "/var/lib/droidloom/users/1000/data".into(),
             runtime_dir: "/run/droidloom/cells/u1000".into(),
             gpu: Default::default(),

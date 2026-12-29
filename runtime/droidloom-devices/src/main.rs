@@ -1,5 +1,5 @@
 //! The host user's broker for Android's haptics, cameras, fingerprints,
-//! location and screen brightness.
+//! location, screen brightness and contacts.
 //!
 //! Android's vibrator service sends patterns on one socket; they go to
 //! hapticd on the system bus, over one connection kept for the broker's life
@@ -15,9 +15,11 @@
 //! a fourth for the host's screen lock when an Android app wants the device
 //! credential ([`credential`]). Android's GNSS service gets dmail's
 //! positions on a fifth ([`location`]). Droidloom's SystemUI sets the
-//! host's backlight on a sixth ([`brightness`]).
+//! host's backlight on a sixth ([`brightness`]). Its contacts provider gets
+//! the user's vCards on a seventh ([`contacts`]).
 
 mod brightness;
+mod contacts;
 mod credential;
 mod fingerprint;
 mod location;
@@ -56,7 +58,7 @@ const MAX_CLIENTS: usize = 8;
 
 #[derive(Parser)]
 #[command(
-    about = "Host user's broker for Android's haptics, cameras, fingerprints, location and brightness"
+    about = "Host user's broker for Android's haptics, cameras, fingerprints, location, brightness and contacts"
 )]
 struct Arguments {
     /// Haptics socket, when not started by its socket unit.
@@ -77,6 +79,9 @@ struct Arguments {
     /// Brightness socket, when not started by its socket unit.
     #[arg(long)]
     brightness_socket: Option<PathBuf>,
+    /// Contacts socket, when not started by its socket unit.
+    #[arg(long)]
+    contacts_socket: Option<PathBuf>,
     /// Host UID of Android's vibrator service (system).
     #[arg(long)]
     haptics_uid: Option<u32>,
@@ -95,6 +100,9 @@ struct Arguments {
     /// Host UID of system_server, which hands SystemUI the brightness socket.
     #[arg(long)]
     brightness_uid: Option<u32>,
+    /// Host UID of system_server, which hands the contacts provider its socket.
+    #[arg(long)]
+    contacts_uid: Option<u32>,
 }
 
 /// Who may connect to an endpoint.
@@ -123,6 +131,7 @@ impl Arguments {
             Endpoint::Credential => return Peer::Host(self.credential_uid),
             Endpoint::Location => (self.location_uid, aid::GPS),
             Endpoint::Brightness => (self.brightness_uid, aid::SYSTEM),
+            Endpoint::Contacts => (self.contacts_uid, aid::SYSTEM),
         };
         uid.map_or(Peer::Android(android), Peer::Host)
     }
@@ -136,6 +145,7 @@ enum Endpoint {
     Credential,
     Location,
     Brightness,
+    Contacts,
 }
 
 /// The system bus, connected when first needed and again after a failure.
@@ -441,6 +451,7 @@ fn endpoint_of(path: &Path) -> Option<Endpoint> {
         "credential.sock" => Some(Endpoint::Credential),
         "location.sock" => Some(Endpoint::Location),
         "brightness.sock" => Some(Endpoint::Brightness),
+        "contacts.sock" => Some(Endpoint::Contacts),
         _ => None,
     }
 }
@@ -494,13 +505,16 @@ fn listeners(arguments: &Arguments) -> io::Result<Vec<(Endpoint, SeqPacketListen
         if let Some(path) = &arguments.brightness_socket {
             listeners.push((Endpoint::Brightness, bind(path)?));
         }
+        if let Some(path) = &arguments.contacts_socket {
+            listeners.push((Endpoint::Contacts, bind(path)?));
+        }
         return Ok(listeners);
     }
     let count: i32 = std::env::var("LISTEN_FDS")
         .ok()
         .and_then(|value| value.parse().ok())
-        .filter(|count| (1..=6).contains(count))
-        .ok_or_else(|| io::Error::other("devices needs one to six activation sockets"))?;
+        .filter(|count| (1..=7).contains(count))
+        .ok_or_else(|| io::Error::other("devices needs one to seven activation sockets"))?;
     let mut listeners = Vec::new();
     for raw in 3..3 + count {
         // SAFETY: fcntl validates the inherited descriptor before we own it.
@@ -532,6 +546,7 @@ fn run(arguments: &Arguments) -> io::Result<()> {
             Endpoint::Credential,
             Endpoint::Location,
             Endpoint::Brightness,
+            Endpoint::Contacts,
         ]
         .map(|endpoint| arguments.peer(endpoint).uid()),
     )?;
@@ -586,6 +601,7 @@ fn run(arguments: &Arguments) -> io::Result<()> {
                         Endpoint::Credential => credential::serve(&socket),
                         Endpoint::Location => location::serve(&Arc::new(socket)),
                         Endpoint::Brightness => brightness::serve(&Arc::new(socket), &bus),
+                        Endpoint::Contacts => contacts::serve(&socket),
                         _ => serve(&socket, endpoint, &haptics, &bus),
                     };
                     if let Err(error) = served {
@@ -678,6 +694,10 @@ mod tests {
         assert!(matches!(
             endpoint_of(Path::new("/run/user/1000/droidloom/brightness.sock")),
             Some(Endpoint::Brightness)
+        ));
+        assert!(matches!(
+            endpoint_of(Path::new("/run/user/1000/droidloom/contacts.sock")),
+            Some(Endpoint::Contacts)
         ));
         assert!(endpoint_of(Path::new("/run/user/1000/droidloom/audio.sock")).is_none());
     }

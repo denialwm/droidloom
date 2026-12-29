@@ -17,6 +17,16 @@ filegroup {
     visibility: ["//frameworks/base/services:__subpackages__"],
 }
 
+// Added to Android's contacts provider, which then has the host's contacts.
+filegroup {
+    name: "droidloom-host-contacts-sources",
+    srcs: [
+        "android/framework/droidloom-contacts/src/**/*.java",
+        "android/framework/host-channels/src/**/*.java",
+    ],
+    visibility: ["//packages/providers/ContactsProvider"],
+}
+
 rust_ffi_static {
     name: "libdroidloom_window_policy",
     crate_name: "droidloom_window_policy",

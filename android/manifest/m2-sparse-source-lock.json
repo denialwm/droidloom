@@ -1125,7 +1125,9 @@
         "current/androidx/m2repository/androidx/annotation/annotation-jvm/1.11.0-rc01",
         "extensions/19/public",
         "extensions/19/system",
+        "8/public",
         "9/public",
+        "14/public",
         "28/public",
         "extensions/19/module-lib",
         "extensions/19/system-server",
@@ -2094,6 +2096,34 @@
       "name": "platform/prebuilts/ndk",
       "commit": "a43fadc73493b1a02ceda8ea47bd42ccd6ac6944",
       "purpose": "NDK cpufeatures sources linked into ANGLE's compression utilities"
+    },
+    {
+      "path": "packages/providers/ContactsProvider",
+      "name": "platform/packages/providers/ContactsProvider",
+      "commit": "c0988b545c9fd3f920f1c6b1204a5fe613b0292e",
+      "purpose": "Android's contacts provider, rebuilt from the base image's tag to hold the host's contacts",
+      "sparse_paths": [
+        "res",
+        "src"
+      ]
+    },
+    {
+      "path": "frameworks/opt/vcard",
+      "name": "platform/frameworks/opt/vcard",
+      "commit": "03da45eba34a90ad59b4d6a807e7d0ba658f089a",
+      "purpose": "vCard reader and writer of the contacts provider",
+      "sparse_paths": [
+        "java"
+      ]
+    },
+    {
+      "path": "frameworks/ex",
+      "name": "platform/frameworks/ex",
+      "commit": "1efab5b328706ec2152bb540cdddde20e7857cdc",
+      "purpose": "android-common library linked by the contacts provider",
+      "sparse_paths": [
+        "common"
+      ]
     }
   ]
 }

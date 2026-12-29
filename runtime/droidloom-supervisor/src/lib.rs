@@ -85,6 +85,17 @@ pub struct AndroidFileOverride {
     /// Normalized absolute path inside an immutable Android partition, of the
     /// same kind as `source`.
     pub target: PathBuf,
+    /// The choice it belongs to. Without that choice Android has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_with: Option<Choice>,
+}
+
+/// A choice of the user that some of Android's files depend on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    /// `CellSpec::host_contacts`.
+    HostContacts,
 }
 
 /// One package-owned directory projected read-only into Android's private
@@ -245,6 +256,9 @@ pub struct CellSpec {
     /// it what only its own root may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolated_root: bool,
+    /// Android's contacts are the ones on the host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_contacts: bool,
     /// Private host parent containing direct `data` and `metadata` directories.
     /// Android shares their host filesystem capacity; no writable disk images.
     pub data_dir: PathBuf,
@@ -268,6 +282,16 @@ impl CellSpec {
     /// Return the stable v1 identifier for this specification.
     pub fn id(&self) -> CellId {
         CellId::for_host_uid(self.host_uid)
+    }
+
+    /// The files put over Android's own, for what the user chose.
+    pub fn file_overrides(&self) -> impl DoubleEndedIterator<Item = &AndroidFileOverride> {
+        self.android_file_overrides
+            .iter()
+            .filter(|file| match file.only_with {
+                None => true,
+                Some(Choice::HostContacts) => self.host_contacts,
+            })
     }
 
     /// The numbers Android's users have on the host in this cell.
@@ -791,6 +815,7 @@ mod tests {
             shared_storage_directories: Vec::new(),
             share_user_folders: false,
             isolated_root: false,
+            host_contacts: false,
             data_dir: "/var/lib/droidloom/users/1000/data".into(),
             runtime_dir: "/run/droidloom/cells/u1000".into(),
             gpu: Default::default(),
@@ -945,24 +970,47 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_belongs_to_a_choice_waits_for_it() {
+        let mut spec = spec();
+        spec.android_file_overrides = serde_json::from_str(
+            r#"[{"source": "/usr/lib/droidloom/a", "target": "/system/a"},
+                {"source": "/usr/lib/droidloom/b", "target": "/system/b",
+                 "only_with": "host_contacts"}]"#,
+        )
+        .unwrap();
+        let targets = |spec: &CellSpec| {
+            spec.file_overrides()
+                .map(|file| file.target.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(targets(&spec), [Path::new("/system/a")]);
+        spec.host_contacts = true;
+        assert_eq!(targets(&spec), [Path::new("/system/a"), Path::new("/system/b")]);
+    }
+
+    #[test]
     fn spec_rejects_unsafe_or_duplicate_android_file_overrides() {
         let mut invalid = spec();
         invalid.android_file_overrides = vec![
             AndroidFileOverride {
                 source: "relative/libbinder.so".into(),
                 target: "/system/lib64/libbinder.so".into(),
+                only_with: None,
             },
             AndroidFileOverride {
                 source: "/usr/lib/droidloom/android/init".into(),
                 target: "/system/bin/init".into(),
+                only_with: None,
             },
             AndroidFileOverride {
                 source: "/usr/lib/droidloom/android/libbinder-again.so".into(),
                 target: "/system/lib64/libbinder.so".into(),
+                only_with: None,
             },
             AndroidFileOverride {
                 source: "/usr/lib/droidloom/android/outside".into(),
                 target: "/data/local/tmp/outside".into(),
+                only_with: None,
             },
         ];
         let error = invalid.validate().unwrap_err();

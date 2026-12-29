@@ -33,6 +33,9 @@ licenses; applying a patch does not give Droidloom ownership of that code.
   AOSP portions carry their Apache-2.0 notice. The Rust policy/task engine, its
   narrow JNI string adapter, and original
   adapter additions are GPL-3.0-or-later.
+  `ContactsProvider.apk` is AOSP's contacts provider with its vCard and
+  android-common libraries, all under Apache-2.0, built with Droidloom's
+  GPL-3.0-or-later additions.
 - Mesa, minigbm, libdrm and other graphics dependencies retain their upstream
   licenses. Mesa's source tree includes tools under different licenses; its
   core library is MIT-licensed. Consult the individual upstream files and

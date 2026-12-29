@@ -27,6 +27,12 @@
 //! Android sends its own changes. A level is 0 to 1: the volume as the host's
 //! mixers show it (the cube root of the linear gain), the brightness as a
 //! share of the backlight's range.
+//!
+//! Contacts go to Android's contacts provider, also through a host channel.
+//! The broker sends every contact Android may see when the provider connects,
+//! and all of them again when one changes: [`Message::ContactsCard`] and its
+//! vCard in as many [`Message::ContactsText`] as it takes, for each contact,
+//! then [`Message::ContactsEnd`]. Nothing comes back.
 
 use std::fmt;
 
@@ -48,6 +54,10 @@ pub const MAX_SECRET: usize = 1024;
 pub const MAX_SATELLITES: usize = 128;
 /// Largest record either side sends.
 pub const MAX_RECORD: usize = 8192;
+/// Most of a vCard one record carries.
+pub const MAX_CARD_TEXT: usize = MAX_RECORD - 16;
+/// Longest contact identifier.
+pub const MAX_CARD_UID: usize = 4096;
 
 const HAPTICS_QUERY: u32 = 1;
 const HAPTICS_DEVICE: u32 = 2;
@@ -83,6 +93,9 @@ const BRIGHTNESS_SET: u32 = 96;
 const BRIGHTNESS_RELEASE: u32 = 97;
 const BRIGHTNESS_STATE: u32 = 98;
 const BRIGHTNESS_UNAVAILABLE: u32 = 99;
+const CONTACTS_CARD: u32 = 112;
+const CONTACTS_TEXT: u32 = 113;
+const CONTACTS_END: u32 = 114;
 
 /// One step of a haptic pattern: `intensity` from 0 to 1 for `ms`; 0 is a pause.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -398,6 +411,12 @@ pub enum Message {
     },
     /// The host has no backlight.
     BrightnessUnavailable,
+    /// The next contact, by the identifier its card keeps.
+    ContactsCard(String),
+    /// More of that contact's vCard, UTF-8 that may break inside a character.
+    ContactsText(Vec<u8>),
+    /// Those were all the contacts: any other is gone from the host.
+    ContactsEnd,
 }
 
 /// A record that does not decode.
@@ -481,6 +500,10 @@ impl Writer {
         self.0.extend_from_slice(&(end as u16).to_le_bytes());
         self.0.extend_from_slice(&value.as_bytes()[..end]);
     }
+    /// Fills the rest of the record.
+    fn rest(&mut self, value: &[u8], most: usize) {
+        self.0.extend_from_slice(&value[..value.len().min(most)]);
+    }
     fn secret(&mut self, value: &[u8]) {
         let value = &value[..value.len().min(MAX_SECRET)];
         // MAX_SECRET fits a u16.
@@ -494,6 +517,13 @@ impl Writer {
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
+    /// Everything left in the record: some, and at most `most` bytes.
+    fn rest(&mut self, most: usize) -> Result<Vec<u8>, Invalid> {
+        if self.0.is_empty() || self.0.len() > most {
+            return Err(Invalid("bytes outside their bounds"));
+        }
+        Ok(std::mem::take(&mut self.0).to_vec())
+    }
     fn take<const N: usize>(&mut self) -> Result<[u8; N], Invalid> {
         let (head, rest) = self.0.split_at_checked(N).ok_or(Invalid("short"))?;
         self.0 = rest;
@@ -821,6 +851,17 @@ impl Message {
                 writer
             }
             Message::BrightnessUnavailable => Writer::new(BRIGHTNESS_UNAVAILABLE),
+            Message::ContactsCard(uid) => {
+                let mut writer = Writer::new(CONTACTS_CARD);
+                writer.rest(uid.as_bytes(), MAX_CARD_UID);
+                writer
+            }
+            Message::ContactsText(text) => {
+                let mut writer = Writer::new(CONTACTS_TEXT);
+                writer.rest(text, MAX_CARD_TEXT);
+                writer
+            }
+            Message::ContactsEnd => Writer::new(CONTACTS_END),
         };
         writer.0
     }
@@ -949,6 +990,12 @@ impl Message {
                 level: reader.level()?,
             },
             BRIGHTNESS_UNAVAILABLE => Message::BrightnessUnavailable,
+            CONTACTS_CARD => Message::ContactsCard(
+                String::from_utf8(reader.rest(MAX_CARD_UID)?)
+                    .map_err(|_| Invalid("identifier is not UTF-8"))?,
+            ),
+            CONTACTS_TEXT => Message::ContactsText(reader.rest(MAX_CARD_TEXT)?),
+            CONTACTS_END => Message::ContactsEnd,
             _ => return Err(Invalid("unknown kind")),
         };
         reader.end()?;
@@ -1061,6 +1108,9 @@ mod tests {
             Message::BrightnessRelease,
             Message::BrightnessState { level: 0.0 },
             Message::BrightnessUnavailable,
+            Message::ContactsCard("urn:uuid:4fbe8971".into()),
+            Message::ContactsText(vec![b'x'; MAX_CARD_TEXT]),
+            Message::ContactsEnd,
         ]
         .into_iter()
         .chain(SCANS.map(Message::FingerprintScan))

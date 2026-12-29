@@ -32,7 +32,8 @@ system's job, and we keep moving more of it there.
   lock screen follow your Linux system. Android asks; it does not own them.
 - **Calls, messages and contacts belong to the host.** They have to work when
   Android is stopped. Droidloom leaves out Android's own phone, messages,
-  contacts, calendar, clock, camera and gallery apps.
+  contacts, calendar, clock, camera and gallery apps, and can give Android apps
+  [the host's contacts](docs/desktop-integration.md#contacts).
 - **If a program runs on Linux, run it on Linux.** File sharing, phone links and
   sync work better on the host, which is on your network. Android sits behind it
   and takes no connections from outside.

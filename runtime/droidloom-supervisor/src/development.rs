@@ -206,7 +206,7 @@ fn validate_inputs(spec: &CellSpec) -> Result<Option<ValidatedAddon>, Developmen
     if let Some(android_init) = &spec.android_init {
         validate_android_init_override(android_init)?;
     }
-    for file_override in &spec.android_file_overrides {
+    for file_override in spec.file_overrides() {
         validate_android_file_override_source(&file_override.source)?;
     }
     for directory in &spec.android_runtime_directories {
@@ -911,8 +911,7 @@ fn build_cell(
     // the development-only bridge at a system-visible preload point until the
     // base image owns a dedicated system-library pathname for it.
     let packaged_selinux_compat = spec
-        .android_file_overrides
-        .iter()
+        .file_overrides()
         .find(|file_override| file_override.target == Path::new(ANDROID_SELINUX_COMPAT_TARGET))
         .map(|file_override| file_override.source.as_path());
     let image_selinux_compat = root.join(ANDROID_SELINUX_COMPAT_SOURCE);
@@ -932,7 +931,7 @@ fn build_cell(
     } else {
         bind_mount(&init, &init, false)?;
     }
-    for file_override in &spec.android_file_overrides {
+    for file_override in spec.file_overrides() {
         let relative_target = file_override.target.strip_prefix("/").map_err(|_| {
             DevelopmentError::InvalidInput(format!(
                 "{} is not an absolute Android override target",
@@ -997,8 +996,8 @@ fn build_cell(
     mount_host_storage(&spec.data_dir.join("data"), &root.join("data"))?;
     crate::gapps::prepare_data(spec, root)
         .map_err(|error| DevelopmentError::InvalidInput(error.to_string()))?;
-    crate::package_cache::invalidate_systemui_cache(root)
-        .map_err(|source| io_error("invalidate overlaid SystemUI package cache", source))?;
+    crate::package_cache::invalidate(root)
+        .map_err(|source| io_error("invalidate the package cache of overlaid apps", source))?;
     mount_host_storage(&spec.data_dir.join("metadata"), &root.join("metadata"))?;
     mount_proc_and_sys(spec, root)?;
     create_private_dev(spec, root)?;
@@ -2175,8 +2174,8 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
     // Clipboard, notifications, media players and web links go to the presenter.
     // Audio, the GPU server and the device broker (haptics, camera,
     // fingerprint, location) are separate user brokers. The audio broker's
-    // media volume and the device broker's brightness are framework-only
-    // host channels. Their systemd-owned sockets
+    // media volume and the device broker's brightness and contacts are
+    // framework-only host channels. Their systemd-owned sockets
     // survive broker restarts, preserving the inodes bind-mounted into the
     // Android cell; droidloom.service restarts with the socket units.
     for name in [
@@ -2194,7 +2193,12 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
         "location",
         "volume",
         "brightness",
+        "contacts",
     ] {
+        // Android gets the host's contacts only where the user chose them.
+        if name == "contacts" && !spec.host_contacts {
+            continue;
+        }
         let socket = spec.denial_socket.with_file_name(format!("{name}.sock"));
         if socket.exists() {
             if !fs::symlink_metadata(&socket)

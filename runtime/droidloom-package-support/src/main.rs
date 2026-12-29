@@ -83,6 +83,13 @@ enum Action {
         #[arg(long, conflicts_with = "choice")]
         json: bool,
     },
+    /// Show or choose whether Android's contacts are the ones on the host.
+    Contacts {
+        choice: Option<Switch>,
+        /// Print the state for a program.
+        #[arg(long, conflicts_with = "choice")]
+        json: bool,
+    },
     /// Start Android over on new storage; the current storage is kept beside it.
     ResetData,
     #[command(hide = true)]
@@ -117,6 +124,8 @@ struct Choices {
     gpu: Option<GpuChoice>,
     #[arg(long)]
     isolation: Option<Switch>,
+    #[arg(long)]
+    contacts: Option<Switch>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum Switch {
@@ -373,6 +382,7 @@ fn configuration(
             "shared_storage_directories",
             "share_user_folders",
             "isolated_root",
+            "host_contacts",
             "subordinate_uids",
             "subordinate_gids",
         ] {
@@ -575,7 +585,10 @@ fn setup(
         if isolation == Switch::On {
             droidloom_supervisor::isolated_root::check_host(data)?;
         }
-        isolate(&mut spec, isolation);
+        turn(&mut spec, ISOLATED_ROOT, isolation);
+    }
+    if let Some(contacts) = choices.contacts {
+        turn(&mut spec, HOST_CONTACTS, contacts);
     }
     let old_state: Option<SetupState> = optional_json(Path::new(STATE))?
         .map(serde_json::from_value)
@@ -637,15 +650,19 @@ fn gpu(choice: Option<GpuChoice>) -> Result<()> {
     println!("Restart Droidloom to use it: droidloomctl restart");
     Ok(())
 }
-/// Whether the specification asks for a root of Android's own.
-fn isolation_of(spec: &Value) -> Switch {
-    if spec["isolated_root"] == json!(true) { Switch::On } else { Switch::Off }
+/// A root of Android's own.
+const ISOLATED_ROOT: &str = "isolated_root";
+/// The host's contacts in Android.
+const HOST_CONTACTS: &str = "host_contacts";
+/// Whether the specification asks for `choice`.
+fn asks_for(spec: &Value, choice: &str) -> Switch {
+    if spec[choice] == json!(true) { Switch::On } else { Switch::Off }
 }
-fn isolate(spec: &mut Value, choice: Switch) {
+fn turn(spec: &mut Value, choice: &str, switch: Switch) {
     if let Some(spec) = spec.as_object_mut() {
-        match choice {
-            Switch::On => spec.insert("isolated_root".into(), json!(true)),
-            Switch::Off => spec.remove("isolated_root"),
+        match switch {
+            Switch::On => spec.insert(choice.into(), json!(true)),
+            Switch::Off => spec.remove(choice),
         };
     }
 }
@@ -657,7 +674,7 @@ fn last_isolation() -> Switch {
 fn isolation(choice: Option<Switch>, json: bool) -> Result<()> {
     let spec = optional_json(Path::new(SPEC))?
         .ok_or("Droidloom is not set up yet; droidloomctl start does that")?;
-    let current = isolation_of(&spec);
+    let current = asks_for(&spec, ISOLATED_ROOT);
     let pending = current != last_isolation();
     if json {
         println!("{}", json!({ "isolated": current == Switch::On, "pending": pending }));
@@ -676,18 +693,50 @@ fn isolation(choice: Option<Switch>, json: bool) -> Result<()> {
         println!("{state} already.");
         return Ok(());
     }
+    eprintln!("Administrator authentication is needed to write {SPEC}. Android's apps and data stay as they are.");
+    choose(&spec, "--isolation", choice)
+}
+/// Write a choice to the specification, through setup.
+fn choose(spec: &Value, option: &str, choice: Switch) -> Result<()> {
     let uid = unsafe { libc::getuid() };
-    if owner(&spec)? != uid {
+    if owner(spec)? != uid {
         return Err("Droidloom is configured for a different desktop user".into());
     }
-    eprintln!("Administrator authentication is needed to write {SPEC}. Android's apps and data stay as they are.");
     run_as_administrator(Command::new("pkexec")
         .arg(HELPER)
         .args(["setup", "--uid"])
         .arg(uid.to_string())
-        .args(["--isolation", if choice == Switch::On { "on" } else { "off" }]))?;
+        .args([option, if choice == Switch::On { "on" } else { "off" }]))?;
     println!("Restart Droidloom to use it: droidloomctl restart");
     Ok(())
+}
+/// Show whose contacts Android has, or set it through setup.
+fn contacts(choice: Option<Switch>, json: bool) -> Result<()> {
+    let spec = optional_json(Path::new(SPEC))?
+        .ok_or("Droidloom is not set up yet; droidloomctl start does that")?;
+    let current = asks_for(&spec, HOST_CONTACTS);
+    if json {
+        println!("{}", json!({ "host_contacts": current == Switch::On }));
+        return Ok(());
+    }
+    let state = match current {
+        Switch::On => "Android apps use the contacts of this device",
+        Switch::Off => "Android has contacts of its own",
+    };
+    let Some(choice) = choice else {
+        println!("{state}.");
+        println!("Choose with: droidloomctl contacts on|off");
+        return Ok(());
+    };
+    if choice == current {
+        println!("{state} already.");
+        return Ok(());
+    }
+    if choice == Switch::On {
+        eprintln!("Android apps allowed to read contacts will see the ones of this device, except those marked private. Android's own contacts are kept, and come back with droidloomctl contacts off.");
+    }
+    eprintln!("Administrator authentication is needed to write {SPEC}.");
+    choose(&spec, "--contacts", choice)
 }
 /// Explain the reset, then do it through pkexec as the caller.
 fn reset_data() -> Result<()> {
@@ -847,6 +896,7 @@ fn execute() -> Result<()> {
         Action::Prepare => prepare(),
         Action::Gpu { choice } => gpu(choice),
         Action::Isolation { choice, json } => isolation(choice, json),
+        Action::Contacts { choice, json } => contacts(choice, json),
         Action::ResetData => reset_data(),
         Action::ResetStorage { uid } => reset_storage(uid),
         Action::Setup {
@@ -902,6 +952,7 @@ mod tests {
         previous["share_user_folders"] = json!(false);
         assert_eq!(previous.get("isolated_root"), None);
         previous["isolated_root"] = json!(true);
+        previous["host_contacts"] = json!(true);
         let updated =
             configuration(recipe(), Some(&previous), 1234, &GpuChoice::Auto, &drm(128)).unwrap();
         assert_eq!(updated["data_dir"], previous["data_dir"]);
@@ -909,6 +960,7 @@ mod tests {
         // Turned off, home folders stay out of Android through updates (#178).
         assert_eq!(updated["share_user_folders"], json!(false));
         assert_eq!(updated["isolated_root"], json!(true));
+        assert_eq!(updated["host_contacts"], json!(true));
         assert!(
             !updated["android_file_overrides"]
                 .as_array()
@@ -1140,14 +1192,16 @@ mod tests {
         assert_eq!(chosen_gpu(None).unwrap(), GpuChoice::Auto);
     }
     #[test]
-    fn isolation_stays_until_it_is_turned_off() {
-        let mut spec = configuration(recipe(), None, 1000, &GpuChoice::Auto, &drm(128)).unwrap();
-        assert_eq!(isolation_of(&spec), Switch::Off);
-        isolate(&mut spec, Switch::On);
-        let mut kept = configuration(recipe(), Some(&spec), 1000, &GpuChoice::Auto, &drm(128)).unwrap();
-        assert_eq!(isolation_of(&kept), Switch::On);
-        isolate(&mut kept, Switch::Off);
-        assert!(kept.get("isolated_root").is_none());
+    fn a_choice_stays_until_it_is_turned_off() {
+        for choice in [ISOLATED_ROOT, HOST_CONTACTS] {
+            let mut spec = configuration(recipe(), None, 1000, &GpuChoice::Auto, &drm(128)).unwrap();
+            assert_eq!(asks_for(&spec, choice), Switch::Off);
+            turn(&mut spec, choice, Switch::On);
+            let mut kept = configuration(recipe(), Some(&spec), 1000, &GpuChoice::Auto, &drm(128)).unwrap();
+            assert_eq!(asks_for(&kept, choice), Switch::On);
+            turn(&mut kept, choice, Switch::Off);
+            assert!(kept.get(choice).is_none());
+        }
     }
     #[test]
     fn setup_takes_both_choices_or_none() {

@@ -13,6 +13,7 @@ pub const TARGETS: &[&str] = &[
     "DroidloomIME",
     "DroidloomHome",
     "DroidloomSystemUI",
+    "ContactsProvider",
     "droidloom-wificond",
     "droidloom-lmkd-compat",
     "droidloom-classpath-wrapper",
@@ -213,6 +214,10 @@ const PATCHES: &[(&str, &str)] = &[
     (
         "packages/modules/Connectivity",
         "android/aosp-patches/0054-connectivity-bpf-kernel-7-3.patch",
+    ),
+    (
+        "packages/providers/ContactsProvider",
+        "android/aosp-patches/0055-contacts-provider-from-the-host.patch",
     ),
     (
         "system/netd",
