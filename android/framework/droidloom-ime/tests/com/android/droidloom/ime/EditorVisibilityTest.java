@@ -45,15 +45,37 @@ public final class EditorVisibilityTest {
         check(!state.isVisible());
         state.show(true);
         check(state.isVisible());
+        // Passing through a page without a field closes the keyboard; Android
+        // still takes it for shown, so the next field opens it.
         state.start(false, true, false);
         check(!state.isVisible());
-        state.show(false);
-        check(!state.isVisible());
-        state.start(true, false, false);
-        check(!state.isVisible());
-        state.show(true);
+        state.start(true, true, false);
         check(state.isVisible());
         state.finish();
+        check(!state.isVisible());
+        // Firefox asks before its field is editable, then restarts it.
+        state.start(false, false, false);
+        state.show(false);
+        check(!state.isVisible());
+        state.start(true, true, false);
+        check(state.isVisible());
+        state.finish();
+        // Such a request ends when Android hides the keyboard,
+        state.start(false, false, false);
+        state.show(false);
+        state.hide();
+        state.start(true, true, false);
+        check(!state.isVisible());
+        // when input finishes,
+        state.start(false, false, false);
+        state.show(false);
+        state.finish();
+        state.start(true, false, false);
+        check(!state.isVisible());
+        // and when another task's editor starts.
+        state.start(false, false, false);
+        state.show(false);
+        state.start(true, false, true);
         check(!state.isVisible());
         state.show(true);
         check(!state.dismissFromHost(4, 5));
@@ -68,6 +90,6 @@ public final class EditorVisibilityTest {
         check(state.isVisible());
         check(!state.dismissFromHost(5, 6));
         check(state.isVisible());
-        System.out.println("EditorVisibility: 27 lifecycle assertions passed");
+        System.out.println("EditorVisibility: 30 lifecycle assertions passed");
     }
 }

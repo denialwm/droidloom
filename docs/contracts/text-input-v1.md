@@ -16,9 +16,11 @@ Android explicitly requests it (`onShowInputRequested`), matching stock Android
 when a screen focuses a text field without asking for the soft keyboard. Once
 shown, moving focus synchronously to another editable field in the same task
 keeps the panel open without an inactive gap, while switching tasks or finishing
-input clears visibility. The headless method handles `hideWindow` directly:
-Android does not call `onWindowHidden` when no Android keyboard window was
-visible. A subsequent `restartInput` preserves hidden state even if
+input clears visibility. A request that arrives while the editor is not editable
+is kept, and the panel opens once the editor restarts as editable: Firefox asks
+in that order, and Android does not ask twice. The headless method handles
+`hideWindow` directly: Android does not call `onWindowHidden` when no Android
+keyboard window was visible. A subsequent `restartInput` preserves hidden state even if
 `EditorInfo.inputType` remains editable. `EditorVisibilityTest` covers these
 lifecycle transitions on the host JVM.
 
