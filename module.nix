@@ -6,16 +6,23 @@
 }:
 let
   cfg = config.programs.droidloom;
-  package = pkgs.callPackage ./package.nix { inherit (cfg) gapps; };
+  package = pkgs.callPackage ./package.nix { inherit (cfg) gapps microg; };
   dmaHeap = config.boot.kernelPackages.callPackage ./dma-heap.nix { };
 in
 {
   options.programs.droidloom = {
     enable = lib.mkEnableOption "Droidloom, Android applications in native Wayland windows";
     gapps = lib.mkEnableOption "Google apps, chosen before Android first starts";
+    microg = lib.mkEnableOption "microG services, chosen before Android first starts";
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !(cfg.gapps && cfg.microg);
+        message = "programs.droidloom.gapps and programs.droidloom.microg cannot both be enabled";
+      }
+    ];
     environment.systemPackages = [
       package
       pkgs.android-tools

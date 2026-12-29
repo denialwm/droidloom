@@ -1,22 +1,27 @@
 {
   "base": {
-    "hash": "sha256:13704ff26555a9daa4243bcbb6c53e55b6059d8e82b7a7d6b34a4b6e2d4f666e",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-base-0.1.0-65-x86_64.pkg.tar.zst",
-    "version": "0.1.0-65"
+    "hash": "sha256:8187c7e9c1d78d346e7e0ae0c9f6060ec751443ed75b16f7ae6f5d392c235841",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-base-0.1.0-75-x86_64.pkg.tar.zst",
+    "version": "0.1.0-75"
   },
   "gapps": {
-    "hash": "sha256:572a254f3612720e8029edf804fc5b8296c873bdcce4a226b19d7e4a0418d8df",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-gapps-4.9.20260513-65-x86_64.pkg.tar.zst",
-    "version": "4.9.20260513-65"
+    "hash": "sha256:d8e52a58ecd55e7d0d935fb551aeaa36b51e16c96a01379c59253682a54869d0",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-gapps-4.9.20260513-75-x86_64.pkg.tar.zst",
+    "version": "4.9.20260513-75"
   },
   "image": {
-    "hash": "sha256:24be4c5d63e983edad244959abb82cc285bed8d688a3d227c4043285c9145f66",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-image-0.1.0-74-x86_64.pkg.tar.zst",
-    "version": "0.1.0-74"
+    "hash": "sha256:a2a2cfcd1f2ddd0e8baa28848886e292e4d315720b5f6702ad4800ea62c732ff",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-image-0.1.0-75-x86_64.pkg.tar.zst",
+    "version": "0.1.0-75"
+  },
+  "microg": {
+    "hash": "sha256:0b721aee9bf886623e83f58f2f53096f6a86b22db5907b3dfeb193d727146142",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-microg-0.3.19.252432-75-x86_64.pkg.tar.zst",
+    "version": "0.3.19.252432-75"
   },
   "runtime": {
-    "hash": "sha256:9ee8de547b472f82ea6dbcb17530e93bb3766473668ab554edfd955f808d1375",
-    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-runtime-0.1.0-74-x86_64.pkg.tar.zst",
-    "version": "0.1.0-74"
+    "hash": "sha256:32b285360de245f843f78bda8f512d03479bbcaed2c9a643b9143c5eda16676d",
+    "url": "https://github.com/denialwm/droidloom/releases/download/packages/droidloom-runtime-0.1.0-75-x86_64.pkg.tar.zst",
+    "version": "0.1.0-75"
   }
 }
