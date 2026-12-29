@@ -46,6 +46,9 @@ So we decline requests to give Android a job the host already does. An app that
 does not work, or does not fit in with your desktop, is what we want to hear
 about.
 
+Droidloom does not take pull requests. [Contributing](CONTRIBUTING.md) says why,
+and how to help.
+
 ## Yes, NVIDIA too.
 
 Android's Vulkan runs on your host's NVIDIA driver through
