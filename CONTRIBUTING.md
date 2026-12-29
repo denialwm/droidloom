@@ -41,6 +41,9 @@ you. Go make something for the world.
 
 ## What helps
 
+You don't need to be a developer to help Droidloom. An issue is a problem;
+writing the fix in code is my job.
+
 - **A bug.** Say which Droidloom package version, distribution, compositor and
   GPU you have, and how to make it happen. Add what `droidloomctl logs` or
   `droidloomctl crashes` shows.
@@ -58,5 +61,9 @@ Porting a phone or tablet is different, because I can't own every device.
 [Linux Perpetua](https://github.com/denialwm/linux-perpetua) and
 [Phonewave](https://github.com/denialwm/phonewave) take device ports as pull
 requests from the people who have the hardware.
+
+Found a security bug? Report it privately through
+[GitHub Security Advisories](https://github.com/denialwm/droidloom/security/advisories/new)
+instead of opening a public issue.
 
 Doctor Logix
