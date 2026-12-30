@@ -552,6 +552,12 @@ is delegated to the host catalog. It takes snapshots at connection and changes,
 with batched icon fetches and no healthy idle polling or app_process startup.
 SystemUI sends an initial notification snapshot followed by changed posts and
 versioned removals; unchanged entries do not re-encode their icons.
+The presenter answers with what Denial's settings say about notifications, from
+`$XDG_RUNTIME_DIR/denial/settings.json`, and again at each change. Android's sounds
+and vibrations reach the host without what they are for, so SystemUI applies both
+in Android: Do not disturb as the listener hint that disables notification effects,
+which leaves calls and Android's own Do not disturb alone, and the vibration
+strength through `IVibratorControlService`.
 The lifecycle daemon blocks on its control listener, a pidfd for the exact
 owned namespace child and a sticky eventfd written by SIGTERM/SIGINT. There is
 no periodic idle health timeout. Child exit still triggers teardown, and

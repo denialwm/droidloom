@@ -18,6 +18,10 @@ use std::{
     time::Duration,
 };
 use zbus::{Connection, MatchRule, Message, MessageStream, Proxy, message::Type, zvariant::Value};
+
+mod policy;
+use policy::HostPolicy;
+
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 // Room for a 96 px large icon in hex next to the longest texts.
@@ -502,6 +506,7 @@ enum Event {
     Data(io::Result<Vec<u8>>),
     Signal(Option<zbus::Result<Message>>),
     Owner(Option<zbus::Result<Message>>),
+    Policy,
 }
 async fn read_peer(peer: Option<&Peer>) -> Event {
     let Some(peer) = peer else {
@@ -526,7 +531,8 @@ async fn run(
         .build()
         .await?;
     let framework = || AndroidIds::of_cell().host(aid::SYSTEM);
-    serve(listener, state_path, conn, framework, grants).await
+    let policy = HostPolicy::new(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from));
+    serve(listener, state_path, conn, framework, grants, policy).await
 }
 async fn serve(
     listener: &Async<UnixListener>,
@@ -534,6 +540,7 @@ async fn serve(
     conn: Connection,
     peer_uid: impl Fn() -> u32,
     grants: &HostGrants,
+    mut policy: HostPolicy,
 ) -> Result<()> {
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
@@ -584,9 +591,13 @@ async fn serve(
                 async { Event::Accept(listener.accept().await) },
                 read_peer(peer.as_ref()),
             ),
-            future::race(async { Event::Signal(signals.next().await) }, async {
-                Event::Owner(owners.next().await)
-            }),
+            future::race(
+                async { Event::Signal(signals.next().await) },
+                future::race(async { Event::Owner(owners.next().await) }, async {
+                    policy.touched().await;
+                    Event::Policy
+                }),
+            ),
         )
         .await;
         match event {
@@ -610,12 +621,11 @@ async fn serve(
                 match peer.as_mut().unwrap().ingest(&bytes) {
                     Ok(snapshots) => {
                         if !had_hello && peer.as_ref().unwrap().hello {
-                            if peer
-                                .as_ref()
-                                .unwrap()
-                                .send(serde_json::json!({"type":"hello","abi":3}))
-                                .await
-                                .is_err()
+                            policy.reload();
+                            let android = peer.as_ref().unwrap();
+                            let hello = serde_json::json!({"type":"hello","abi":3});
+                            if android.send(hello).await.is_err()
+                                || android.send(policy.message()).await.is_err()
                             {
                                 peer = None;
                                 continue;
@@ -734,6 +744,15 @@ async fn serve(
                         state.save(state_path)?;
                     }
                     _ => (),
+                }
+            }
+            Event::Policy => {
+                if policy.reload() {
+                    if let Some(android) = peer.as_ref().filter(|peer| peer.hello) {
+                        if android.send(policy.message()).await.is_err() {
+                            peer = None;
+                        }
+                    }
                 }
             }
             Event::Owner(_) | Event::Signal(_) => return Err("session bus closed".into()),

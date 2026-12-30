@@ -56,6 +56,9 @@ public final class NotificationBridge extends NotificationListenerService implem
     // A media notification whose session the host already holds as a player
     // stays in Android: the player is the host's card for it.
     private volatile Predicate<MediaSession.Token> hostPlayer = token -> false;
+    private final NotificationVibration vibration = new NotificationVibration();
+    // The host's Do not disturb. Owned by the main thread.
+    private boolean quiet;
     private static final class Entry {
         final StatusBarNotification sbn;
         final String version;
@@ -91,6 +94,7 @@ public final class NotificationBridge extends NotificationListenerService implem
             if (all!=null) for (StatusBarNotification sbn:all) put(sbn, getCurrentRanking(), false);
             dirty=true; lock.notifyAll();
         }
+        hush();
     }
     @Override public void onListenerDisconnected() {
         listening=false;
@@ -309,7 +313,15 @@ public final class NotificationBridge extends NotificationListenerService implem
         int end=max; if(Character.isHighSurrogate(value.charAt(end-1))) end--;
         return value.substring(0,end);
     }
+    /** What the host's settings say about notifications. Android alone knows what a sound or a vibration is for. */
+    private void follow(JSONObject policy) {
+        quiet=policy.optBoolean("do_not_disturb"); hush();
+        vibration.set((float)Math.max(0,Math.min(1,policy.optDouble("vibration",1))));
+    }
+    /** Under the host's Do not disturb no notification sounds or vibrates. Calls still ring, and Android's own Do not disturb stays as it is. */
+    private void hush() { requestListenerHints(quiet?HINT_HOST_DISABLE_NOTIFICATION_EFFECTS:0); }
     private void command(JSONObject message) {
+        if("policy".equals(message.optString("type"))) { follow(message); return; }
         try {
             Entry entry;
             synchronized(lock) { entry=active.get(message.getString("key")); }
@@ -351,5 +363,5 @@ public final class NotificationBridge extends NotificationListenerService implem
     }
     private void disconnect() { connected=false; HostChannel current=socket; if(current!=null) closeSocket(current); synchronized(lock) { lock.notifyAll(); } }
     @Override public void close() { stopped=true; disconnect(); try { unregisterAsSystemService(); } catch(Exception ignored) { } }
-    public void dump(PrintWriter out) { synchronized(lock) { out.println("DROIDLOOM_NOTIFICATIONS_ABI=3; notificationsListening="+listening+" notificationsConnected="+connected+" activeNotifications="+active.size()); } }
+    public void dump(PrintWriter out) { synchronized(lock) { out.println("DROIDLOOM_NOTIFICATIONS_ABI=3; notificationsListening="+listening+" notificationsConnected="+connected+" activeNotifications="+active.size()+" hostDoNotDisturb="+quiet+" hostVibration="+vibration.share()); } }
 }
