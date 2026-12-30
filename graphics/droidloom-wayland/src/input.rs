@@ -103,7 +103,8 @@ impl DirectInput {
         self.locks = if caps { LOCK_CAPS } else { 0 } | if num { LOCK_NUM } else { 0 };
     }
 
-    /// Name the task that receives controller input, or none.
+    /// Name the task that has the keyboard and so receives controller input,
+    /// or none. Android cancels the keys any other task still holds.
     pub fn set_controller_focus(&mut self, route: Option<Route>) -> Result<(), String> {
         let focus = route.map(|route| (route.task, route.incarnation));
         if focus == self.controller_focus {

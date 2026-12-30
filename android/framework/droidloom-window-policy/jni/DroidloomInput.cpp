@@ -286,7 +286,7 @@ bool DroidloomInput::inject(uintptr_t context, const DroidloomInputEvent* event,
         coords.setAxisValue(AMOTION_EVENT_AXIS_VSCROLL, event->verticalScroll);
         coords.setAxisValue(AMOTION_EVENT_AXIS_HSCROLL, event->horizontalScroll);
         motion.initialize(ids.nextId(), 1, AINPUT_SOURCE_MOUSE, ui::LogicalDisplayId{event->display},
-                {}, AMOTION_EVENT_ACTION_SCROLL, 0, ftl::Flags<MotionFlag>(0), 0, 0, 0,
+                {}, AMOTION_EVENT_ACTION_SCROLL, 0, ftl::Flags<MotionFlag>(0), 0, event->meta, 0,
                 MotionClassification::NONE, ui::Transform{}, 1.0f, 1.0f, event->pointers[0].x,
                 event->pointers[0].y, ui::Transform{}, event->downTime, event->eventTime, 1,
                 &properties, &coords);

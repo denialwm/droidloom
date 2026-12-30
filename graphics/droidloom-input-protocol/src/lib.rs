@@ -627,8 +627,9 @@ pub enum Record {
         /// True when the packet carries the controller's descriptor.
         attached: bool,
     },
-    /// The task that receives game-controller input: task and incarnation,
-    /// or `None` to drop it.
+    /// The task that has the host's keyboard and receives game-controller
+    /// input: task and incarnation, or `None` to drop it. Keys other tasks
+    /// still hold are cancelled, as their releases go elsewhere.
     ControllerFocus(Option<(i32, u64)>),
 }
 

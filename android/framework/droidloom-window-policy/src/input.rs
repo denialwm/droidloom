@@ -257,12 +257,21 @@ impl Engine {
                 y,
                 vertical,
                 horizontal,
-            } => Self::scroll(sample, target, x, y, vertical, horizontal),
+            } => self.scroll(sample, target, x, y, vertical, horizontal),
             Payload::Key {
                 repeat,
                 locks,
                 serial,
-            } => self.key(sample, repeat, locks, serial)?,
+            } => {
+                // Like Android's own reader, ignore a key that is not down: it
+                // was pressed in another window, or cancelled when this one
+                // lost the keyboard.
+                let down = sample.action == 0 && repeat == 0;
+                if !down && !self.keys.contains_key(&(sample.task, sample.code)) {
+                    return Ok(Vec::new());
+                }
+                self.key(sample, repeat, locks, serial)?
+            }
             Payload::Stylus { .. } => unreachable!("handled above"),
         };
         Ok(vec![RoutedEvent {
@@ -558,8 +567,10 @@ impl Engine {
     }
 
     /// A mouse scroll is one event with no contact: nothing to hold or cancel.
+    /// It carries the held modifier keys, as Android's own mouse does.
     #[allow(clippy::cast_precision_loss)] // Native MotionEvent coordinates are f32.
     fn scroll(
+        &self,
         sample: Sample,
         target: Target,
         x: f32,
@@ -576,6 +587,7 @@ impl Engine {
             event_time: sample.timestamp,
             vertical_scroll: vertical,
             horizontal_scroll: horizontal,
+            meta: self.meta(sample.task),
             ..Event::default()
         };
         event.pointers[0] = Pointer {
@@ -628,9 +640,6 @@ impl Engine {
         let pressed = sample.action == 0;
         if pressed && repeat == 0 && previous.is_some() {
             return Err("duplicate key down");
-        }
-        if (!pressed || repeat != 0) && previous.is_none() {
-            return Err("key has no down");
         }
         let key = Key {
             down_time: previous.map_or(sample.timestamp, |key| key.down_time),
@@ -709,10 +718,28 @@ impl Engine {
             Self::stylus_end(target, &mut view, now, true, &mut cancelled);
             self.stylus = None;
         }
+        self.cancel_keys(target, now, &mut cancelled);
+        cancelled
+    }
+
+    /// Cancel the keys of every task but the one that has the host's keyboard:
+    /// their releases go to another window, and a modifier left held would
+    /// change every later key and scroll.
+    pub fn focus_keyboard(&mut self, focused: Option<i32>, now: u64) -> Vec<RoutedEvent> {
+        let mut cancelled = Vec::new();
+        for (task, target) in self.targets.clone() {
+            if Some(task) != focused {
+                self.cancel_keys(target, now, &mut cancelled);
+            }
+        }
+        cancelled
+    }
+
+    fn cancel_keys(&mut self, target: Target, now: u64, cancelled: &mut Vec<RoutedEvent>) {
         let keys: Vec<_> = self
             .keys
             .keys()
-            .filter(|(owner, _)| *owner == task)
+            .filter(|(owner, _)| *owner == target.task)
             .copied()
             .collect();
         for identity in keys {
@@ -726,7 +753,7 @@ impl Engine {
                     key_code: key.code,
                     scan_code: i32::try_from(identity.1).unwrap(),
                     flags: 0x68,
-                    meta: self.meta(task),
+                    meta: self.meta(target.task),
                     down_time: key.down_time,
                     event_time: now.max(key.last_time),
                     ..Event::default()
@@ -734,7 +761,6 @@ impl Engine {
                 stylus: None,
             });
         }
-        cancelled
     }
 }
 
@@ -1002,6 +1028,44 @@ mod tests {
     }
 
     #[test]
+    fn a_scroll_carries_held_modifiers_until_the_keyboard_leaves_the_task() {
+        let mut engine = Engine::default();
+        engine.publish(target(), 1);
+        let scroll = |engine: &mut Engine| {
+            let sample = Sample {
+                payload: Payload::Scroll {
+                    x: 0.0,
+                    y: 0.0,
+                    vertical: 1.0,
+                    horizontal: 0.0,
+                },
+                ..touch(0, 0)
+            };
+            engine.process(sample).unwrap()[0].event.meta
+        };
+        assert_eq!(scroll(&mut engine), 0);
+        engine.process(key(29, 0, 0)).unwrap();
+        assert_eq!(scroll(&mut engine), 0x3000);
+        engine.process(key(29, 1, 0)).unwrap();
+        assert_eq!(scroll(&mut engine), 0);
+
+        engine.process(key(29, 0, 0)).unwrap();
+        engine.process(touch(7, 0)).unwrap();
+        assert!(engine.focus_keyboard(Some(42), 200).is_empty());
+        assert_eq!(scroll(&mut engine), 0x3000);
+        let cancelled = engine.focus_keyboard(Some(43), 200);
+        assert_eq!(cancelled.len(), 1);
+        let up = cancelled[0].event;
+        assert_eq!((up.kind, up.action, up.scan_code), (KIND_KEY, 1, 29));
+        assert_eq!(up.flags & FLAG_CANCELED, FLAG_CANCELED);
+        assert_eq!(scroll(&mut engine), 0);
+        // Its release may still come, once the window has the keyboard again,
+        // and must not disturb the finger that is down.
+        assert!(engine.process(key(29, 1, 0)).unwrap().is_empty());
+        assert_eq!(engine.process(touch(7, 2)).unwrap()[0].event.action, 1);
+    }
+
+    #[test]
     fn multi_touch_indices_and_bounds_follow_the_same_live_task() {
         let mut engine = Engine::default();
         engine.publish(target(), 1);
@@ -1099,7 +1163,7 @@ mod tests {
             .event;
         assert_eq!(other.meta, 0);
         assert_eq!(engine.reset(200).len(), 2);
-        assert!(engine.process(key(54, 1, 0)).is_err());
+        assert!(engine.process(key(54, 1, 0)).unwrap().is_empty());
     }
     #[test]
     fn every_key_a_host_can_send_reaches_the_app() {
@@ -1169,7 +1233,7 @@ mod tests {
     fn repeats_keep_down_time_and_route_trace_serial() {
         let mut engine = Engine::default();
         engine.publish(target(), 1);
-        assert!(engine.process(key(30, 0, 1)).is_err());
+        assert!(engine.process(key(30, 0, 1)).unwrap().is_empty());
         engine.process(key(30, 0, 0)).unwrap();
         let repeated = engine
             .process(Sample {

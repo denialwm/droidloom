@@ -127,7 +127,8 @@ A mouse wheel or touchpad reaches Android as its own mouse `ACTION_SCROLL` at
 the pointer, on a separate device, so it holds no contact and never joins a
 touch gesture. A wheel notch, or its high-resolution fraction, is one Android
 notch; a touchpad moves content as far as the fingers move, 64 dp per notch at
-the task's density.
+the task's density. It carries the modifier keys the task holds, so Ctrl and the
+wheel zoom where an app offers it.
 
 A pen or eraser reaches Android as a stylus through `zwp_tablet_v2`: hover,
 contact, pressure, distance, tilt and the two side buttons, on the host stylus

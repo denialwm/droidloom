@@ -95,7 +95,8 @@ receiver passes that task's application token and display to
 `InputDispatcher::setHostControllerTarget`. Every key or motion the reader
 produces with a gamepad, joystick or D-pad source then goes to that
 application's window, and is dropped while no Droidloom window has focus.
-Switching applications cancels buttons still held in the one that lost them.
+Switching applications cancels buttons still held in the one that lost them,
+and the receiver does the same with keys, whose releases go to another window.
 A disconnect detaches every controller; the presenter hands them over again
 on the next connection.
 
