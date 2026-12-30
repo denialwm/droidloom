@@ -20,7 +20,8 @@ pub struct Mode {
     pub width: u32,
     /// Rows.
     pub height: u32,
-    /// Frames per `fps_den` seconds, at most.
+    /// Frames per `fps_den` seconds, at most; 0 when the camera states no
+    /// rate.
     pub fps_num: u32,
     /// See `fps_num`.
     pub fps_den: u32,
@@ -278,5 +279,250 @@ impl Drop for Stream {
     fn drop(&mut self) {
         // SAFETY: a live stream, closed once.
         unsafe { dlc_stream_close(self.stream.as_ptr()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::choose;
+    use super::*;
+
+    // Numbers of SPA's types, keys and values, from its headers.
+    const ID: u32 = 3;
+    const RECTANGLE: u32 = 10;
+    const FRACTION: u32 = 11;
+    const OBJECT: u32 = 15;
+    const CHOICE: u32 = 19;
+    const OBJECT_FORMAT: u32 = 0x40003;
+    const ENUM_FORMAT: u32 = 3;
+    const MEDIA_TYPE: u32 = 1;
+    const MEDIA_SUBTYPE: u32 = 2;
+    const FORMAT: u32 = 0x20001;
+    const MODIFIER: u32 = 0x20002;
+    const SIZE: u32 = 0x20003;
+    const FRAMERATE: u32 = 0x20004;
+    const VIDEO: u32 = 2;
+    const RAW: u32 = 1;
+    const MJPG: u32 = 0x20002;
+    const YUY2: u32 = 4;
+    const RGB: u32 = 15;
+    const NV12: u32 = 23;
+    const LONG: u32 = 5;
+    const RANGE: u32 = 1;
+    const STEP: u32 = 2;
+    const ENUM: u32 = 3;
+
+    /// The adapter's `dlc_modes`.
+    #[repr(C)]
+    struct Modes {
+        list: *mut Mode,
+        count: usize,
+        capacity: usize,
+    }
+
+    unsafe extern "C" {
+        fn dlc_modes_add(modes: *mut Modes, param: *const u64);
+    }
+
+    /// A pod: its size and type, then `body` padded to eight bytes.
+    fn pod(kind: u32, body: &[u32]) -> Vec<u32> {
+        let mut pod = vec![u32::try_from(body.len() * 4).unwrap(), kind];
+        pod.extend(body);
+        pod.resize(pod.len().next_multiple_of(2), 0);
+        pod
+    }
+
+    /// Sizes or rates to choose from, `how` saying what each is.
+    fn choice(how: u32, kind: u32, values: &[[u32; 2]]) -> Vec<u32> {
+        let mut body = vec![how, 0, 8, kind];
+        body.extend(values.as_flattened());
+        pod(CHOICE, &body)
+    }
+
+    /// One entry of a camera's `EnumFormat`.
+    fn entry(subtype: u32, properties: &[(u32, Vec<u32>)]) -> Vec<u32> {
+        let mut body = vec![OBJECT_FORMAT, ENUM_FORMAT];
+        for (key, value) in [
+            (MEDIA_TYPE, pod(ID, &[VIDEO])),
+            (MEDIA_SUBTYPE, pod(ID, &[subtype])),
+        ]
+        .iter()
+        .chain(properties)
+        {
+            body.extend([*key, 0]);
+            body.extend(value);
+        }
+        pod(OBJECT, &body)
+    }
+
+    /// The modes the adapter reads from a camera's `entries`.
+    fn modes(entries: &[Vec<u32>]) -> Vec<Mode> {
+        let mut modes = Modes {
+            list: std::ptr::null_mut(),
+            count: 0,
+            capacity: 0,
+        };
+        for entry in entries {
+            // SPA reads pods on eight-byte boundaries.
+            let aligned: Vec<u64> = entry
+                .chunks_exact(2)
+                .map(|pair| u64::from(pair[0]) | u64::from(pair[1]) << 32)
+                .collect();
+            // SAFETY: a whole pod, read during the call only.
+            unsafe { dlc_modes_add(&raw mut modes, aligned.as_ptr()) };
+        }
+        if modes.list.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: the adapter's list of `count` modes, copied and freed once.
+        unsafe {
+            let list = std::slice::from_raw_parts(modes.list, modes.count).to_vec();
+            libc::free(modes.list.cast());
+            list
+        }
+    }
+
+    fn mode(format: Format, [width, height]: [u32; 2], [fps_num, fps_den]: [u32; 2]) -> Mode {
+        Mode {
+            format: format.number(),
+            width,
+            height,
+            fps_num,
+            fps_den,
+        }
+    }
+
+    #[test]
+    fn libcamera_states_formats_and_sizes_but_no_rate() {
+        let nv12 = |size: [u32; 2]| {
+            let format = (FORMAT, pod(ID, &[NV12]));
+            entry(RAW, &[format, (SIZE, pod(RECTANGLE, &size))])
+        };
+        // The size nearest 640x480 comes first, and again in its place.
+        let offered = modes(&[
+            nv12([640, 480]),
+            nv12([320, 240]),
+            nv12([640, 480]),
+            nv12([1920, 1080]),
+            nv12([3264, 2448]),
+            entry(MJPG, &[(SIZE, pod(RECTANGLE, &[1280, 720]))]),
+        ]);
+        assert_eq!(
+            offered,
+            [
+                mode(Format::Nv12, [640, 480], [0, 1]),
+                mode(Format::Nv12, [320, 240], [0, 1]),
+                mode(Format::Nv12, [1920, 1080], [0, 1]),
+                mode(Format::Nv12, [3264, 2448], [0, 1]),
+                mode(Format::Mjpg, [1280, 720], [0, 1]),
+            ]
+        );
+        assert_eq!(choose(&offered), Some(offered[2]));
+    }
+
+    #[test]
+    fn a_variable_rate_is_no_rate() {
+        let rated = |rate| {
+            let size = (SIZE, pod(RECTANGLE, &[1280, 720]));
+            modes(&[entry(MJPG, &[size, (FRAMERATE, rate)])])
+        };
+        let unstated = mode(Format::Mjpg, [1280, 720], [0, 1]);
+        assert_eq!(rated(pod(FRACTION, &[0, 1])), [unstated]);
+        // Not a rate at all.
+        assert_eq!(rated(pod(FRACTION, &[30, 0])), []);
+        assert_eq!(rated(pod(ID, &[30])), []);
+    }
+
+    #[test]
+    fn v4l2_formats_keep_their_fastest_rate() {
+        let usb = |subtype, size: [u32; 2], rate| {
+            let mut properties = vec![(SIZE, pod(RECTANGLE, &size)), (FRAMERATE, rate)];
+            if subtype == RAW {
+                properties.insert(0, (FORMAT, pod(ID, &[YUY2])));
+            }
+            entry(subtype, &properties)
+        };
+        let offered = modes(&[
+            usb(
+                RAW,
+                [640, 480],
+                choice(ENUM, FRACTION, &[[15, 1], [15, 1], [30, 1]]),
+            ),
+            usb(RAW, [1920, 1080], pod(FRACTION, &[5, 1])),
+            usb(
+                MJPG,
+                [1920, 1080],
+                choice(ENUM, FRACTION, &[[30, 1], [30, 1], [25, 1]]),
+            ),
+            usb(
+                MJPG,
+                [800, 600],
+                choice(RANGE, FRACTION, &[[25, 1], [1, 1], [120, 1]]),
+            ),
+        ]);
+        assert_eq!(
+            offered,
+            [
+                mode(Format::Yuy2, [640, 480], [30, 1]),
+                mode(Format::Yuy2, [1920, 1080], [5, 1]),
+                mode(Format::Mjpg, [1920, 1080], [30, 1]),
+                mode(Format::Mjpg, [800, 600], [120, 1]),
+            ]
+        );
+        assert_eq!(choose(&offered), Some(offered[2]));
+    }
+
+    #[test]
+    fn sizes_come_alone_listed_or_as_a_range() {
+        let sizes = |size| {
+            let rate = (FRAMERATE, pod(FRACTION, &[30, 1]));
+            modes(&[entry(MJPG, &[(SIZE, size), rate])])
+                .iter()
+                .map(|mode| [mode.width, mode.height])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(pod(RECTANGLE, &[1280, 720])), [[1280, 720]]);
+        let listed = [[640, 480], [640, 480], [1280, 720]];
+        assert_eq!(sizes(choice(ENUM, RECTANGLE, &listed)), listed[1..]);
+        let range = [[640, 480], [16, 16], [1600, 1200]];
+        assert_eq!(
+            sizes(choice(RANGE, RECTANGLE, &range)),
+            [
+                [1600, 1200],
+                [1280, 960],
+                [1280, 720],
+                [1024, 768],
+                [800, 600],
+                [640, 480],
+                [320, 240]
+            ]
+        );
+        // PipeWire refuses a size off the step: 1080, 720 and 600 rows here.
+        let step = [[32, 32], [32, 32], [2592, 1920], [32, 32]];
+        assert_eq!(
+            sizes(choice(STEP, RECTANGLE, &step)),
+            [
+                [2592, 1920],
+                [2560, 1440],
+                [1280, 960],
+                [1024, 768],
+                [640, 480]
+            ]
+        );
+    }
+
+    #[test]
+    fn formats_the_broker_cannot_read_are_left_out() {
+        let raw = |format, more: &[(u32, Vec<u32>)]| {
+            let mut properties = vec![
+                (FORMAT, pod(ID, &[format])),
+                (SIZE, pod(RECTANGLE, &[640, 480])),
+            ];
+            properties.extend_from_slice(more);
+            modes(&[entry(RAW, &properties)])
+        };
+        assert_eq!(raw(RGB, &[]), []);
+        assert_eq!(raw(NV12, &[(MODIFIER, pod(LONG, &[1, 0]))]), []);
+        assert_eq!(raw(NV12, &[]).len(), 1);
     }
 }

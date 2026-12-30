@@ -247,11 +247,19 @@ fn core() -> Result<Option<Arc<Core>>, String> {
     Ok(Some(opened))
 }
 
+/// How fast a mode runs. Where the camera states no rate, as libcamera's
+/// never do, it is taken to run smoothly, and motion JPEG at full speed: a
+/// webcam offers it for the sizes its raw frames are too slow at.
 fn millihertz(mode: &Mode) -> u64 {
-    if mode.fps_den == 0 {
-        return 0;
+    if mode.fps_num == 0 {
+        return match Format::from_number(mode.format) {
+            Some(Format::Mjpg) => MAX_MILLIHERTZ,
+            _ => SMOOTH_MILLIHERTZ,
+        };
     }
-    u64::from(mode.fps_num) * 1000 / u64::from(mode.fps_den)
+    (u64::from(mode.fps_num) * 1000)
+        .checked_div(u64::from(mode.fps_den))
+        .unwrap_or(0)
 }
 
 /// The mode a camera streams in: the largest frame that runs smoothly, at
@@ -913,8 +921,35 @@ mod tests {
             mode(Format::Yuy2, 320, 240, 15),
         ];
         assert_eq!(choose(&modes), Some(mode(Format::Yuy2, 640, 480, 15)));
-        assert_eq!(choose(&[mode(Format::Yuy2, 640, 480, 0)]), None);
         assert_eq!(choose(&[]), None);
+    }
+
+    #[test]
+    fn a_camera_that_states_no_rate_is_taken_to_be_smooth() {
+        let modes = [
+            mode(Format::Nv12, 640, 480, 0),
+            mode(Format::Yuy2, 1280, 720, 0),
+            mode(Format::Nv12, 1280, 720, 0),
+            mode(Format::Nv12, 1920, 1080, 5),
+            mode(Format::Nv12, 4096, 3072, 0),
+        ];
+        assert_eq!(choose(&modes), Some(mode(Format::Nv12, 1280, 720, 0)));
+        // At the same size a rate the camera states is worth more.
+        let modes = [
+            mode(Format::Yuy2, 1280, 720, 30),
+            mode(Format::Nv12, 1280, 720, 0),
+        ];
+        assert_eq!(choose(&modes), Some(modes[0]));
+    }
+
+    #[test]
+    fn a_usb_webcam_behind_libcamera_streams_mjpeg_too() {
+        let modes = [
+            mode(Format::Yuy2, 1280, 720, 0),
+            mode(Format::Mjpg, 1920, 1080, 0),
+            mode(Format::Yuy2, 1920, 1080, 0),
+        ];
+        assert_eq!(choose(&modes), Some(modes[1]));
     }
 
     #[test]

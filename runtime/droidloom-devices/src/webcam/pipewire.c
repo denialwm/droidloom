@@ -24,7 +24,9 @@ enum dlc_format {
     DLC_BGRA = 1, DLC_BGRX, DLC_RGBA, DLC_RGBX, DLC_YUY2, DLC_UYVY, DLC_NV12, DLC_I420, DLC_MJPG,
 };
 
+// fps_num is 0 for a camera that states no rate.
 struct dlc_mode { uint32_t format, width, height, fps_num, fps_den; };
+struct dlc_modes { struct dlc_mode *list; size_t count, capacity; };
 
 struct dlc_node {
     struct spa_list link;
@@ -32,8 +34,7 @@ struct dlc_node {
     char *serial, *name, *description, *location;
     struct pw_proxy *proxy;
     struct spa_hook listener, proxy_listener;
-    struct dlc_mode *modes;
-    size_t n_modes, capacity;
+    struct dlc_modes modes;
 };
 
 struct dlc_core {
@@ -124,11 +125,11 @@ static uint32_t first_alternative(uint32_t kind, uint32_t count) {
     return kind == SPA_CHOICE_Enum && count > 1 ? 1 : 0;
 }
 
-static void add_mode(struct dlc_node *node, uint32_t format, uint32_t width, uint32_t height,
+static void add_mode(struct dlc_modes *modes, uint32_t format, uint32_t width, uint32_t height,
         struct spa_fraction rate) {
-    if (format == 0 || width == 0 || height == 0 || rate.num == 0 || rate.denom == 0) return;
-    for (size_t i = 0; i < node->n_modes; i++) {
-        struct dlc_mode *m = &node->modes[i];
+    if (format == 0 || width == 0 || height == 0) return;
+    for (size_t i = 0; i < modes->count; i++) {
+        struct dlc_mode *m = &modes->list[i];
         if (m->format == format && m->width == width && m->height == height) {
             if ((uint64_t)rate.num * m->fps_den > (uint64_t)m->fps_num * rate.denom) {
                 m->fps_num = rate.num;
@@ -137,15 +138,15 @@ static void add_mode(struct dlc_node *node, uint32_t format, uint32_t width, uin
             return;
         }
     }
-    if (node->n_modes == node->capacity) {
-        size_t capacity = node->capacity ? node->capacity * 2 : 16;
+    if (modes->count == modes->capacity) {
+        size_t capacity = modes->capacity ? modes->capacity * 2 : 16;
         if (capacity > 4096) return;
-        struct dlc_mode *modes = realloc(node->modes, capacity * sizeof(*modes));
-        if (modes == NULL) return;
-        node->modes = modes;
-        node->capacity = capacity;
+        struct dlc_mode *list = realloc(modes->list, capacity * sizeof(*list));
+        if (list == NULL) return;
+        modes->list = list;
+        modes->capacity = capacity;
     }
-    node->modes[node->n_modes++] = (struct dlc_mode){ format, width, height, rate.num, rate.denom };
+    modes->list[modes->count++] = (struct dlc_mode){ format, width, height, rate.num, rate.denom };
 }
 
 // The fastest rate a framerate property offers; 0/0 for none.
@@ -163,7 +164,8 @@ static struct spa_fraction fastest(const struct spa_pod *pod) {
     return best;
 }
 
-static void parse_format(struct dlc_node *node, const struct spa_pod *param) {
+// Adds what one of a camera's formats offers to `modes`.
+void dlc_modes_add(struct dlc_modes *modes, const struct spa_pod *param) {
     uint32_t media = 0, subtype = 0;
     if (spa_format_parse(param, &media, &subtype) < 0 || media != SPA_MEDIA_TYPE_video) return;
     const struct spa_pod_object *object = (const struct spa_pod_object *)param;
@@ -175,9 +177,11 @@ static void parse_format(struct dlc_node *node, const struct spa_pod *param) {
         else if (prop->key == SPA_FORMAT_VIDEO_framerate) rate_pod = &prop->value;
         else if (prop->key == SPA_FORMAT_VIDEO_modifier) return; // DMA-BUF tiling: not read here
     }
-    if (size_pod == NULL || rate_pod == NULL) return;
-    struct spa_fraction rate = fastest(rate_pod);
-    if (rate.num == 0) return;
+    if (size_pod == NULL) return;
+    // A format without a rate runs at whatever the camera does, as one with
+    // PipeWire's 0/1 for a variable rate; libcamera's nodes never state one.
+    struct spa_fraction rate = rate_pod ? fastest(rate_pod) : SPA_FRACTION(0, 1);
+    if (rate.denom == 0) return;
 
     uint32_t formats[64], n_formats = 0, n, kind;
     if (subtype == SPA_MEDIA_SUBTYPE_mjpg) {
@@ -197,33 +201,50 @@ static void parse_format(struct dlc_node *node, const struct spa_pod *param) {
     if (kind == SPA_CHOICE_None || kind == SPA_CHOICE_Enum) {
         for (uint32_t i = first_alternative(kind, n); i < n && n_list < 32; i++) list[n_list++] = sizes[i];
     } else if ((kind == SPA_CHOICE_Range || kind == SPA_CHOICE_Step) && n >= 3) {
-        // A range: its largest size and the usual ones inside it.
+        // A range: its largest size and the usual ones inside it, on its
+        // step, off which PipeWire refuses them.
         static const struct spa_rectangle usual[] = {
             { 3840, 2160 }, { 2560, 1440 }, { 1920, 1080 }, { 1280, 960 }, { 1280, 720 },
             { 1024, 768 }, { 800, 600 }, { 640, 480 }, { 320, 240 },
         };
-        struct spa_rectangle min = sizes[1], max = sizes[2];
+        struct spa_rectangle min = sizes[1], max = sizes[2], step = { 1, 1 };
+        if (kind == SPA_CHOICE_Step && n >= 4 && sizes[3].width && sizes[3].height) step = sizes[3];
         list[n_list++] = max;
         for (size_t i = 0; i < SPA_N_ELEMENTS(usual); i++) {
             if (usual[i].width >= min.width && usual[i].width <= max.width &&
-                usual[i].height >= min.height && usual[i].height <= max.height)
+                usual[i].height >= min.height && usual[i].height <= max.height &&
+                usual[i].width % step.width == 0 && usual[i].height % step.height == 0)
                 list[n_list++] = usual[i];
         }
     }
     for (uint32_t f = 0; f < n_formats; f++)
         for (uint32_t i = 0; i < n_list; i++)
-            add_mode(node, formats[f], list[i].width, list[i].height, rate);
+            add_mode(modes, formats[f], list[i].width, list[i].height, rate);
+}
+
+static char *copy(const char *text) {
+    return text ? strdup(text) : NULL;
 }
 
 static void node_param(void *opaque, int seq, uint32_t id, uint32_t index, uint32_t next,
         const struct spa_pod *param) {
     (void)seq; (void)index; (void)next;
     struct dlc_node *node = opaque;
-    if (id == SPA_PARAM_EnumFormat && param != NULL) parse_format(node, param);
+    if (id == SPA_PARAM_EnumFormat && param != NULL) dlc_modes_add(&node->modes, param);
+}
+
+// The registry leaves out which way a camera looks; its node says it, before
+// its formats.
+static void node_info(void *opaque, const struct pw_node_info *info) {
+    struct dlc_node *node = opaque;
+    if (!(info->change_mask & PW_NODE_CHANGE_MASK_PROPS) || info->props == NULL) return;
+    free(node->location);
+    node->location = copy(spa_dict_lookup(info->props, "api.libcamera.location"));
 }
 
 static const struct pw_node_events node_events = {
     PW_VERSION_NODE_EVENTS,
+    .info = node_info,
     .param = node_param,
 };
 
@@ -237,12 +258,8 @@ static void free_node(struct dlc_node *node) {
     free(node->name);
     free(node->description);
     free(node->location);
-    free(node->modes);
+    free(node->modes.list);
     free(node);
-}
-
-static char *copy(const char *text) {
-    return text ? strdup(text) : NULL;
 }
 
 static void registry_global(void *opaque, uint32_t id, uint32_t permissions, const char *type,
@@ -258,7 +275,7 @@ static void registry_global(void *opaque, uint32_t id, uint32_t permissions, con
     // The portal's remote announces a node again once its permissions are set.
     spa_list_for_each(node, &c->nodes, link) {
         if (node->id != id) continue;
-        if (node->n_modes == 0) {
+        if (node->modes.count == 0) {
             // The first time it may not have let its formats be read.
             pw_node_enum_params((struct pw_node *)node->proxy, 0, SPA_PARAM_EnumFormat, 0, UINT32_MAX, NULL);
             c->pending = pw_core_sync(c->core, PW_ID_CORE, c->pending);
@@ -272,7 +289,6 @@ static void registry_global(void *opaque, uint32_t id, uint32_t permissions, con
     node->name = copy(spa_dict_lookup(props, PW_KEY_NODE_NAME));
     node->description = copy(spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION));
     if (node->description == NULL) node->description = copy(spa_dict_lookup(props, PW_KEY_NODE_NICK));
-    node->location = copy(spa_dict_lookup(props, "api.libcamera.location"));
     spa_list_append(&c->nodes, &node->link);
     node->proxy = pw_registry_bind(c->registry, id, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0);
     if (node->proxy == NULL) {
@@ -431,7 +447,8 @@ size_t dlc_core_nodes(struct dlc_core *c, struct dlc_node_info *out, size_t max)
     spa_list_for_each(node, &c->nodes, link) {
         if (n == max) break;
         out[n++] = (struct dlc_node_info){
-            node->id, node->name, node->description, node->location, node->modes, node->n_modes,
+            node->id, node->name, node->description, node->location,
+            node->modes.list, node->modes.count,
         };
     }
     return n;
@@ -594,7 +611,9 @@ struct dlc_stream *dlc_stream_open(struct dlc_core *c, uint32_t id, const struct
     uint8_t storage[512];
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
     struct spa_rectangle size = SPA_RECTANGLE(mode->width, mode->height);
-    struct spa_fraction rate = SPA_FRACTION(mode->fps_num, mode->fps_den);
+    // Without a stated rate, the most Android's streams run at.
+    struct spa_fraction rate = mode->fps_num ? SPA_FRACTION(mode->fps_num, mode->fps_den)
+                                             : SPA_FRACTION(30, 1);
     struct spa_fraction slowest = SPA_FRACTION(0, 1);
     const struct spa_pod *params[1];
     if (mode->format == DLC_MJPG) {

@@ -293,9 +293,11 @@ webcam is listed by its PipeWire `node.name`, as external unless libcamera
 says front or back, at the mode it streams in: the largest frame up to
 1920x1080 that runs at 24 Hz or more, then the fastest up to 30 Hz, then the
 format cheapest to turn into BGRA (BGRx, RGBx, NV12, I420, YUY2, UYVY, then
-MJPEG). Its frames are read in place from PipeWire's buffers and written once,
-as BGRA, into braun's preview slots; a photo is the next frame as JPEG. A
-webcam unplugged ends its open session with braun's `Failed(0, ..)`.
+MJPEG). libcamera states no rate: such a mode counts as 24 Hz, MJPEG as 30,
+and the camera is asked for up to 30 Hz. Its frames are read in place from
+PipeWire's buffers and written once, as BGRA, into braun's preview slots; a
+photo is the next frame as JPEG. A webcam unplugged ends its open session with
+braun's `Failed(0, ..)`.
 Fingerprint clients ask for the reader and the user's
 enrolled fingers, and start or cancel a verification. Where the compositor
 offers `denial_fingerprint_verifier_v1` (Denial), the broker asks it: Denial
