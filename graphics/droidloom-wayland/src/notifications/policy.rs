@@ -1,5 +1,5 @@
-//! What Denial's settings say about notifications: Do not disturb, and how
-//! strongly they vibrate. Android alone knows what a sound or a vibration is
+//! What Denial's settings say about notifications: Do not disturb, silent mode,
+//! and how strongly they vibrate. Android alone knows what a sound or a vibration is
 //! for, so it is told, and holds its own back. Denial publishes the settings of
 //! the running session in one file; on another desktop there is none, and
 //! Android's notifications sound and vibrate as Android has them.
@@ -15,6 +15,8 @@ use crate::density::{drain, watch_folder};
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Policy {
     do_not_disturb: bool,
+    /// Calls and notifications vibrate and make no sound.
+    silent: bool,
     /// A share of the strength the app asked for, 0 to 1.
     vibration: f64,
 }
@@ -25,6 +27,7 @@ impl Policy {
             do_not_disturb: settings["notifications"]["doNotDisturb"]
                 .as_bool()
                 .unwrap_or(false),
+            silent: settings["sound"]["silent"].as_bool().unwrap_or(false),
             vibration: settings["sound"]["notificationVibration"]
                 .as_f64()
                 .unwrap_or(1.0)
@@ -91,6 +94,7 @@ impl HostPolicy {
         serde_json::json!({
             "type": "policy",
             "do_not_disturb": self.now.do_not_disturb,
+            "silent": self.now.silent,
             "vibration": self.now.vibration,
         })
     }

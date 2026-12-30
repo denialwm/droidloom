@@ -207,13 +207,13 @@ fn dbus_and_android_socket_lifecycle() {
                 reply(&socket).await,
                 serde_json::json!({"type":"hello","abi":3})
             );
-            let policy = |do_not_disturb: bool, vibration: f64| serde_json::json!({"type":"policy","do_not_disturb":do_not_disturb,"vibration":vibration});
-            assert_eq!(reply(&socket).await, policy(true, 1.0));
+            let policy = |do_not_disturb: bool, silent: bool, vibration: f64| serde_json::json!({"type":"policy","do_not_disturb":do_not_disturb,"silent":silent,"vibration":vibration});
+            assert_eq!(reply(&socket).await, policy(true, false, 1.0));
             // Another setting is nothing to Android: the next frame is the change after it.
             settings(r#"{"notifications":{"doNotDisturb":true},"osk":{"split":false}}"#);
             async_io::Timer::after(Duration::from_millis(50)).await;
-            settings(r#"{"sound":{"notificationVibration":0.4}}"#);
-            assert_eq!(reply(&socket).await, policy(false, 0.4));
+            settings(r#"{"sound":{"notificationVibration":0.4,"silent":true}}"#);
+            assert_eq!(reply(&socket).await, policy(false, true, 0.4));
             snapshot(&socket, &[note("v1")]).await;
             match timeout(rx.recv()).await.unwrap() {
                 Observed::Posted(100, 0, body, actions, hints, expire_timeout) => {
@@ -327,7 +327,7 @@ fn dbus_and_android_socket_lifecycle() {
                 reply(&socket).await,
                 serde_json::json!({"type":"hello","abi":3})
             );
-            assert_eq!(reply(&socket).await, policy(false, 0.4));
+            assert_eq!(reply(&socket).await, policy(false, true, 0.4));
             snapshot(&socket, &[note("v4")]).await;
             quiet(&rx).await;
             frame(

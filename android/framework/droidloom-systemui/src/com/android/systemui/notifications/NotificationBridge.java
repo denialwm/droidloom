@@ -8,9 +8,11 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
+import android.media.AudioManager;
 import android.media.session.MediaSession;
 import com.android.droidloom.runtime.HostChannel;
 import android.os.Bundle;
@@ -38,6 +40,7 @@ public final class NotificationBridge extends NotificationListenerService implem
     private static final int MAX_ACTIVE = 256;
     /** The extra Droidloom's system server sets on a notice meant only as a banner. */
     private static final String TRANSIENT = "droidloom.transient";
+    private static final String HOST_SILENT = "host-silent";
     // Room for a 96 px large icon in hex next to the longest texts.
     private static final int MAX_FRAME = 262144;
     private final Context context;
@@ -316,10 +319,24 @@ public final class NotificationBridge extends NotificationListenerService implem
     /** What the host's settings say about notifications. Android alone knows what a sound or a vibration is for. */
     private void follow(JSONObject policy) {
         quiet=policy.optBoolean("do_not_disturb"); hush();
+        silence(policy.optBoolean("silent"));
         vibration.set((float)Math.max(0,Math.min(1,policy.optDouble("vibration",1))));
     }
     /** Under the host's Do not disturb no notification sounds or vibrates. Calls still ring, and Android's own Do not disturb stays as it is. */
     private void hush() { requestListenerHints(quiet?HINT_HOST_DISABLE_NOTIFICATION_EFFECTS:0); }
+    /**
+     * The host's silent mode is Android's own vibrate mode: calls and notifications vibrate, those
+     * without a vibration of their own too, and apps that ring by themselves see it. Android keeps
+     * the mode over a restart, so that the host set it is kept too: only that is undone.
+     */
+    private void silence(boolean silent) {
+        SharedPreferences kept=context.getSharedPreferences("droidloom-notifications",Context.MODE_PRIVATE);
+        AudioManager audio=context.getSystemService(AudioManager.class);
+        boolean normal=audio.getRingerModeInternal()==AudioManager.RINGER_MODE_NORMAL;
+        if(silent?!normal:!kept.getBoolean(HOST_SILENT,false)) return;
+        kept.edit().putBoolean(HOST_SILENT,silent).apply();
+        audio.setRingerModeInternal(silent?AudioManager.RINGER_MODE_VIBRATE:AudioManager.RINGER_MODE_NORMAL);
+    }
     private void command(JSONObject message) {
         if("policy".equals(message.optString("type"))) { follow(message); return; }
         try {
@@ -363,5 +380,5 @@ public final class NotificationBridge extends NotificationListenerService implem
     }
     private void disconnect() { connected=false; HostChannel current=socket; if(current!=null) closeSocket(current); synchronized(lock) { lock.notifyAll(); } }
     @Override public void close() { stopped=true; disconnect(); try { unregisterAsSystemService(); } catch(Exception ignored) { } }
-    public void dump(PrintWriter out) { synchronized(lock) { out.println("DROIDLOOM_NOTIFICATIONS_ABI=3; notificationsListening="+listening+" notificationsConnected="+connected+" activeNotifications="+active.size()+" hostDoNotDisturb="+quiet+" hostVibration="+vibration.share()); } }
+    public void dump(PrintWriter out) { synchronized(lock) { out.println("DROIDLOOM_NOTIFICATIONS_ABI=3; notificationsListening="+listening+" notificationsConnected="+connected+" activeNotifications="+active.size()+" hostDoNotDisturb="+quiet+" hostSilent="+context.getSharedPreferences("droidloom-notifications",Context.MODE_PRIVATE).getBoolean(HOST_SILENT,false)+" hostVibration="+vibration.share()); } }
 }

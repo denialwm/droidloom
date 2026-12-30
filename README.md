@@ -94,8 +94,8 @@ is on.
   between Android and Linux apps, where the receiving app supports the format.
 - **Your notifications.** Android notifications use the desktop notification
   service. Clicks and actions open the app; dismissing one on the desktop
-  clears it in Android. In Denial they follow Do not disturb, and Settings has
-  the strength they vibrate at.
+  clears it in Android. In Denial they follow Do not disturb and Silent, and
+  Settings has the strength they vibrate at.
 - **Your files.** Android's Download, Pictures, Documents, Music and Movies
   are your Linux folders, shared automatically. Files saved on Linux appear
   in Android's gallery and file pickers.
