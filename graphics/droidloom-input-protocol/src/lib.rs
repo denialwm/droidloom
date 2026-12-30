@@ -15,7 +15,7 @@ use core::fmt;
 /// Marker at the start of every input record.
 pub const MAGIC: [u8; 4] = *b"DLIN";
 /// Wire protocol major version.
-pub const PROTOCOL_MAJOR: u16 = 10;
+pub const PROTOCOL_MAJOR: u16 = 11;
 
 /// Build metadata retained by the native sender for offline package verification.
 pub const BUILD_COMPATIBILITY: [u8; 26] = compatibility_marker(PROTOCOL_MAJOR);
@@ -62,6 +62,10 @@ pub const KIND_STYLUS: u8 = 10;
 pub const MAX_POINTER_ID: u32 = 31;
 /// Highest key identity defined by Linux's evdev input ABI.
 pub const MAX_EVDEV_KEYCODE: u32 = 0x2ff;
+/// Key record lock bit: the host's Caps Lock is on.
+pub const LOCK_CAPS: u16 = 1 << 0;
+/// Key record lock bit: the host's Num Lock is on.
+pub const LOCK_NUM: u16 = 1 << 1;
 
 /// Invalid task/display/input data at the framework bridge boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,6 +76,8 @@ pub enum InputProtocolError {
     PointerId,
     /// Linux evdev key identities are bounded by `KEY_MAX`.
     KeyCode,
+    /// Lock bits are [`LOCK_CAPS`] and [`LOCK_NUM`].
+    Locks,
     /// Touch actions are down, motion, up, or cancel.
     Action,
     /// Logical-to-buffer scale components must both be non-zero.
@@ -98,6 +104,7 @@ impl fmt::Display for InputProtocolError {
             Self::AndroidDisplay => "Android display ID is outside the signed framework range",
             Self::PointerId => "touch pointer identity exceeds Android's limit",
             Self::KeyCode => "key identity exceeds Linux evdev's limit",
+            Self::Locks => "key lock bits are outside the protocol range",
             Self::Action => "input action is outside the protocol range",
             Self::Scale => "logical-to-buffer scale components must be non-zero",
             Self::Coordinate => "scaled touch coordinate exceeds the signed 16.16 wire range",
@@ -329,12 +336,14 @@ pub fn encode_stylus(
 ///
 /// The key code remains in evdev space on the wire. The Android framework
 /// bridge converts it to a `KeyEvent` code while retaining the original scan
-/// code for diagnostics and policy.
+/// code for diagnostics and policy. `locks` is the host keyboard's own state
+/// ([`LOCK_CAPS`], [`LOCK_NUM`]): its lights and the window that had the
+/// keyboard before follow it, so Android must not count key presses instead.
 ///
 /// # Errors
 ///
-/// Rejects display IDs, key identities, and actions outside their platform
-/// ranges.
+/// Rejects display IDs, key identities, actions and lock bits outside their
+/// platform ranges.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_key(
     android_display: u32,
@@ -343,6 +352,7 @@ pub fn encode_key(
     action: u8,
     keycode: u32,
     repeat: u16,
+    locks: u16,
     route_serial: u64,
     incarnation: u64,
 ) -> Result<[u8; RECORD_BYTES], InputProtocolError> {
@@ -359,6 +369,9 @@ pub fn encode_key(
     if keycode > MAX_EVDEV_KEYCODE {
         return Err(InputProtocolError::KeyCode);
     }
+    if locks & !(LOCK_CAPS | LOCK_NUM) != 0 {
+        return Err(InputProtocolError::Locks);
+    }
     if action > 1 {
         return Err(InputProtocolError::Action);
     }
@@ -372,7 +385,7 @@ pub fn encode_key(
     record[12..16].copy_from_slice(&keycode.to_le_bytes());
     record[16..24].copy_from_slice(&timestamp_nanos.to_le_bytes());
     record[24..26].copy_from_slice(&repeat.to_le_bytes());
-    // Bytes 26..28 are reserved and remain zero.
+    record[26..28].copy_from_slice(&locks.to_le_bytes());
     record[28..36].copy_from_slice(&route_serial.to_le_bytes());
     record[36..40].copy_from_slice(&task_id.to_le_bytes());
     record[40..48].copy_from_slice(&incarnation.to_le_bytes());
@@ -592,6 +605,8 @@ pub enum Payload {
     Key {
         /// Host-generated repeat count.
         repeat: u16,
+        /// The host's lock state: [`LOCK_CAPS`] and [`LOCK_NUM`].
+        locks: u16,
         /// Host route sequence number.
         serial: u64,
     },
@@ -728,9 +743,14 @@ pub fn decode(bytes: &[u8]) -> Result<Record, InputProtocolError> {
                     / 65535.0,
             }
         }
-        KIND_KEY if action <= 1 && code <= MAX_EVDEV_KEYCODE && bytes[26..28] == [0, 0] => {
+        KIND_KEY if action <= 1 && code <= MAX_EVDEV_KEYCODE => {
+            let locks = u16::from_le_bytes(bytes[26..28].try_into().unwrap());
+            if locks & !(LOCK_CAPS | LOCK_NUM) != 0 {
+                return Err(InputProtocolError::Record);
+            }
             Payload::Key {
                 repeat: u16::from_le_bytes(bytes[24..26].try_into().unwrap()),
+                locks,
                 serial: wide(28),
             }
         }
@@ -801,7 +821,7 @@ mod tests {
             malformed[offset] = value;
             assert!(decode(&malformed).is_err(), "offset {offset}");
         }
-        let key = encode_key(0, 42, 100, 0, 30, 2, 15, 7).unwrap();
+        let key = encode_key(0, 42, 100, 0, 30, 2, LOCK_NUM, 15, 7).unwrap();
         let Record::Input(sample) = decode(&key).unwrap() else {
             panic!("key expected")
         };
@@ -809,9 +829,13 @@ mod tests {
             sample.payload,
             Payload::Key {
                 repeat: 2,
+                locks: LOCK_NUM,
                 serial: 15
             }
         );
+        let mut malformed = key;
+        malformed[26] = 4;
+        assert!(decode(&malformed).is_err());
         assert_eq!(
             decode(&encode_display_power(false)),
             Ok(Record::DisplayPower(false))
@@ -920,6 +944,7 @@ mod tests {
             1,
             30,
             7,
+            LOCK_CAPS | LOCK_NUM,
             0x1112_1314_1516_1718,
             42,
         )
@@ -933,7 +958,7 @@ mod tests {
         assert_eq!(&record[12..16], &30_u32.to_le_bytes());
         assert_eq!(&record[16..24], &0x0102_0304_0506_0708_u64.to_le_bytes());
         assert_eq!(&record[24..26], &7_u16.to_le_bytes());
-        assert_eq!(&record[26..28], &[0; 2]);
+        assert_eq!(&record[26..28], &3_u16.to_le_bytes());
         assert_eq!(&record[28..36], &0x1112_1314_1516_1718_u64.to_le_bytes());
         assert_eq!(&record[36..40], &29_u32.to_le_bytes());
     }
@@ -941,20 +966,24 @@ mod tests {
     #[test]
     fn invalid_key_records_fail_closed() {
         assert_eq!(
-            encode_key(i32::MAX as u32 + 1, 29, 1, 0, 30, 0, 1, 42),
+            encode_key(i32::MAX as u32 + 1, 29, 1, 0, 30, 0, 0, 1, 42),
             Err(InputProtocolError::AndroidDisplay)
         );
         assert_eq!(
-            encode_key(0, 29, 1, 0, MAX_EVDEV_KEYCODE + 1, 0, 1, 42),
+            encode_key(0, 29, 1, 0, MAX_EVDEV_KEYCODE + 1, 0, 0, 1, 42),
             Err(InputProtocolError::KeyCode)
         );
         assert_eq!(
-            encode_key(0, 29, 1, 2, 30, 0, 1, 42),
+            encode_key(0, 29, 1, 2, 30, 0, 0, 1, 42),
             Err(InputProtocolError::Action)
         );
         assert_eq!(
-            encode_key(0, 0, 1, 0, 30, 0, 1, 42),
+            encode_key(0, 0, 1, 0, 30, 0, 0, 1, 42),
             Err(InputProtocolError::TaskId)
+        );
+        assert_eq!(
+            encode_key(0, 29, 1, 0, 30, 0, 4, 1, 42),
+            Err(InputProtocolError::Locks)
         );
     }
 

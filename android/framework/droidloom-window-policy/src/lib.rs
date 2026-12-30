@@ -291,9 +291,14 @@ pub mod key {
 }
 
 /// Host-owned system keys must never trigger Android's phone shell or power UI.
+/// Android itself never gives microphone mute (91), the assistants (219, 231)
+/// and the macro keys (313 to 316) to applications either.
 #[must_use]
 pub fn host_key(code: i32) -> bool {
-    matches!(code, 3 | 26 | 187 | 220 | 221 | 223 | 224 | 276 | 280..=284)
+    matches!(
+        code,
+        3 | 26 | 91 | 187 | 219..=221 | 223 | 224 | 231 | 276 | 280..=284 | 313..=316
+    )
 }
 
 /// Choose a key destination. Back, IME, ordinary shortcuts and accessibility
@@ -536,7 +541,9 @@ mod tests {
             assert_eq!(route_key(code, false, true, false), key::APPLICATION);
             assert_eq!(route_key(code, false, false, false), key::CONSUME);
         }
-        for code in [3, 26, 187, 220, 221, 223, 224, 276, 280, 284] {
+        for code in [
+            3, 26, 91, 187, 219, 220, 221, 223, 224, 231, 276, 280, 284, 313, 316,
+        ] {
             for interactive in [false, true] {
                 assert_eq!(route_key(code, interactive, true, false), key::CONSUME);
             }

@@ -1,6 +1,15 @@
-// Android key values from the pinned KeyEvent API; evdev mapping retained from InputBridge.
-pub(super) fn android_keycode(scan: u32) -> Option<i32> {
-    Some(match scan {
+//! The keys of a hardware keyboard as Android names them: AOSP's
+//! `Generic.kl`, with the key values of the pinned `KeyEvent` API.
+//!
+//! Button codes (`BTN_*`, 0x100 to 0x15f) are absent. They are not keys to
+//! Wayland; pointers, pens and controllers reach Android on their own paths.
+
+/// The Android key at this evdev code. One Android has no name for is
+/// `KEYCODE_UNKNOWN`, as its own reader reports it: an application may still
+/// know it by its scan code.
+#[allow(clippy::match_same_arms, clippy::too_many_lines)] // One line a key, as in `Generic.kl`.
+pub(super) fn android_keycode(scan: u32) -> i32 {
+    match scan {
         1 => 111,   // ESCAPE
         2 => 8,     // 1
         3 => 9,     // 2
@@ -55,6 +64,7 @@ pub(super) fn android_keycode(scan: u32) -> Option<i32> {
         52 => 56,   // PERIOD
         53 => 76,   // SLASH
         54 => 60,   // SHIFT_RIGHT
+        55 => 155,  // NUMPAD_MULTIPLY
         56 => 57,   // ALT_LEFT
         57 => 62,   // SPACE
         58 => 115,  // CAPS_LOCK
@@ -68,10 +78,34 @@ pub(super) fn android_keycode(scan: u32) -> Option<i32> {
         66 => 138,  // F8
         67 => 139,  // F9
         68 => 140,  // F10
+        69 => 143,  // NUM_LOCK
+        70 => 116,  // SCROLL_LOCK
+        71 => 151,  // NUMPAD_7
+        72 => 152,  // NUMPAD_8
+        73 => 153,  // NUMPAD_9
+        74 => 156,  // NUMPAD_SUBTRACT
+        75 => 148,  // NUMPAD_4
+        76 => 149,  // NUMPAD_5
+        77 => 150,  // NUMPAD_6
+        78 => 157,  // NUMPAD_ADD
+        79 => 145,  // NUMPAD_1
+        80 => 146,  // NUMPAD_2
+        81 => 147,  // NUMPAD_3
+        82 => 144,  // NUMPAD_0
+        83 => 158,  // NUMPAD_DOT
+        85 => 211,  // ZENKAKU_HANKAKU
+        86 => 73,   // BACKSLASH
         87 => 141,  // F11
         88 => 142,  // F12
+        89 => 217,  // RO
+        92 => 214,  // HENKAN
+        93 => 215,  // KATAKANA_HIRAGANA
+        94 => 213,  // MUHENKAN
+        95 => 159,  // NUMPAD_COMMA
         96 => 160,  // NUMPAD_ENTER
         97 => 114,  // CTRL_RIGHT
+        98 => 154,  // NUMPAD_DIVIDE
+        99 => 120,  // SYSRQ
         100 => 58,  // ALT_RIGHT
         102 => 122, // MOVE_HOME
         103 => 19,  // DPAD_UP
@@ -83,11 +117,138 @@ pub(super) fn android_keycode(scan: u32) -> Option<i32> {
         109 => 93,  // PAGE_DOWN
         110 => 124, // INSERT
         111 => 112, // FORWARD_DEL
+        113 => 164, // VOLUME_MUTE
+        114 => 25,  // VOLUME_DOWN
+        115 => 24,  // VOLUME_UP
+        116 => 26,  // POWER
+        117 => 161, // NUMPAD_EQUALS
+        119 => 121, // BREAK
+        120 => 312, // RECENT_APPS
+        121 => 159, // NUMPAD_COMMA
+        122 => 218, // KANA
+        123 => 212, // EISU
+        124 => 216, // YEN
         125 => 117, // META_LEFT
         126 => 118, // META_RIGHT
+        127 => 82,  // MENU
+        128 => 86,  // MEDIA_STOP
+        133 => 278, // COPY
+        135 => 279, // PASTE
+        137 => 277, // CUT
         139 => 82,  // MENU
+        140 => 210, // CALCULATOR
+        142 => 223, // SLEEP
+        143 => 224, // WAKEUP
+        150 => 64,  // EXPLORER
+        152 => 324, // LOCK
+        155 => 65,  // ENVELOPE
+        156 => 174, // BOOKMARK
         158 => 4,   // BACK
         159 => 125, // FORWARD
-        _ => return None,
-    })
+        160 => 128, // MEDIA_CLOSE
+        161 => 129, // MEDIA_EJECT
+        162 => 129, // MEDIA_EJECT
+        163 => 87,  // MEDIA_NEXT
+        164 => 85,  // MEDIA_PLAY_PAUSE
+        165 => 88,  // MEDIA_PREVIOUS
+        166 => 86,  // MEDIA_STOP
+        167 => 130, // MEDIA_RECORD
+        168 => 89,  // MEDIA_REWIND
+        169 => 5,   // CALL
+        171 => 209, // MUSIC
+        172 => 3,   // HOME
+        173 => 285, // REFRESH
+        177 => 92,  // PAGE_UP
+        178 => 93,  // PAGE_DOWN
+        179 => 162, // NUMPAD_LEFT_PAREN
+        180 => 163, // NUMPAD_RIGHT_PAREN
+        181 => 320, // NEW
+        183 => 326, // F13
+        184 => 327, // F14
+        185 => 328, // F15
+        186 => 329, // F16
+        187 => 330, // F17
+        188 => 331, // F18
+        189 => 332, // F19
+        190 => 333, // F20
+        191 => 334, // F21
+        192 => 335, // F22
+        193 => 336, // F23
+        194 => 337, // F24
+        200 => 126, // MEDIA_PLAY
+        201 => 127, // MEDIA_PAUSE
+        204 => 83,  // NOTIFICATION
+        206 => 321, // CLOSE
+        207 => 126, // MEDIA_PLAY
+        208 => 90,  // MEDIA_FAST_FORWARD
+        210 => 323, // PRINT
+        212 => 27,  // CAMERA
+        213 => 209, // MUSIC
+        215 => 65,  // ENVELOPE
+        217 => 84,  // SEARCH
+        224 => 220, // BRIGHTNESS_DOWN
+        225 => 221, // BRIGHTNESS_UP
+        226 => 79,  // HEADSETHOOK
+        228 => 307, // KEYBOARD_BACKLIGHT_TOGGLE
+        229 => 305, // KEYBOARD_BACKLIGHT_DOWN
+        230 => 306, // KEYBOARD_BACKLIGHT_UP
+        248 => 91,  // MUTE
+        353 => 23,  // DPAD_CENTER
+        362 => 172, // GUIDE
+        366 => 173, // DVR
+        368 => 204, // LANGUAGE_SWITCH
+        370 => 175, // CAPTIONS
+        372 => 325, // FULLSCREEN
+        377 => 170, // TV
+        397 => 208, // CALENDAR
+        398 => 183, // PROG_RED
+        399 => 184, // PROG_GREEN
+        400 => 185, // PROG_YELLOW
+        401 => 186, // PROG_BLUE
+        402 => 166, // CHANNEL_UP
+        403 => 167, // CHANNEL_DOWN
+        405 => 229, // LAST_CHANNEL
+        418 => 168, // ZOOM_IN
+        419 => 169, // ZOOM_OUT
+        429 => 207, // CONTACTS
+        464 => 119, // FUNCTION
+        465 => 111, // ESCAPE
+        466 => 131, // F1
+        467 => 132, // F2
+        468 => 133, // F3
+        469 => 134, // F4
+        470 => 135, // F5
+        471 => 136, // F6
+        472 => 137, // F7
+        473 => 138, // F8
+        474 => 139, // F9
+        475 => 140, // F10
+        476 => 141, // F11
+        477 => 142, // F12
+        478 => 8,   // 1
+        479 => 9,   // 2
+        480 => 32,  // D
+        481 => 33,  // E
+        482 => 34,  // F
+        483 => 47,  // S
+        484 => 30,  // B
+        522 => 17,  // STAR
+        523 => 18,  // POUND
+        528 => 80,  // FOCUS
+        580 => 187, // APP_SWITCH
+        582 => 231, // VOICE_ASSIST
+        583 => 219, // ASSIST
+        585 => 317, // EMOJI_PICKER
+        586 => 319, // DICTATE
+        590 => 338, // ACCESSIBILITY
+        591 => 322, // DO_NOT_DISTURB
+        596 => 339, // CONTEXTUAL_SEARCH
+        597 => 340, // CONTEXTUAL_INSERT
+        598 => 341, // CONTEXTUAL_QUERY
+        656 => 313, // MACRO_1
+        657 => 314, // MACRO_2
+        658 => 315, // MACRO_3
+        659 => 316, // MACRO_4
+        _ => 0,     // UNKNOWN
+    }
 }

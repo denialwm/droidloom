@@ -886,7 +886,7 @@ mod tests {
         let event = received.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!((event.pointers[0].x, event.pointers[0].y), (32.0, 43.0));
         client
-            .send_record(&encode_key(0, 42, 101, 0, 30, 0, 55, 7).unwrap(), &[])
+            .send_record(&encode_key(0, 42, 101, 0, 30, 0, 0, 55, 7).unwrap(), &[])
             .unwrap();
         assert_eq!(
             received
@@ -916,10 +916,10 @@ mod tests {
             release
         ));
         client
-            .send_record(&encode_key(0, 42, 102, 0, 30, 0, 56, 7).unwrap(), &[])
+            .send_record(&encode_key(0, 42, 102, 0, 30, 0, 0, 56, 7).unwrap(), &[])
             .unwrap();
         client
-            .send_record(&encode_key(0, 42, 103, 0, 30, 0, 57, 8).unwrap(), &[])
+            .send_record(&encode_key(0, 42, 103, 0, 30, 0, 0, 57, 8).unwrap(), &[])
             .unwrap();
         assert_eq!(
             received

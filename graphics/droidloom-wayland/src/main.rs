@@ -4015,10 +4015,12 @@ impl KeyboardHandler for App {
         _qh: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _modifiers: Modifiers,
+        modifiers: Modifiers,
         _raw_modifiers: RawModifiers,
         layout: u32,
     ) {
+        self.direct_input
+            .set_locks(modifiers.caps_lock, modifiers.num_lock);
         // The active group: switching layouts on the host switches Android's.
         self.keyboard_group = layout;
         let hint = self.keyboard_groups.get(layout as usize).copied();

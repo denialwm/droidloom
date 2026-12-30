@@ -2,9 +2,9 @@
 use droidloom_denial_ipc::{IpcError, SeqPacket};
 use droidloom_denial_protocol::{InputEvent, TouchAction};
 use droidloom_input_protocol::{
-    MAX_POINTER_ID, PROTOCOL_MAJOR, RECORD_BYTES, StylusFrame, encode_controller,
-    encode_controller_focus, encode_display_power, encode_key, encode_scroll, encode_stylus,
-    encode_touch, scale_fixed, stylus,
+    LOCK_CAPS, LOCK_NUM, MAX_POINTER_ID, PROTOCOL_MAJOR, RECORD_BYTES, StylusFrame,
+    encode_controller, encode_controller_focus, encode_display_power, encode_key, encode_scroll,
+    encode_stylus, encode_touch, scale_fixed, stylus,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -35,6 +35,8 @@ pub(super) struct DirectInput {
     controller_focus: Option<(u64, u64)>,
     /// The route Android shows the stylus in, hovering or touching.
     stylus: Option<Route>,
+    /// The host keyboard's lock state, sent with each key.
+    locks: u16,
 }
 
 impl DirectInput {
@@ -94,6 +96,11 @@ impl DirectInput {
             self.enqueue(encode_controller(id, false).map_err(|e| e.to_string())?)?;
         }
         Ok(())
+    }
+
+    /// The host keyboard's Caps Lock and Num Lock.
+    pub fn set_locks(&mut self, caps: bool, num: bool) {
+        self.locks = if caps { LOCK_CAPS } else { 0 } | if num { LOCK_NUM } else { 0 };
     }
 
     /// Name the task that receives controller input, or none.
@@ -331,6 +338,7 @@ impl DirectInput {
                 action as u8,
                 keycode,
                 repeat,
+                self.locks,
                 serial,
                 route.incarnation,
             ),
@@ -532,11 +540,13 @@ mod tests {
                 handoff.descriptors.into_iter().next().unwrap().fd,
             )
             .unwrap();
+        input.set_locks(false, true);
         input.send(route(), (1, 1), 55, 100, key()).unwrap();
         assert_eq!(
             sample(&receiver).payload,
             Payload::Key {
                 repeat: 0,
+                locks: LOCK_NUM,
                 serial: 55
             }
         );
@@ -738,7 +748,11 @@ mod tests {
         for serial in 1..=80 {
             assert_eq!(
                 sample(&receiver).payload,
-                Payload::Key { repeat: 0, serial }
+                Payload::Key {
+                    repeat: 0,
+                    locks: 0,
+                    serial
+                }
             );
             input.flush().unwrap();
         }

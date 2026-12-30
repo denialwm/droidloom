@@ -43,9 +43,14 @@ its key map. InputDispatcher keeps that device on a key injected for an
 application token; other injected keys still become the virtual keyboard,
 whose US characters would replace the layout's symbols. Its character map also
 remaps the scan code where that layout moves keys; otherwise the receiver's
-US-position key code stands.
+US-position key code stands, from the same table as AOSP's `Generic.kl`. A key
+without a name there arrives as `KEYCODE_UNKNOWN` with its scan code, as from
+Android's own reader. Each key record carries the host's Caps Lock and Num Lock,
+so letters and the number pad follow the keyboard's lights even when a lock was
+set before the window had the keyboard; Android's own fallback turns a number
+pad key into navigation while Num Lock is off.
 
-The receiver validates input ABI 10 and rejects stale incarnations. It sleeps in
+The receiver validates input ABI 11 and rejects stale incarnations. It sleeps in
 socket polling at idle, cancels keys/gestures on disconnect or route retirement,
 and retains Binder tokens through cancellation dispatch. Native input ABI 2
 metadata prevents mixed framework/Composer builds. The Wayland presenter writes
@@ -77,7 +82,7 @@ margin, which would take touches from the edge of the pane beside them.
 controllers without a `/dev/input` node. The presenter watches the host's
 `/dev/input`, opens every node with gamepad or joystick buttons and no letter
 keys or pointer buttons (Steam's virtual gamepad aside, which mirrors a
-physical one), and sends its descriptor in an input ABI 10 controller record.
+physical one), and sends its descriptor in an input ABI 11 controller record.
 The receiver hands it to `EventHub::addHostController`, which opens it as an
 ordinary evdev device: Android's key layouts by vendor and product, axes,
 rumble and player lights all apply. The device keeps a duplicate, so a reopen
@@ -109,7 +114,7 @@ injected inside Android, as by `adb shell input`, still carry that one.
 Android sees the host's pen as a stylus, not a finger. The presenter binds
 `zwp_tablet_manager_v2`, so the compositor hands it tablet tools instead of
 the virtual touch it gives clients without tablet support. Each tool frame on
-an Android window becomes one input ABI 10 stylus record: whether the tool is
+an Android window becomes one input ABI 11 stylus record: whether the tool is
 in range and touching, pen or eraser, the two side buttons, pressure and hover
 distance (normalized), and tilt in hundredths of a degree. On a widget or a
 title bar the presenter draws itself, the tip acts as a finger.
