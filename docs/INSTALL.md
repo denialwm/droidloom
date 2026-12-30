@@ -353,6 +353,15 @@ droidloomctl dpi 160
 DPI is the density at output scale 1: a window on an output of scale 1.25
 gets 1.25 × DPI. Without it, windows get 230 per unit of scale.
 
+For one screen, name its connector. Droidloom's window lists the screens
+with their names, under App size, when there are several:
+
+```console
+droidloomctl dpi 140 --output DSI-1
+```
+
+It wins over the density of every screen, until **Reset** in the window.
+
 The density persists. Desktop tiling determines the window's available size.
 
 ## 5. Install an APK

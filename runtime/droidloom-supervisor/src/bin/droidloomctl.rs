@@ -16,6 +16,7 @@ use droidloom_supervisor::boot_notice::{BootNotice, notify};
 use droidloom_supervisor::control::{
     ControlError, ControlRequest, ControlResponse, DEFAULT_CELL_SPEC, DEFAULT_CONTROL_SOCKET,
     HwuiRenderer, found_stopped, install_apk_with_progress, request, request_with_progress,
+    validate_display_density,
 };
 use droidloom_window_policy::{
     LogicalSize, SessionMode, WindowPolicyPaths, WindowPolicyStore, WindowPreference,
@@ -171,6 +172,10 @@ enum Command {
     Dpi {
         /// Android density in dots per inch at output scale 1.
         dpi: u32,
+        /// Apply only to windows on this output, by its connector (DP-1),
+        /// instead of changing the default.
+        #[arg(long)]
+        output: Option<String>,
         /// Cell specification used when the runtime is cold.
         #[arg(long, default_value = DEFAULT_CELL_SPEC)]
         spec: PathBuf,
@@ -325,7 +330,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return storage(&cli, file, spec, &mut report);
     }
     let window_dpi = match cli.command {
-        Command::Dpi { dpi, .. } => Some(dpi),
+        Command::Dpi {
+            dpi, output: None, ..
+        } => Some(dpi),
         _ => None,
     };
     let wait_after_start = !cli.cell
@@ -412,7 +419,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 user,
             },
             Command::Applications { user } => ControlRequest::ListApplications { user },
-            Command::Dpi { dpi, spec } => ControlRequest::SetDpi { spec, dpi },
+            // The presenter's alone: Android's display keeps its density.
+            Command::Dpi {
+                dpi,
+                output: Some(output),
+                ..
+            } => {
+                validate_display_density(dpi)?;
+                let file = own_density_file()?;
+                set_dpi_per_scale(&file, Some(&output), dpi)?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": true,
+                            "output": output,
+                            "dpi_per_scale": dpi,
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "windows on {output} get {dpi} dpi per unit of output scale ({})",
+                        file.display()
+                    );
+                }
+                return Ok(());
+            }
+            Command::Dpi {
+                dpi,
+                output: None,
+                spec,
+            } => ControlRequest::SetDpi { spec, dpi },
             Command::GoogleId => ControlRequest::GoogleId,
             Command::Renderer { choice: None } => ControlRequest::Renderer,
             Command::Renderer {
@@ -498,9 +535,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if response.ok
         && let Some(dpi) = window_dpi
     {
-        let file = density_file(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
-            .ok_or("neither XDG_CONFIG_HOME nor HOME is an absolute path")?;
-        set_dpi_per_scale(&file, dpi)?;
+        let file = own_density_file()?;
+        set_dpi_per_scale(&file, None, dpi)?;
         response.message = format!(
             "{}; Android's display and windows get {dpi} dpi per unit of output scale ({})",
             response.message,
@@ -605,11 +641,22 @@ fn density_file(
         .map(|config| config.join("droidloom/density-v1.json"))
 }
 
+/// The density file of the user running this.
+fn own_density_file() -> Result<PathBuf, &'static str> {
+    density_file(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
+        .ok_or("neither XDG_CONFIG_HOME nor HOME is an absolute path")
+}
+
 /// Every window is laid out at the density the presenter gives it, which
 /// overrides Android's display density, so `dpi` sets the presenter's
 /// density for every screen too, per unit of output scale. A size set for
-/// one screen (`outputs`) stays. The presenter watches the file.
-fn set_dpi_per_scale(file: &std::path::Path, dpi: u32) -> Result<(), Box<dyn std::error::Error>> {
+/// one screen (`outputs`) stays, and `output` sets that one alone. The
+/// presenter watches the file.
+fn set_dpi_per_scale(
+    file: &std::path::Path,
+    output: Option<&str>,
+    dpi: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut densities = match fs::read(file) {
         Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
             .ok()
@@ -618,7 +665,15 @@ fn set_dpi_per_scale(file: &std::path::Path, dpi: u32) -> Result<(), Box<dyn std
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(error) => return Err(format!("read {}: {error}", file.display()).into()),
     };
-    densities["dpiPerScale"] = serde_json::json!(dpi);
+    match output {
+        None => densities["dpiPerScale"] = serde_json::json!(dpi),
+        Some(output) => {
+            if !densities["outputs"].is_object() {
+                densities["outputs"] = serde_json::json!({});
+            }
+            densities["outputs"][output] = serde_json::json!(dpi);
+        }
+    }
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -966,25 +1021,42 @@ mod tests {
     }
 
     #[test]
+    fn dpi_takes_an_output() {
+        let parsed = Cli::try_parse_from(["droidloomctl", "dpi", "140", "--output", "DSI-1"]);
+        assert!(matches!(
+            parsed.unwrap().command,
+            Command::Dpi { dpi: 140, output: Some(output), .. } if output == "DSI-1"
+        ));
+    }
+
+    #[test]
     fn dpi_creates_the_file_and_keeps_screens_of_their_own() {
         let folder = env::temp_dir().join(format!("droidloomctl-density-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         let file = folder.join("droidloom/density-v1.json");
 
-        set_dpi_per_scale(&file, 176).unwrap();
+        set_dpi_per_scale(&file, None, 176).unwrap();
         let written: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(written, serde_json::json!({"dpiPerScale": 176}));
 
         fs::write(&file, r#"{"dpiPerScale": 230, "outputs": {"DP-1": 200}}"#).unwrap();
-        set_dpi_per_scale(&file, 160).unwrap();
+        set_dpi_per_scale(&file, None, 160).unwrap();
         let written: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(
             written,
             serde_json::json!({"dpiPerScale": 160, "outputs": {"DP-1": 200}})
         );
 
+        set_dpi_per_scale(&file, Some("DSI-1"), 140).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({"dpiPerScale": 160, "outputs": {"DP-1": 200, "DSI-1": 140}})
+        );
+
         fs::write(&file, "not json").unwrap();
-        assert!(set_dpi_per_scale(&file, 160).is_err());
+        assert!(set_dpi_per_scale(&file, None, 160).is_err());
+        assert!(set_dpi_per_scale(&file, Some("DSI-1"), 140).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"not json");
 
         fs::remove_dir_all(&folder).unwrap();

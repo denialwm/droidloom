@@ -3,6 +3,7 @@
 //! start and stop the whole runtime, as a user does from a terminal. Every
 //! call blocks: the window makes them off its main thread.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -448,24 +449,67 @@ pub fn set_webcams(on: bool) -> Result<(), String> {
     )
 }
 
-/// The density the presenter lays every screen's apps out at, in dots per
-/// inch per unit of the screen's scale; None while nothing is chosen.
-pub fn app_density() -> Option<f64> {
-    let file = std::fs::read(densities_file()?).ok()?;
-    serde_json::from_slice::<Value>(&file).ok()?["dpiPerScale"].as_f64()
+/// The densities the presenter lays apps out at by the screen they are on,
+/// in dots per inch per unit of the screen's scale: one for every screen,
+/// and one for some screens by connector.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Densities {
+    /// None while nothing is chosen.
+    pub every: Option<f64>,
+    pub outputs: BTreeMap<String, f64>,
 }
 
-/// Lays every screen's apps out at `per_scale`, keeping what the file says
-/// for single screens.
-pub fn set_app_density(per_scale: f64) -> Result<(), String> {
-    let file = densities_file().ok_or("No home folder")?;
-    let mut densities = std::fs::read(&file)
+pub fn densities() -> Densities {
+    densities_file()
+        .map(|file| densities_in(&file))
+        .unwrap_or_default()
+}
+
+fn densities_in(file: &Path) -> Densities {
+    let file = read_densities(file);
+    Densities {
+        every: file["dpiPerScale"].as_f64(),
+        outputs: file["outputs"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_f64()?)))
+            .collect(),
+    }
+}
+
+fn read_densities(file: &Path) -> Value {
+    std::fs::read(file)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    densities["dpiPerScale"] = json!(per_scale);
-    write_json(&file, &densities)
+        .unwrap_or_else(|| json!({}))
+}
+
+/// Lays apps out at `per_scale` on every screen, or with `output` on that
+/// one alone; None for a screen drops its own, so it takes every screen's.
+pub fn set_density(output: Option<&str>, per_scale: Option<f64>) -> Result<(), String> {
+    let file = densities_file().ok_or("No home folder")?;
+    set_density_in(&file, output, per_scale)
+}
+
+fn set_density_in(file: &Path, output: Option<&str>, per_scale: Option<f64>) -> Result<(), String> {
+    let mut densities = read_densities(file);
+    match (output, per_scale) {
+        (None, per_scale) => densities["dpiPerScale"] = json!(per_scale),
+        (Some(name), Some(per_scale)) => {
+            if !densities["outputs"].is_object() {
+                densities["outputs"] = json!({});
+            }
+            densities["outputs"][name] = json!(per_scale);
+        }
+        (Some(name), None) => {
+            if let Some(outputs) = densities["outputs"].as_object_mut() {
+                outputs.remove(name);
+            }
+        }
+    }
+    write_json(file, &densities)
 }
 
 /// The icon Droidloom's catalog put on the host for `component`:
@@ -512,6 +556,30 @@ mod tests {
         assert!(!webcams_in(&file));
         std::fs::write(&file, "{").unwrap();
         assert!(!webcams_in(&file));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_screen_has_a_density_of_its_own_until_it_is_dropped() {
+        let folder =
+            std::env::temp_dir().join(format!("droidloom-gui-density-{}", std::process::id()));
+        let file = folder.join("droidloom/density-v1.json");
+        assert_eq!(densities_in(&file), Densities::default());
+
+        set_density_in(&file, Some("DSI-1"), Some(140.0)).unwrap();
+        let densities = densities_in(&file);
+        assert_eq!(densities.every, None);
+        assert_eq!(densities.outputs["DSI-1"], 140.0);
+
+        set_density_in(&file, None, Some(264.5)).unwrap();
+        let densities = densities_in(&file);
+        assert_eq!(densities.every, Some(264.5));
+        assert_eq!(densities.outputs["DSI-1"], 140.0);
+
+        set_density_in(&file, Some("DSI-1"), None).unwrap();
+        let densities = densities_in(&file);
+        assert_eq!(densities.every, Some(264.5));
+        assert!(densities.outputs.is_empty());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

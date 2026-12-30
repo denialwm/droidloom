@@ -231,6 +231,7 @@ droidloomctl install ~/Downloads/app.apk
 droidloomctl launch com.android.settings
 droidloomctl window-mode windowed --width 900 --height 1200 --package org.mozilla.firefox
 droidloomctl dpi 160
+droidloomctl dpi 140 --output DSI-1     # windows on one screen only
 droidloomctl renderer opengl            # automatic, opengl or vulkan
 droidloomctl logs com.whatsapp -n 500
 droidloomctl crashes

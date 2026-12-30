@@ -7,12 +7,14 @@ look, for the desktop and the phones:
 
 - whether Android runs, how long it took to boot and what it uses, with
   Start, Stop and Restart;
-- Droidloom's settings: the size Android apps draw at, the OpenGL driver
-  games start with, the renderer apps draw with (Automatic, OpenGL or
-  Vulkan), **Webcams** where braun does not serve the cameras (off until turned
-  on), and **Google Play certification** when `droidloom-gapps` is active (reads
-  the registration ID automatically, copies it and opens Google's registration
-  page, and offers a one-click clear-Play-and-restart action);
+- Droidloom's settings: the size Android apps draw at, on every screen or on
+  one (listed when there are several, or when one has a size of its own), as
+  one of four sizes or a density typed in dpi, the OpenGL driver games start
+  with, the renderer apps draw with (Automatic, OpenGL or Vulkan), **Webcams**
+  where braun does not serve the cameras (off until turned on), and **Google
+  Play certification** when `droidloom-gapps` is active (reads the registration
+  ID automatically, copies it and opens Google's registration page, and offers
+  a one-click clear-Play-and-restart action);
 - Android's apps, each with Open;
 - a page per app, with Open, its storage and actions, and two switches:
   **Run in the background** (Android's own "Allow background usage") and

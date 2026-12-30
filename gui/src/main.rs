@@ -3,6 +3,7 @@
 //! droidloomd's control socket and, to start and stop the runtime, to
 //! droidloomctl.
 
+mod displays;
 mod droidloom;
 mod window;
 
@@ -22,6 +23,7 @@ fn main() {
         .with_assets(denial_look_gpui::Assets)
         .run(|cx: &mut App| {
             denial_look_gpui::zoom_app(denial_look::Surface::Window);
+            denial_look_gpui::input::bind_keys(cx);
             // Denial's Back gesture arrives as KEY_BACK, which GPUI names `back`.
             cx.bind_keys([
                 KeyBinding::new("back", Back, None),

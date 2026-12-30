@@ -2644,7 +2644,7 @@ fn android_operation_timeout(operation: &str) -> ControlError {
 
 /// The display takes the densities a task may be given: any value Android
 /// accepts above them shrinks the display to nothing and crashes the next app.
-fn validate_display_density(dpi: u32) -> Result<(), ControlError> {
+pub fn validate_display_density(dpi: u32) -> Result<(), ControlError> {
     let range = droidloom_task_control::TASK_DENSITY_DPI;
     if !range.contains(&dpi) {
         return Err(ControlError::Invalid(format!(

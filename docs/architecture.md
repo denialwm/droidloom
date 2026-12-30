@@ -426,7 +426,8 @@ display's density stays, so the task keeps it when the display's changes. The
 file is watched, so a change reaches open windows at once.
 Without it, a task gets 230 per unit of scale. `droidloomctl dpi` writes
 `dpiPerScale`, creating the file when missing, and resets Android's font
-scale.
+scale; with `--output CONNECTOR` it writes that output's entry in `outputs`
+and leaves Android's display and font scale alone.
 
 Android's display takes the density of the largest output, the one the
 bootstrap canvas is: the presenter sends it on the bootstrap display's object,
