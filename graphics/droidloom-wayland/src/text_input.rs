@@ -89,6 +89,8 @@ pub(super) struct TextInput {
     serial: u32,
     lifecycle_serial: u32,
     edit: Edit,
+    /// The last edit left a preedit in this editor.
+    composing: bool,
     last_touch: Option<std::time::Instant>,
     panel_manager: Option<panel::DenialTextInputPanelManagerV1>,
     panel: Option<panel::DenialTextInputPanelV1>,
@@ -139,6 +141,7 @@ impl TextInput {
             serial: 0,
             lifecycle_serial: 0,
             edit: Edit::default(),
+            composing: false,
             last_touch: None,
             panel_manager: None,
             panel: None,
@@ -295,6 +298,7 @@ impl TextInput {
         };
         if lifecycle_changed {
             self.edit = Edit::default();
+            self.composing = false;
         }
         self.enabled = desired.clone();
         let Some(resource) = &self.resource else {
@@ -363,6 +367,13 @@ impl TextInput {
         {
             return;
         }
+        // A done without a preedit removes the last one. fcitx says nothing
+        // else when the last letter of a composition is deleted; a commit
+        // takes the preedit's place in Android by itself.
+        if self.composing && edit.preedit.is_none() && edit.commit.is_none() {
+            edit.preedit = Some(String::new());
+        }
+        self.composing = edit.preedit.as_ref().is_some_and(|text| !text.is_empty());
         if edit.commit.is_none()
             && edit.preedit.is_none()
             && edit.before == 0
@@ -668,6 +679,42 @@ mod tests {
         assert_eq!(edit["session"], 8);
         assert_eq!(edit["commit"], "caffè 🦊");
         assert_eq!(edit["before"], 2);
+    }
+
+    #[test]
+    fn a_done_alone_removes_the_preedit_once() {
+        let mut input = fixture();
+        let editor = editor_with(8, 0, 143, 1);
+        input.editor = Some(editor.clone());
+        input.enabled = Some(editor.clone());
+        input.serial = 3;
+        let done = |input: &mut TextInput| {
+            input.outgoing.clear();
+            input.done(3);
+            serde_json::from_slice::<serde_json::Value>(&input.outgoing).ok()
+        };
+
+        input.edit.preedit = Some("n".into());
+        assert_eq!(done(&mut input).unwrap()["preedit"], "n");
+        assert_eq!(done(&mut input).unwrap()["preedit"], "");
+        assert_eq!(done(&mut input), None);
+
+        // A commit takes the preedit's place; nothing is left to remove.
+        input.edit.preedit = Some("ni".into());
+        done(&mut input);
+        input.edit.commit = Some("你".into());
+        assert!(done(&mut input).unwrap().get("preedit").is_none());
+        assert_eq!(done(&mut input), None);
+    }
+
+    #[test]
+    fn another_editor_does_not_inherit_a_preedit() {
+        let mut input = fixture();
+        input.composing = true;
+        input.enabled = Some(editor_with(8, 0, 143, 1));
+        input.editor = Some(editor_with(9, 0, 143, 1));
+        input.update(None);
+        assert!(!input.composing);
     }
 
     #[test]
