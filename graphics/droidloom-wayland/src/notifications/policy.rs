@@ -81,6 +81,11 @@ impl HostPolicy {
         changed
     }
 
+    /// Whether the host vibrates in place of every sound.
+    pub(super) fn silent(&self) -> bool {
+        self.now.silent
+    }
+
     /// Waits until the settings' folder changes; then call [`Self::reload`].
     pub(super) async fn touched(&self) {
         match &self.watch {

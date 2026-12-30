@@ -117,6 +117,10 @@ struct Note {
     icon: String,
     /// Android's heads-up decision for this post.
     alert: bool,
+    /// Android would sound for this post: the host plays its notification
+    /// sound, Android none. Older Droidloom SystemUI builds do not send it.
+    #[serde(default)]
+    sound: bool,
     /// A banner that never enters the host's notification list. Older
     /// Droidloom SystemUI builds do not send it.
     #[serde(default)]
@@ -353,8 +357,8 @@ struct Desktop<'a> {
 }
 impl Desktop<'_> {
     /// `quiet` marks a replay of what Android already showed: Denial adds or
-    /// updates the card without a banner. Other desktops ignore the `x-denial`
-    /// hints.
+    /// updates the card without a banner or a sound. Other desktops ignore the
+    /// `x-denial` hints.
     async fn notify(&self, n: &Note, replaces: u32, quiet: bool) -> zbus::Result<u32> {
         let actions: Vec<&str> = if self.capabilities.iter().any(|c| c == "actions") {
             n.actions
@@ -399,8 +403,11 @@ fn notify_hints(n: &Note, quiet: bool) -> (&'static str, HashMap<&'static str, V
     hints.insert("urgency", Value::from(n.urgency));
     hints.insert("resident", Value::from(n.ongoing));
     hints.insert("x-denial-clearable", Value::from(n.clearable));
-    // Android retains sound policy, including channel preferences and DND.
-    hints.insert("suppress-sound", Value::from(true));
+    // Android decides whether, by channel and its own Do not disturb; the
+    // desktop plays the sound, also for an update of the same conversation.
+    let sound = n.sound && !quiet;
+    hints.insert("suppress-sound", Value::from(!sound));
+    hints.insert("x-denial-sound", Value::from(sound));
     hints.insert("x-denial-alert", Value::from(n.alert && !quiet));
     hints.insert("transient", Value::from(n.transient));
     let desktop_entry = (!n.component.is_empty()).then(|| {
@@ -637,7 +644,9 @@ async fn serve(
                                 Update::Snapshot(snapshot) => {
                                     reconcile(&mut state, snapshot, &desktop).await?
                                 }
-                                Update::Post(note) => {
+                                Update::Post(mut note) => {
+                                    // Android vibrates for it instead.
+                                    note.sound &= !policy.silent();
                                     upsert(&mut state, note.key.clone(), note, &desktop, false)
                                         .await?
                                 }

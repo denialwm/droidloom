@@ -553,9 +553,13 @@ with batched icon fetches and no healthy idle polling or app_process startup.
 SystemUI sends an initial notification snapshot followed by changed posts and
 versioned removals; unchanged entries do not re-encode their icons.
 The presenter answers with what Denial's settings say about notifications, from
-`$XDG_RUNTIME_DIR/denial/settings.json`, and again at each change. Android's sounds
-and vibrations reach the host without what they are for, so SystemUI applies them
-in Android: Do not disturb as the listener hint that disables notification effects,
+`$XDG_RUNTIME_DIR/denial/settings.json`, and again at each change. The host plays the
+sound of a notification: SystemUI says with each post whether its channel would sound,
+and registers no ringtone player, so Android plays none. A channel's own sound is not
+sent; the host's notification sound stands in for it. For two minutes after a start,
+while apps post what they missed, only new messages and reminders sound, about as in
+Android. Vibrations reach the host without
+what they are for, so SystemUI applies the settings in Android: Do not disturb as the listener hint that disables notification effects,
 which leaves calls and Android's own Do not disturb alone, silent mode as Android's
 vibrate ringer mode, and the vibration strength through `IVibratorControlService`.
 The lifecycle daemon blocks on its control listener, a pidfd for the exact
