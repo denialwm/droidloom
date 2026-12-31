@@ -1,0 +1,45 @@
+From: Droidloom development build
+Subject: [PATCH] libbinder: a driver without freeze notifications is not an error
+
+Android 17 QPR2's camera and sensor services ask Binder to tell them when a
+listener's process is frozen, and refuse the listener when that fails. The
+driver offers it since Linux 6.12. On an older kernel, or with some drivers
+built apart from the kernel, the camera service answers -38, BiometricService
+throws and system_server restarts forever (denialwm/droidloom#221).
+
+Android's own kernels always have the feature; a host's may not. Without it,
+let adding and removing a callback succeed and never call it. Every caller
+starts from "not frozen", as before it asked. isDriverFeatureEnabled() still
+tells the truth to whoever asks for it.
+
+diff --git a/libs/binder/BpBinder.cpp b/libs/binder/BpBinder.cpp
+index 48fcd4e..e25f776 100644
+--- a/libs/binder/BpBinder.cpp
++++ b/libs/binder/BpBinder.cpp
+@@ -612,6 +612,14 @@ status_t BpBinder::addFrozenStateChangeCallback(const wp<FrozenStateChangeCallba
+         return BAD_VALUE;
+     }
+ 
++    // A host's Binder driver may not report frozen processes: Linux before 6.12,
++    // or some drivers built apart from it. The camera and sensor services
++    // refuse a listener whose registration fails, and system_server does not
++    // start without the first. Here every process then counts as not frozen.
++    if (!ProcessState::isDriverFeatureEnabled(ProcessState::DriverFeature::FREEZE_NOTIFICATION)) {
++        return NO_ERROR;
++    }
++
+     {
+         RpcMutexUniqueLock _l(mLock);
+         if (!mFrozen) {
+@@ -655,6 +663,11 @@ status_t BpBinder::removeFrozenStateChangeCallback(const wp<FrozenStateChangeCal
+                         "removeFrozenStateChangeCallback() is not supported for RPC Binder.");
+     LOG_ALWAYS_FATAL_IF(!kEnableKernelIpc, "Binder kernel driver disabled at build time");
+ 
++    // addFrozenStateChangeCallback() kept nothing to remove.
++    if (!ProcessState::isDriverFeatureEnabled(ProcessState::DriverFeature::FREEZE_NOTIFICATION)) {
++        return NO_ERROR;
++    }
++
+     RpcMutexUniqueLock _l(mLock);
+ 
+     const size_t N = mFrozen ? mFrozen->callbacks.size() : 0;

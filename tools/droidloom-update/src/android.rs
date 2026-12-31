@@ -269,6 +269,10 @@ const PATCHES: &[(&str, &str)] = &[
     ),
     (
         "frameworks/native",
+        "android/binder-compat/0005-droidloom-freeze-notification-optional.patch",
+    ),
+    (
+        "frameworks/native",
         "android/surfaceflinger/0001-droidloom-direct-denial-render-surface.patch",
     ),
     (
