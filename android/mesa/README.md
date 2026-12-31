@@ -40,6 +40,10 @@ Runtime patches under `android/aosp-patches/`:
   excluding scanout and camera) with `MSM_BO_CACHED_COHERENT` instead of
   uncached `MSM_BO_WC`, avoiding ~1000x slower CPU readbacks (such as software
   video encoding from an input Surface).
+- `0056-minigbm-msm-yv12-chroma-rows.patch`: a YV12 buffer ends after its
+  chroma rows rounded up to 4, as freedreno counts them. A picture whose
+  chroma has another number of rows (1080x1436: 718) was up to 3 rows short,
+  Mesa refused it, and SurfaceFlinger, which cannot draw without it, aborted.
 - `0011-mesa-zink-kgsl.patch`: when ordinary DRM matching fails on `msm_drm`,
   select a unique Turnip device without DRM identity only if external DMA-BUF
   memory and image modifier extensions are present. Other DRM drivers keep

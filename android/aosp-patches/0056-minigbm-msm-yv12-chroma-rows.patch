@@ -1,0 +1,21 @@
+diff --git a/msm.c b/msm.c
+index 97c40d7..f311733 100644
+--- a/msm.c
++++ b/msm.c
+@@ -164,8 +164,14 @@ static void msm_calculate_layout(struct bo *bo)
+ 		    bo->meta.format == DRM_FORMAT_YVU420) {
+ 			const uint32_t u_size =
+ 			    drv_size_from_format(bo->meta.format, bo->meta.strides[2], alignh, 2);
+-			const uint32_t padding = ALIGN(u_size, PLANE_SIZE_ALIGN) - u_size;
+-			bo->meta.total_size += padding;
++			/* freedreno rounds the rows of a texture up to 4 and refuses
++			 * a buffer that ends before them. The planes stay where
++			 * Android's YV12 puts them: only the end moves.
++			 */
++			const uint32_t u_rows = ALIGN(DIV_ROUND_UP(alignh, 2), 4);
++			const uint32_t u_end =
++			    ALIGN(u_rows * bo->meta.strides[2], PLANE_SIZE_ALIGN);
++			bo->meta.total_size += u_end - u_size;
+ 		}
+ 
+ 		/* For all RGB UBWC formats */

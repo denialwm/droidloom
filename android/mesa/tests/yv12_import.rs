@@ -82,13 +82,19 @@ fn main() {
         ) -> *mut c_void = std::mem::transmute(create_ptr);
         let destroy: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32 =
             std::mem::transmute(destroy_ptr);
-        for (width, height) in [(576, 1024), (642, 482), (1280, 720)] {
+        for (width, height) in [
+            (576, 1024),
+            (642, 482),
+            (1280, 720),
+            (720, 1002),
+            (1080, 1436),
+        ] {
             let desc = Desc {
                 width,
                 height,
                 layers: 1,
                 format: 0x32315659,
-                usage: 0x333,
+                usage: 0x133,
                 ..Desc::default()
             };
             let mut buffer = ptr::null_mut();

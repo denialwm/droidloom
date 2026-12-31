@@ -540,6 +540,10 @@ const PATCHES: &[(&str, &str)] = &[
         "android/aosp-patches/0046-minigbm-amdgpu-yv12-gfx10-3.patch",
     ),
     (
+        "external/minigbm",
+        "android/aosp-patches/0056-minigbm-msm-yv12-chroma-rows.patch",
+    ),
+    (
         "system/vold",
         "android/aosp-patches/0008-vold-preserve-shared-storage-submounts.patch",
     ),
