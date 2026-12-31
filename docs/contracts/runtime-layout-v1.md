@@ -521,8 +521,12 @@ hybrid mode: `IRemotelyProvisionedComponent/default` and attested key creation
 (`attestation_key` or `Tag::AttestationChallenge`) plus operations on host-TEE
 key blobs route over the socket, while non-attested keys, `ISecureClock/default`
 and `ISharedSecret/default` remain on the local TA so existing Android storage
-and `droidloom-authentication-service` keep working unchanged. When the socket
-is absent, all KeyMint HALs use the local TA.
+and `droidloom-authentication-service` keep working unchanged. The supervisor
+also sets `remote_provisioning.hostname=remoteprovisioning.googleapis.com` and
+`remote_provisioning.tee.rkp_only=true` in product properties (and clears any
+stale empty `url` entry in `com.android.rkpdapp`'s preferences) so `keystore2`
+and `rkpdapp` route attestation through Google RKP. When the socket is absent,
+all KeyMint HALs use the local TA.
 
 ## Isolated root
 

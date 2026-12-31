@@ -11,7 +11,7 @@
 use std::ffi::CString;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
@@ -994,6 +994,10 @@ fn build_cell(
     }
 
     mount_host_storage(&spec.data_dir.join("data"), &root.join("data"))?;
+    if has_host_keymint(spec) {
+        clear_empty_rkpd_url(root)
+            .map_err(|source| io_error("clear stale empty RKP server URL preference", source))?;
+    }
     crate::gapps::prepare_data(spec, root)
         .map_err(|error| DevelopmentError::InvalidInput(error.to_string()))?;
     crate::package_cache::invalidate(root)
@@ -2604,11 +2608,113 @@ fn bind_product_properties(
         }
         _ => properties,
     };
+    let properties = host_keymint_properties(&properties, has_host_keymint(spec));
     let source = spec.runtime_dir.join("android-product.prop");
     fs::write(&source, properties)
         .map_err(|source| io_error("write Android product properties", source))?;
     set_mode(&source, 0o644)?;
     bind_mount(&source, &target, true)
+}
+
+const HOST_KEYMINT_RKP_PROPERTIES: &[(&str, &str)] = &[
+    (
+        "remote_provisioning.hostname",
+        "remoteprovisioning.googleapis.com",
+    ),
+    ("remote_provisioning.tee.rkp_only", "true"),
+];
+const RKPD_PREFERENCES_PATH: &str =
+    "data/user_de/0/com.android.rkpdapp/shared_prefs/com.android.rkpdapp.utils.preferences.xml";
+const MAX_RKPD_PREFERENCES_BYTES: usize = 64 * 1024;
+
+fn has_host_keymint(spec: &CellSpec) -> bool {
+    let socket = spec.runtime_dir.with_extension("keymint.sock");
+    fs::symlink_metadata(&socket)
+        .map(|metadata| metadata.file_type().is_socket())
+        .unwrap_or(false)
+}
+
+/// Enable Android's Remote Key Provisioning when the host exposes a hardware
+/// KeyMint TEE socket. Non-TEE hosts keep the local software KeyMint TA without
+/// forcing RKP-only mode.
+fn host_keymint_properties(original: &str, active: bool) -> String {
+    if active {
+        crate::override_properties(original, HOST_KEYMINT_RKP_PROPERTIES)
+    } else {
+        original.to_owned()
+    }
+}
+
+/// Remove a stale empty `<string name="url"></string>` written by `rkpdapp`
+/// during an earlier boot without `remote_provisioning.hostname`. Rewrites the
+/// file in place with `RESOLVE_NO_SYMLINKS` so ownership, mode, and SELinux
+/// labels remain unchanged and symlinks inside Android's `/data` cannot escape.
+fn clear_empty_rkpd_url(root: &Path) -> io::Result<bool> {
+    let root_dir = match File::open(root) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let rel = CString::new(RKPD_PREFERENCES_PATH)
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: open_how is plain data; zero is its default.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_RDWR | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOFOLLOW) as u64;
+    how.resolve = libc::RESOLVE_IN_ROOT | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    // SAFETY: root_dir is a live fd, rel is NUL-terminated, and how lives for the syscall.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            root_dir.as_raw_fd(),
+            rel.as_ptr(),
+            &raw const how,
+            size_of::<libc::open_how>(),
+        )
+    };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EISDIR | libc::EXDEV) => {
+                Ok(false)
+            }
+            _ => Err(error),
+        };
+    }
+    // SAFETY: fd is a fresh descriptor returned by openat2.
+    let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) });
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_RKPD_PREFERENCES_BYTES as u64 {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    (&file)
+        .take((MAX_RKPD_PREFERENCES_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_RKPD_PREFERENCES_BYTES {
+        return Ok(false);
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Ok(false);
+    };
+    let mut removed = false;
+    let mut cleaned = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if matches!(
+            line.trim(),
+            "<string name=\"url\"></string>" | "<string name=\"url\" />" | "<string name=\"url\"/>"
+        ) {
+            removed = true;
+            continue;
+        }
+        cleaned.push_str(line);
+    }
+    if !removed {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(cleaned.as_bytes())?;
+    file.set_len(cleaned.len() as u64)?;
+    Ok(true)
 }
 
 /// Android's system user is the host user in a cell. servicemanager, which
@@ -3330,5 +3436,62 @@ mod tests {
                 "PID 1 child {pid} must be reaped before stop_namespace_owner returns"
             );
         }
+    }
+
+    #[test]
+    fn host_keymint_properties_enable_rkp_only_when_active() {
+        let base = "ro.product.model=Xiaomi 17\nremote_provisioning.hostname=old.example\n";
+        assert_eq!(host_keymint_properties(base, false), base);
+
+        let enabled = host_keymint_properties(base, true);
+        assert!(enabled.contains("ro.product.model=Xiaomi 17\n"));
+        assert!(!enabled.contains("old.example"));
+        assert!(enabled.contains("remote_provisioning.hostname=remoteprovisioning.googleapis.com\n"));
+        assert!(enabled.contains("remote_provisioning.tee.rkp_only=true\n"));
+        assert_eq!(host_keymint_properties(&enabled, true), enabled);
+    }
+
+    #[test]
+    fn clear_empty_rkpd_url_strips_stale_empty_entry_in_place_and_refuses_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!clear_empty_rkpd_url(root.path()).unwrap());
+
+        let prefs = root.path().join(RKPD_PREFERENCES_PATH);
+        fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+        fs::write(
+            &prefs,
+            "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n\
+             <map>\n\
+                 <int name=\"extra_keys\" value=\"6\" />\n\
+                 <string name=\"url\"></string>\n\
+             </map>\n",
+        )
+        .unwrap();
+        fs::set_permissions(&prefs, fs::Permissions::from_mode(0o660)).unwrap();
+        let inode_before = fs::metadata(&prefs).unwrap().ino();
+
+        assert!(clear_empty_rkpd_url(root.path()).unwrap());
+        let after = fs::read_to_string(&prefs).unwrap();
+        assert!(after.contains("<int name=\"extra_keys\" value=\"6\" />"));
+        assert!(!after.contains("name=\"url\""));
+        let meta_after = fs::metadata(&prefs).unwrap();
+        assert_eq!(meta_after.ino(), inode_before);
+        assert_eq!(meta_after.mode() & 0o777, 0o660);
+        assert!(!clear_empty_rkpd_url(root.path()).unwrap());
+
+        // Keep an explicit non-empty server URL intact.
+        let with_url = "<map>\n    <string name=\"url\">https://remoteprovisioning.googleapis.com/v1</string>\n</map>\n";
+        fs::write(&prefs, with_url).unwrap();
+        assert!(!clear_empty_rkpd_url(root.path()).unwrap());
+        assert_eq!(fs::read_to_string(&prefs).unwrap(), with_url);
+
+        // Refuse symlinked preferences files.
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("outside.xml");
+        fs::write(&target, "<map>\n    <string name=\"url\"></string>\n</map>\n").unwrap();
+        fs::remove_file(&prefs).unwrap();
+        symlink(&target, &prefs).unwrap();
+        assert!(!clear_empty_rkpd_url(root.path()).unwrap());
+        assert!(fs::read_to_string(&target).unwrap().contains("name=\"url\""));
     }
 }
