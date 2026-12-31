@@ -52,6 +52,8 @@ private:
     bool drainCaptureOnce(const std::shared_ptr<C2BlockPool>& pool,
                           const std::unique_ptr<C2Work>* currentWork,
                           bool* outGotLast);
+    bool drainOldCapture(const std::shared_ptr<C2BlockPool>& pool,
+                         const std::unique_ptr<C2Work>* currentWork);
     bool handleEvents(const std::shared_ptr<C2BlockPool>& pool,
                       const std::unique_ptr<C2Work>* currentWork);
     void deliverDecodedFrame(const DequeuedBuffer& dq,
@@ -67,6 +69,7 @@ private:
     bool mOutputStreaming = false;
     bool mCaptureStreaming = false;
     bool mCaptureConfigured = false;
+    bool mSessionUsed = false;
     bool mErrorSignalled = false;
 
     PlaneLayout mOutputLayout = {};

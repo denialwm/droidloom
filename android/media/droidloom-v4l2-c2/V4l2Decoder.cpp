@@ -28,6 +28,7 @@ namespace {
 
 constexpr uint32_t kMinInputBufferSize = 2 * 1024 * 1024;
 constexpr uint32_t kOutputBufferCount = 8;
+constexpr int kSourceChangeWaitMs = 500;
 
 }  // namespace
 
@@ -81,6 +82,7 @@ bool V4l2Decoder::initV4l2() {
     mOutputStreaming = true;
     mCaptureStreaming = false;
     mCaptureConfigured = false;
+    mSessionUsed = false;
     mInitialized = true;
     ALOGI("Initialized V4L2 decoder %s (fourcc=0x%x, init=%ux%u, outBufs=%zu)",
           decoderComponentName(mDecIntf->codec()), fourcc, initW, initH, mOutputBufs.size());
@@ -199,44 +201,15 @@ void V4l2Decoder::onRelease() {
 }
 
 c2_status_t V4l2Decoder::onFlush() {
-    if (!mInitialized) {
-        return C2_OK;
+    // A video that starts again gets a new session from its first frame, in
+    // process(). Restarting the queues of the old one takes as long, and
+    // stateful drivers get it wrong: iris reports the same stream as a source
+    // change and then stops decoding.
+    if (mSessionUsed) {
+        closeV4l2();
     }
-    if (mCaptureStreaming) {
-        mDev.streamOff(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
-        mCaptureStreaming = false;
-    }
-    if (mOutputStreaming) {
-        mDev.streamOff(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);
-        mOutputStreaming = false;
-    }
-    for (auto& mb : mOutputBufs) {
-        mb.queued = false;
-    }
-    for (auto& mb : mCaptureBufs) {
-        mb.queued = false;
-    }
-    mInFlightIndices.clear();
     mCsdPending.clear();
     mNeedCsdPrepend = !mCsdSaved.empty();
-
-    if (!mDev.streamOn(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)) {
-        return C2_CORRUPTED;
-    }
-    mOutputStreaming = true;
-
-    if (mCaptureConfigured && !mCaptureBufs.empty()) {
-        for (auto& mb : mCaptureBufs) {
-            if (!mDev.qbuf(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, mb.index, 0, 0)) {
-                return C2_CORRUPTED;
-            }
-            mb.queued = true;
-        }
-        if (!mDev.streamOn(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)) {
-            return C2_CORRUPTED;
-        }
-        mCaptureStreaming = true;
-    }
     return C2_OK;
 }
 
@@ -266,6 +239,23 @@ int V4l2Decoder::findFreeOutputBuffer() {
     return -1;
 }
 
+// The capture queue may only be set up again after the buffer that carries
+// V4L2_BUF_FLAG_LAST: until then the hardware still writes into the old one.
+bool V4l2Decoder::drainOldCapture(const std::shared_ptr<C2BlockPool>& pool,
+                                  const std::unique_ptr<C2Work>* currentWork) {
+    bool gotLast = !mCaptureStreaming;
+    while (!gotLast) {
+        if (drainCaptureOnce(pool, currentWork, &gotLast) || gotLast) {
+            continue;
+        }
+        const int revents = mDev.pollEvents(POLLIN, kSourceChangeWaitMs);
+        if (revents <= 0 || (revents & POLLERR)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool V4l2Decoder::handleEvents(const std::shared_ptr<C2BlockPool>& pool,
                                const std::unique_ptr<C2Work>* currentWork) {
     bool handled = false;
@@ -273,14 +263,10 @@ bool V4l2Decoder::handleEvents(const std::shared_ptr<C2BlockPool>& pool,
     while (mDev.dequeueEvent(&ev)) {
         if (ev.type == V4L2_EVENT_SOURCE_CHANGE &&
             (ev.u.src_change.changes & V4L2_EVENT_SRC_CH_RESOLUTION)) {
-            // Drain any remaining frames from the old capture queue before reconfiguring.
-            if (mCaptureStreaming) {
-                bool gotLast = false;
-                while (drainCaptureOnce(pool, currentWork, &gotLast)) {
-                    if (gotLast) {
-                        break;
-                    }
-                }
+            if (!drainOldCapture(pool, currentWork)) {
+                ALOGE("The decoder did not finish the pictures before SOURCE_CHANGE");
+                mErrorSignalled = true;
+                return false;
             }
             if (!setupCaptureQueue()) {
                 ALOGE("Failed to configure capture queue on SOURCE_CHANGE");
@@ -441,7 +427,12 @@ void V4l2Decoder::drainHardware(const std::shared_ptr<C2BlockPool>& pool,
             }
         }
         reclaimOutputBuffers();
-        if (gotLast) {
+        if (gotLast && handleEvents(pool, currentWork)) {
+            // It closed the pictures of the old size, not the stream.
+            gotLast = false;
+            continue;
+        }
+        if (gotLast || mErrorSignalled) {
             break;
         }
         if (!progressed) {
@@ -453,7 +444,7 @@ void V4l2Decoder::drainHardware(const std::shared_ptr<C2BlockPool>& pool,
     }
     finishRemainingAsDropped();
 
-    // Restart decoder state after EOS drain so it stays usable after flush.
+    // Restart after the drain, for a client that goes on without a flush.
     if (mCaptureStreaming) {
         for (auto& mb : mCaptureBufs) {
             if (!mb.queued) {
@@ -502,6 +493,9 @@ void V4l2Decoder::process(const std::unique_ptr<C2Work>& work,
         const bool isAnnexBCodec = (mDecIntf->codec() == DecoderCodec::AVC ||
                                     mDecIntf->codec() == DecoderCodec::HEVC);
         if (isAnnexBCodec && !inputData.empty()) {
+            if (mCsdPending.empty()) {
+                mCsdSaved.clear();
+            }
             mCsdPending.insert(mCsdPending.end(), inputData.begin(), inputData.end());
             mCsdSaved.insert(mCsdSaved.end(), inputData.begin(), inputData.end());
             mNeedCsdPrepend = false;
@@ -576,6 +570,7 @@ void V4l2Decoder::process(const std::unique_ptr<C2Work>& work,
         return;
     }
     outMb.queued = true;
+    mSessionUsed = true;
     mInFlightIndices.insert(frameIndex);
 
     // Wait briefly for initial SOURCE_CHANGE right after the first frame is queued.
